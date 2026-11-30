@@ -142,6 +142,21 @@ void main() {
     expect(job.attachment.displayName, name);
   });
 
+  test("a job's text names its state and nothing else", () {
+    final waiting = AttachmentUploadJob(
+      id: job.id,
+      conversationId: job.conversationId,
+      target: job.target,
+      attachment: picked,
+      caption: caption,
+      state: AttachmentUploadState.waiting,
+    );
+
+    expect(waiting.toString(), 'AttachmentUploadJob(waiting)');
+    expectRedacted(waiting.attachment);
+    expectRedacted(waiting.target);
+  });
+
   test('a picked file, an upload job and a download job', () {
     expectRedacted(picked);
     expectRedacted(job);
