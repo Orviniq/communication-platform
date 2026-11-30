@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'golden_path.dart';
+
 void main() {
   setUpAll(() async {
     await (FontLoader('Vazirmatn')..addFont(
@@ -19,7 +21,7 @@ void main() {
     await _pumpGolden(tester, size: const Size(360, 800));
     await expectLater(
       find.byKey(const ValueKey('app-shell-golden')),
-      matchesGoldenFile('goldens/shell_narrow_ltr.png'),
+      matchesGoldenFile(goldenPath('shell_narrow_ltr')),
     );
   });
 
@@ -31,7 +33,7 @@ void main() {
     );
     await expectLater(
       find.byKey(const ValueKey('app-shell-golden')),
-      matchesGoldenFile('goldens/shell_medium_rtl.png'),
+      matchesGoldenFile(goldenPath('shell_medium_rtl')),
     );
   });
 
@@ -43,7 +45,7 @@ void main() {
     );
     await expectLater(
       find.byKey(const ValueKey('app-shell-golden')),
-      matchesGoldenFile('goldens/shell_wide_dark.png'),
+      matchesGoldenFile(goldenPath('shell_wide_dark')),
     );
   });
 
@@ -54,7 +56,7 @@ void main() {
     expect(tester.takeException(), isNull);
     await expectLater(
       find.byKey(const ValueKey('app-shell-golden')),
-      matchesGoldenFile('goldens/shell_narrow_large_text.png'),
+      matchesGoldenFile(goldenPath('shell_narrow_large_text')),
     );
   });
 }

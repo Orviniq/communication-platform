@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'golden_path.dart';
+
 void main() {
   setUpAll(() async {
     await (FontLoader('Vazirmatn')..addFont(
@@ -22,7 +24,7 @@ void main() {
     await _pump(tester, size: const Size(390, 844));
     await expectLater(
       find.byKey(const ValueKey('chat-interface-golden')),
-      matchesGoldenFile('goldens/chat_narrow_ltr.png'),
+      matchesGoldenFile(goldenPath('chat_narrow_ltr')),
     );
   });
 
@@ -35,7 +37,7 @@ void main() {
     );
     await expectLater(
       find.byKey(const ValueKey('chat-interface-golden')),
-      matchesGoldenFile('goldens/chat_medium_rtl_high_contrast.png'),
+      matchesGoldenFile(goldenPath('chat_medium_rtl_high_contrast')),
     );
   });
 
@@ -43,7 +45,7 @@ void main() {
     await _pump(tester, size: const Size(1440, 900), themeMode: ThemeMode.dark);
     await expectLater(
       find.byKey(const ValueKey('chat-interface-golden')),
-      matchesGoldenFile('goldens/chat_wide_dark.png'),
+      matchesGoldenFile(goldenPath('chat_wide_dark')),
     );
   });
 
@@ -56,7 +58,7 @@ void main() {
     );
     await expectLater(
       find.byKey(const ValueKey('chat-interface-golden')),
-      matchesGoldenFile('goldens/chat_medium_rtl_mixed.png'),
+      matchesGoldenFile(goldenPath('chat_medium_rtl_mixed')),
     );
   });
 }

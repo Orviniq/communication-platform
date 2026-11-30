@@ -48,6 +48,13 @@ media on a radio, or vendor OEM background killing.
 | Full host test suite | `frontend/` | Generated code present | `flutter test` | Exit `0`; all unit, widget, and architecture tests pass | Domain/application state machines, Drift schema/migrations/query plans, widget flows, diagnostics redaction canary tests, local `dart:io` TLS test, and architecture/policy guards under `test/`. |
 | Targeted governance & policy gates | `frontend/` | Generated code present | `flutter test test/architecture/sustained_delivery_gate_test.dart test/architecture/dependency_policy_test.dart test/architecture/crypto_core_boundary_test.dart test/architecture/deployment_disclosure_test.dart` | Exit `0` | Verifies closed sustained-delivery ledger (`bestEffort`), pinned dependency/manifest rules, `foundation`-only FFI boundary (and absence of `cp_crypto_v1_beta_mls_operation`), and `DeploymentDisclosure.distributed` consistency. |
 
+The screenshot tests use exact pixel comparisons. Linux uses the reference
+images in `test/golden/goldens/linux/` for the pinned Flutter SDK on the
+Ubuntu 24.04 CI runner. Other hosts use the existing references in
+`test/golden/goldens/`. Review any intentional visual change before updating
+its references with `flutter test --update-goldens test/golden` on the matching
+host. Failed hosted comparisons attach `flutter-golden-diffs` to the workflow run.
+
 ### 2. Host Rust crypto-core checks (`native/crypto_core`)
 
 Host Rust checks run on the development machine's native target (`x86_64-pc-windows-msvc`
