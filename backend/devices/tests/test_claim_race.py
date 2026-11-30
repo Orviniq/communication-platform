@@ -6,6 +6,7 @@ the same transaction, and a wrapping test transaction would hide exactly that.
 """
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from django.db import connections, transaction
@@ -99,42 +100,26 @@ def test_a_pool_is_never_handed_out_twice_over(
     assert OneTimePrekey.objects.filter(device=owner_device).count() == 0
 
 
-def test_the_race_is_real_without_skip_locked(owner_device):
-    """Guards the guard. Read-then-delete over the same row, under the same load,
-    double-spends, so the assertions above are not passing vacuously because the
-    threads never actually overlapped."""
-    stock_prekeys(owner_device, 1, start=1)
-    start = threading.Barrier(CONCURRENT_CLAIMS)
-    winners = []
-    lock = threading.Lock()
+def test_claim_skips_a_locked_prekey_until_it_is_available(
+    new_http, active_user, device, bearer, peer, owner_device
+):
+    stock_prekeys(owner_device, 1, start=99)
+    url = f"/api/v1/users/{peer.id}/keys/claim"
+    headers = bearer(active_user, device)
 
-    def naive_claim():
+    def claim():
         try:
-            connect_then_wait(start)
-            with transaction.atomic():
-                row = (
-                    OneTimePrekey.objects.filter(device_id=owner_device.id)
-                    .order_by("key_id")
-                    .first()
-                )  # no select_for_update
-                if row is None:
-                    return
-                OneTimePrekey.objects.filter(pk=row.pk).delete()
-                with lock:
-                    winners.append(row.key_id)
+            response = new_http().post(url, json={}, headers=headers)
+            assert response.status_code == 200
+            return otpk_of(response.json())
         finally:
             connections.close_all()
 
-    threads = [threading.Thread(target=naive_claim) for _ in range(CONCURRENT_CLAIMS)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(timeout=30)
-
-    assert len(winners) > 1, (
-        "the unguarded read-then-delete did NOT double-spend, so these threads are "
-        "not really contending and the single-consumption assertions prove nothing"
-    )
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with transaction.atomic():
+            OneTimePrekey.objects.select_for_update().get(device=owner_device)
+            assert worker.submit(claim).result(timeout=10) is None
+        assert worker.submit(claim).result(timeout=10) == 99
 
 
 def all_otpks_of(body):
