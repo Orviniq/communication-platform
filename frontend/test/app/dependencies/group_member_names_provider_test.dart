@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/group_member_name_providers.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
-import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/application/authentication_use_cases.dart';
 import 'package:communication_platform/features/authentication/application/ports/authentication_ports.dart';
@@ -22,9 +21,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/authentication_harness.dart' as auth;
 
-/// What the names of a group's members come from: this phone's contacts, the
-/// directory for a member the contacts do not hold, and the stored session for
-/// this account.
+/// What the names of a group's members come from: this phone's contacts and
+/// the stored session for this account. The directory is never read.
 const _alice = '00000000-0000-0000-0000-0000000000a1';
 const _bob = '00000000-0000-0000-0000-0000000000b2';
 const _carol = '00000000-0000-0000-0000-0000000000c3';
@@ -50,7 +48,6 @@ void main() {
       DirectoryUser(userId: _bob, username: 'bob_u'),
       DirectoryUser(userId: _carol, username: 'carol_u'),
     ],
-    bool directoryFails = false,
     String? storedUsername = 'me_u',
   }) async {
     await repository.replaceDirectory(const [
@@ -86,7 +83,7 @@ void main() {
         logHeadHash: _bytes(32, 6),
       ),
     );
-    final remote = _Directory(directory, fails: directoryFails);
+    final remote = _Directory(directory);
     final harness = _Authentication(storedUsername);
     addTearDown(harness.close);
     final container = ProviderContainer(
@@ -151,52 +148,50 @@ void main() {
   });
 
   test(
-    'a member that is not a contact is looked up in the directory',
+    'a member that the store lacks stays unnamed, and the directory is never '
+    'read',
     () async {
       final rig_ = await rig();
 
       final names = await namesWhen(
         rig_,
-        GroupMemberNamesRequest([_alice, _carol]),
-        done: (names) => names.nameOf(_carol) != null,
+        GroupMemberNamesRequest([_alice, _carol, _dave]),
       );
+      await Future<void>.delayed(const Duration(milliseconds: 200));
 
-      expect(names.nameOf(_carol), 'carol_u');
-      expect(names.isVerified(_carol), isFalse);
       expect(names.nameOf(_alice), 'Alice Smith');
-      expect(rig_.directory.reads, 1);
+      expect(names.nameOf(_carol), isNull);
+      expect(names.nameOf(_dave), isNull);
+      expect(rig_.directory.reads, 0);
     },
   );
 
-  test('a member nobody lists stays unnamed, and the directory is read '
-      'once', () async {
-    final rig_ = await rig();
+  test(
+    'a member added to the store later is named without any directory read',
+    () async {
+      final rig_ = await rig();
 
-    final names = await namesWhen(
-      rig_,
-      GroupMemberNamesRequest([_alice, _dave]),
-    );
-    await rig_.directory.readOnce();
-    // The answer that follows the directory read.
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+      final initial = await namesWhen(
+        rig_,
+        GroupMemberNamesRequest([_alice, _carol]),
+      );
+      expect(initial.nameOf(_carol), isNull);
+      expect(rig_.directory.reads, 0);
 
-    expect(names.nameOf(_dave), isNull);
-    expect(rig_.directory.reads, 1);
-  });
-
-  test('an unreachable directory leaves the member unnamed', () async {
-    final rig_ = await rig(directoryFails: true);
-
-    final names = await namesWhen(
-      rig_,
-      GroupMemberNamesRequest([_alice, _carol]),
-    );
-    await rig_.directory.readOnce();
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-
-    expect(names.nameOf(_carol), isNull);
-    expect(names.nameOf(_alice), 'Alice Smith');
-  });
+      await repository.replaceDirectory(const [
+        DirectoryUser(userId: _alice, username: 'alice_u'),
+        DirectoryUser(userId: _bob, username: 'bob_u'),
+        DirectoryUser(userId: _carol, username: 'carol_u'),
+      ]);
+      final updated = await namesWhen(
+        rig_,
+        GroupMemberNamesRequest([_alice, _carol]),
+        done: (names) => names.nameOf(_carol) == 'carol_u',
+      );
+      expect(updated.nameOf(_carol), 'carol_u');
+      expect(rig_.directory.reads, 0);
+    },
+  );
 }
 
 Uint8List _bytes(int length, int value) =>
@@ -210,27 +205,14 @@ final class _Rig {
 }
 
 final class _Directory implements DirectoryRemotePort {
-  _Directory(this.users, {required this.fails});
+  _Directory(this.users);
 
   final List<DirectoryUser> users;
-  final bool fails;
   var reads = 0;
-
-  /// Completes once the directory was read, or after a bounded wait.
-  Future<void> readOnce() async {
-    for (var wait = 0; wait < 50 && reads == 0; wait++) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-  }
 
   @override
   Future<Result<List<DirectoryUser>>> fetchActivatedUsers() async {
     reads += 1;
-    if (fails) {
-      return const Result.failure(
-        TransportFailure(TransportFailureKind.offline),
-      );
-    }
     return Result.success(users);
   }
 }
