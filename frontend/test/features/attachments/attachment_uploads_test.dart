@@ -81,21 +81,36 @@ void main() {
     }
   });
 
-  AttachmentUploads queue({AttachmentMessagePort? sender}) => AttachmentUploads(
-    platform: platform,
-    holds: holds,
-    limits: () => limits,
-    clock: clock,
-    files: () async => cache,
-    allowance: () async => allowance,
-    states: () async => states,
-    transfer: () async => AttachmentTransferService(
-      crypto: AttachmentCryptoService(crypto),
-      transport: transport,
-      storage: PrivateAttachmentStorage(root: root),
-    ),
-    messages: () async => sender ?? messages,
-  );
+  AttachmentUploads queue({
+    Future<AttachmentMessagePort> Function()? resolveMessages,
+    Completer<void>? workerGate,
+  }) {
+    final uploads = AttachmentUploads(
+      platform: platform,
+      holds: holds,
+      limits: () => limits,
+      clock: clock,
+      files: () async => cache,
+      allowance: () async => allowance,
+      states: () async => states,
+      transfer: () async => AttachmentTransferService(
+        crypto: AttachmentCryptoService(crypto),
+        transport: transport,
+        storage: PrivateAttachmentStorage(root: root),
+      ),
+      messages: resolveMessages ?? () async => messages,
+    );
+    addTearDown(() async {
+      final closing = uploads.close();
+      for (final gate in [workerGate, transport.gate, messages.gate]) {
+        if (gate != null && !gate.isCompleted) {
+          gate.complete();
+        }
+      }
+      await closing;
+    });
+    return uploads;
+  }
 
   /// An outgoing copy, as the picker leaves one.
   Future<PickedAttachment> picked({
@@ -262,7 +277,7 @@ void main() {
       attachments: const _NoSweep(),
     );
     final probe = _RowProbe(_SendAttachments(sender), states);
-    final uploads = queue(sender: probe);
+    final uploads = queue(resolveMessages: () async => probe);
     final copy = await picked(name: 'minutes.pdf', length: 1000);
 
     enqueue(uploads, copy, caption: 'for Monday');
@@ -449,7 +464,7 @@ void main() {
         }
         return release.future;
       };
-      final uploads = queue();
+      final uploads = queue(workerGate: release);
       final copy = await picked(length: 200000);
 
       final job = enqueue(uploads, copy);
@@ -559,8 +574,8 @@ void main() {
     );
 
     await uploads.close();
-    await _until(() => transport.cancelled == 1);
 
+    expect(transport.cancelled, 1);
     expect(uploads.jobs, isEmpty);
     expect(emitted.last, isEmpty);
     for (final copy in [running, waiting, preview]) {
@@ -576,6 +591,49 @@ void main() {
       ),
       isA<FailureResult<AttachmentUploadJob>>(),
     );
+  });
+
+  test('close waits for an active commit before removing its copy', () async {
+    messages.gate = Completer<void>();
+    final uploads = queue();
+    final copy = await picked();
+    enqueue(uploads, copy);
+    await _until(() => messages.sent.isNotEmpty);
+
+    final closing = uploads.close();
+    expect(uploads.close(), same(closing));
+    expect(holds.live, [copy.file]);
+    expect(await copy.file.exists(), isTrue);
+
+    messages.gate!.complete();
+    await closing;
+
+    expect(messages.sent, hasLength(1));
+    expect(holds.live, isEmpty);
+    expect(await copy.file.exists(), isFalse);
+  });
+
+  test('close stops a job that is still resolving its sender', () async {
+    final release = Completer<void>();
+    var resolving = false;
+    final uploads = queue(
+      workerGate: release,
+      resolveMessages: () async {
+        resolving = true;
+        await release.future;
+        return messages;
+      },
+    );
+    final copy = await picked();
+    enqueue(uploads, copy);
+    await _until(() => resolving);
+
+    final closing = uploads.close();
+    release.complete();
+    await closing;
+
+    expect(messages.sent, isEmpty);
+    expect(await copy.file.exists(), isFalse);
   });
 
   group('the preview step', () {
@@ -596,6 +654,12 @@ void main() {
       final uploads = queue();
 
       final picking = uploads.pick(AttachmentPickKind.photo);
+      addTearDown(() async {
+        if (!answer.isCompleted) {
+          answer.complete(await platform.pickAnswer);
+        }
+        await picking;
+      });
       await _until(() => platform.picks.isNotEmpty);
       expect(holds.pickOpen, isTrue);
       expect(await stray.parent.exists(), isFalse);
@@ -729,7 +793,7 @@ final class _Transport implements AttachmentTransportPort {
     final total = bucketSize + 200;
     onProgress?.call(0, total);
     final waiting = gate;
-    if (waiting != null) {
+    if (waiting != null && !(cancellation?.isCancelled ?? false)) {
       final stopped = Completer<void>();
       final subscription = cancellation?.whenCancelled.listen((_) {
         if (!stopped.isCompleted) {
@@ -738,12 +802,12 @@ final class _Transport implements AttachmentTransportPort {
       });
       await Future.any([waiting.future, stopped.future]);
       await subscription?.cancel();
-      if (cancellation?.isCancelled ?? false) {
-        cancelled += 1;
-        return const Result.failure(
-          CancellationFailure(CancellationFailureKind.requestedByUser),
-        );
-      }
+    }
+    if (cancellation?.isCancelled ?? false) {
+      cancelled += 1;
+      return const Result.failure(
+        CancellationFailure(CancellationFailureKind.requestedByUser),
+      );
     }
     onProgress?.call(total ~/ 2, total);
     onProgress?.call(total, total);

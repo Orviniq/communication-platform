@@ -86,8 +86,10 @@ final class AttachmentUploads {
   final _previews = <String, File>{};
 
   final _changes = StreamController<void>.broadcast();
-  var _running = false;
-  var _closed = false;
+  Future<void>? _worker;
+  Future<void>? _closing;
+
+  bool get _closed => _closing != null;
 
   static const _ended = CancellationFailure(
     CancellationFailureKind.lifecycleInterrupted,
@@ -271,34 +273,43 @@ final class AttachmentUploads {
   /// cancelled instead.
   Future<void> discard(String id) => cancel(id);
 
-  /// Ends the queue with its session: every job is cancelled and every copy,
-  /// a preview step's too, is deleted. Nothing can be added afterwards.
-  Future<void> close() async {
-    if (_closed) {
-      return;
+  /// Ends the queue with its session. Cancels the active upload and waits for
+  /// the worker, including any message commit it has started, before deleting
+  /// outgoing copies. Every caller waits for the same shutdown.
+  Future<void> close() {
+    final closing = _closing;
+    if (closing != null) {
+      return closing;
     }
-    _closed = true;
-    for (final signal in _signals.values) {
-      signal.cancel();
-    }
+    final completion = Completer<void>();
+    _closing = completion.future;
+    completion.complete(_close());
+    return completion.future;
+  }
+
+  Future<void> _close() async {
+    final worker = _worker;
     final copies = [
       for (final job in _jobs) job.attachment.file,
       ..._previews.values,
     ];
+    for (final signal in _signals.values) {
+      signal.cancel();
+    }
     _jobs.clear();
     _previews.clear();
+    _emit();
+    final changesClosed = _changes.close();
+    await worker;
     for (final copy in copies) {
       holds.release(copy);
-    }
-    _emit();
-    await _changes.close();
-    for (final copy in copies) {
       await _discard(copy);
     }
+    await changesClosed;
   }
 
   void _pump() {
-    if (_closed || _running) {
+    if (_closed || _worker != null) {
       return;
     }
     final next = _jobs
@@ -307,10 +318,11 @@ final class AttachmentUploads {
     if (next == null) {
       return;
     }
-    _running = true;
-    unawaited(
+    final worker = Completer<void>();
+    _worker = worker.future;
+    worker.complete(
       _run(next.id).whenComplete(() {
-        _running = false;
+        _worker = null;
         _pump();
       }),
     );
@@ -348,6 +360,9 @@ final class AttachmentUploads {
           current.copyWith(state: AttachmentUploadState.sending, progress: 1),
     );
     final sender = await messages();
+    if (_closed) {
+      return;
+    }
     final sent = await sender.send(
       target: job.target,
       descriptor: descriptor,
@@ -410,8 +425,8 @@ final class AttachmentUploads {
     }
   }
 
-  /// Whether the job stops here: the queue closed, which already deleted
-  /// everything, or the job was cancelled, which deletes it and its copy now.
+  /// Whether the job stops here. Closing handles copy deletion after the worker
+  /// exits. Individual cancellation deletes this job and its copy now.
   Future<bool> _stopped(String id, CancellationSignal signal) async {
     if (_closed) {
       return true;
