@@ -10,6 +10,7 @@ import 'package:communication_platform/app/dependencies/voice_room_providers.dar
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/safety_number_page.dart';
+import 'package:communication_platform/features/groups/presentation/group_components.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_list_row.dart';
@@ -95,23 +96,28 @@ void main() {
   });
 
   group('the names of the senders', () {
-    test('a known sender is "@username" and an unknown one the short '
-        'identity without the "@"', () {
+    test('a known sender is "@username" and an unknown one "Unknown user" '
+        'without the "@"', () {
       final items = chatHeldSenderItems(
         [
           HeldSender(userId: _alice, count: 2, latestHeldAt: _base),
           HeldSender(userId: _stranger, count: 1, latestHeldAt: _base),
         ],
         contacts: [_contact(_alice, 'alice')],
+        unknownUser: 'Unknown user',
       );
-      expect(items.map((item) => item.sender), ['@alice', '1a2b3c4d…']);
+      expect(items.map((item) => item.sender), ['@alice', 'Unknown user']);
+      expect(items[0].avatarSeed, isNull);
+      expect(items[1].avatarSeed, groupAvatarSeed(_stranger));
     });
 
     test('a sender with no held envelope has no row', () {
       expect(
-        chatHeldSenderItems([
-          HeldSender(userId: _alice, count: 0, latestHeldAt: _base),
-        ], contacts: const []),
+        chatHeldSenderItems(
+          [HeldSender(userId: _alice, count: 0, latestHeldAt: _base)],
+          contacts: const [],
+          unknownUser: 'Unknown user',
+        ),
         isEmpty,
       );
     });
@@ -121,6 +127,7 @@ void main() {
       final items = chatHeldSenderItems(
         [HeldSender(userId: _alice, count: 1, latestHeldAt: _base)],
         contacts: [_contact(_alice, 'alice', displayName: 'Alice Smith')],
+        unknownUser: 'Unknown user',
       );
       expect(items.single.sender, '@alice');
     });
@@ -152,7 +159,7 @@ void main() {
     });
 
     testWidgets('one row for each sender, with its count, and the unknown '
-        'sender by its short identity', (tester) async {
+        'sender as "Unknown user"', (tester) async {
       final app = await _pumpApp(
         tester,
         summaries: _summaries(),
@@ -178,7 +185,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.text('1a2b3c4d… sent you 1 message. Verify to read it.'),
+        find.text('Unknown user sent you 1 message. Verify to read it.'),
         findsOneWidget,
       );
       expect(find.byType(ChatHeldSenderRow), findsNWidgets(2));

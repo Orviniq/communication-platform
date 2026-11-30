@@ -65,16 +65,16 @@ void main() {
       expect(hint.top, greaterThan(older.bottom));
     });
 
-    testWidgets('a short identity is named without the @', (tester) async {
+    testWidgets('an unknown peer is named without the @', (tester) async {
       await _pump(
         tester,
         [_message('a')],
         clock: _Clock(_sentAt.add(const Duration(hours: 2))),
-        peer: '1a2b3c4d…',
+        peer: 'Unknown user',
       );
       expect(
         find.text(
-          'Not delivered yet. If 1a2b3c4d… has not verified you, ask them to.',
+          'Not delivered yet. If Unknown user has not verified you, ask them to.',
         ),
         findsOneWidget,
       );
