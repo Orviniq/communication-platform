@@ -50,8 +50,12 @@ const voiceContacts = [
   ),
 ];
 
-VoiceRoomPeople voicePeople() =>
-    VoiceRoomPeople.fromContacts(voiceSelf, voiceContacts);
+VoiceRoomPeople voicePeople({String unknownName = 'Unknown user'}) =>
+    VoiceRoomPeople.fromContacts(
+      voiceSelf,
+      voiceContacts,
+      unknownName: unknownName,
+    );
 
 RoomState voiceRoom({
   RoomLifecycle lifecycle = RoomLifecycle.active,
@@ -251,6 +255,7 @@ Future<GoRouter> pumpVoiceRoute(
   TextScaler textScaler = TextScaler.noScaling,
   Size size = const Size(390, 844),
   List<Override> overrides = const [],
+  bool settle = true,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -328,7 +333,12 @@ Future<GoRouter> pumpVoiceRoute(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+    await tester.pump();
+  }
   return router;
 }
 
