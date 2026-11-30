@@ -41,22 +41,31 @@ class VoiceRoomInvitePage extends StatelessWidget {
       builder: (context, ref, _) {
         final scope = ref.watch(voiceScopeProvider).value;
         final room = ref.watch(voiceRoomProvider(normalized));
-        if (scope == null || (!room.hasValue && !room.hasError)) {
+        final contacts = scope == null
+            ? null
+            : ref.watch(contactListProvider(scope.userId));
+        if (scope == null ||
+            (!room.hasValue && !room.hasError) ||
+            contacts == null ||
+            (!contacts.hasValue && !contacts.hasError)) {
           return voiceLoadingPage(context);
         }
         final state = room.value;
         if (state == null) {
           return voiceRoomMissingPage(context);
         }
-        final contacts = ref.watch(contactListProvider(scope.userId));
+        final contactList = contacts.hasError
+            ? const <ContactProjection>[]
+            : (contacts.value ?? const <ContactProjection>[]);
         final useCases = ref.watch(roomUseCasesProvider).value;
         return VoiceRoomInviteView(
           room: state,
           people: VoiceRoomPeople.fromContacts(
             scope.userId,
-            contacts.value ?? const <ContactProjection>[],
+            contactList,
+            unknownName: AppLocalizations.of(context).userUnknown,
           ),
-          contactsLoading: !contacts.hasValue,
+          contactsLoading: false,
           onInvite: useCases == null
               ? null
               : (operation) => useCases.mutate(
