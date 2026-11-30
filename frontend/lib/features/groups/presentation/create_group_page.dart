@@ -22,7 +22,6 @@ class CreateGroupPage extends ConsumerWidget {
     this.injectedContacts,
     this.currentUserId,
     this.currentDeviceId,
-    this.ownerDisplayName,
     this.onCreate,
     super.key,
   });
@@ -30,7 +29,6 @@ class CreateGroupPage extends ConsumerWidget {
   final List<GroupPickerContact>? injectedContacts;
   final String? currentUserId;
   final String? currentDeviceId;
-  final String? ownerDisplayName;
   final CreateGroupCallback? onCreate;
 
   @override
@@ -62,7 +60,6 @@ class CreateGroupPage extends ConsumerWidget {
             onCreate: (metadata, selected) => resolvedUseCases.create(
               currentUserId: userId,
               currentDeviceId: currentDeviceId ?? resolvedDevice,
-              ownerDisplayName: ownerDisplayName ?? auth.username ?? '',
               metadata: metadata,
               selectedMembers: selected,
             ),
@@ -227,12 +224,7 @@ class _CreateGroupFlowState extends State<_CreateGroupFlow> {
     final members = [
       for (final contact in widget.contacts)
         if (_selected.contains(contact.userId))
-          GroupMember(
-            userId: contact.userId,
-            displayName: contact.name,
-            role: GroupRole.member,
-            verified: contact.verified,
-          ),
+          GroupMember(userId: contact.userId, role: GroupRole.member),
     ];
     final result = await widget.onCreate(metadata, members);
     if (!mounted) return;

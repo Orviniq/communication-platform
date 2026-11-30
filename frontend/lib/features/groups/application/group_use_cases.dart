@@ -28,7 +28,6 @@ final class CreateGroup {
   Future<Result<GroupState>> call({
     required String currentUserId,
     required String currentDeviceId,
-    required String ownerDisplayName,
     required GroupMetadata metadata,
     required Iterable<GroupMember> selectedMembers,
   }) async {
@@ -41,19 +40,9 @@ final class CreateGroup {
     final List<GroupMember> members;
     try {
       members = [
-        GroupMember(
-          userId: currentUserId,
-          displayName: ownerDisplayName,
-          role: GroupRole.owner,
-          verified: true,
-        ),
+        GroupMember(userId: currentUserId, role: GroupRole.owner),
         for (final member in selectedMembers)
-          GroupMember(
-            userId: member.userId,
-            displayName: member.displayName,
-            role: GroupRole.member,
-            verified: member.verified,
-          ),
+          GroupMember(userId: member.userId, role: GroupRole.member),
       ];
     } on FormatException {
       return const Result.failure(

@@ -78,9 +78,7 @@ class _AddGroupMembersPageState extends ConsumerState<AddGroupMembersPage> {
                                   if (_selected.contains(contact.userId))
                                     GroupMember(
                                       userId: contact.userId,
-                                      displayName: contact.name,
                                       role: GroupRole.member,
-                                      verified: contact.verified,
                                     ),
                               ];
                               final result = await resolved.mutate(
