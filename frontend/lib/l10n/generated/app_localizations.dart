@@ -1400,6 +1400,12 @@ abstract class AppLocalizations {
   /// **'Not delivered yet. If {sender} has not verified you, ask them to.'**
   String chatUndeliveredHint(String sender);
 
+  /// Display label for a user outside groups whose name is not in the local contacts store.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown user'**
+  String get userUnknown;
+
   /// No description provided for @chatTitle.
   ///
   /// In en, this message translates to:

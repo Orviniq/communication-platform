@@ -315,6 +315,10 @@
       "sender": {"type": "String"}
     }
   },
+  "userUnknown": "Unknown user",
+  "@userUnknown": {
+    "description": "Display label for a user outside groups whose name is not in the local contacts store."
+  },
   "chatTitle": "Conversation",
   "savedMessagesTitle": "Saved Messages",
   "savedMessagesEmptyTitle": "Nothing saved yet",
