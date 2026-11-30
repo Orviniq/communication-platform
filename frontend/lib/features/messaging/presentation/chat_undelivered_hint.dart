@@ -60,8 +60,8 @@ class ChatUndeliveredHint extends StatefulWidget {
 
   final List<ChatMessageViewModel> messages;
 
-  /// How the peer is named: `@username`, or the short identity without the
-  /// `@`. Null where the conversation is not a direct chat.
+  /// How the peer is named: `@username`, or "Unknown user" (`userUnknown`)
+  /// without the `@`. Null where the conversation is not a direct chat.
   final String? peer;
   final DateTime Function() now;
 
