@@ -405,6 +405,8 @@ every published profile version uses a fresh 32-byte key distributed via `CPCTV0
 to the active audience (excluding blocked peers and removed contacts outside shared
 groups), and blocking a peer or removing a contact immediately publishes a new version.
 
+Specified by ADR-104 (Proposed). Not built yet.
+
 Fixed-bucket metadata uses `MetadataBlobV1`:
 
 ```text

@@ -68,7 +68,7 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 | `receipt.delivered` | Explicit delivered message IDs | yes |
 | `receipt.read` | Explicit read message IDs | yes |
 | `typing.set` | Short-lived typing state | no, signal only |
-| `profile.publish` | Profile version/key/material announcement | yes |
+| [`profile.publish`](../architecture/decisions/104-profile-publishing.md) | Profile version/key/material announcement[^profile-publish] | yes |
 | `contact.master_verify` | User-signing-key signature over a verified peer master key | yes, own devices and optionally peer |
 | `group.control` | Signed group create, membership, role, or metadata transition, carried as a `CPGSV001` group payload rather than an application-event kind (see Groups) | yes |
 | `group.history_batch` | Reserved. A group's history policy is new messages only, so nothing re-shares past events with a new member | — |
@@ -81,6 +81,8 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 | `protocol.notice` | Supported-version/capability announcement | yes |
 | `contact.block_set` | Required private block-state synchronization, pending | yes, own devices only |
 | `privacy.settings_set` | Required account presence and read-receipt preferences, pending `CPCTV001` kind 7 | yes, own devices only |
+
+[^profile-publish]: Specified by ADR-104 (Proposed). Not built yet.
 
 Unknown kinds are stored as unsupported encrypted events, bounded in size, and never
 partially interpreted.
