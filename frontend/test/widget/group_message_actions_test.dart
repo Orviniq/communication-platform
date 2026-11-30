@@ -1074,27 +1074,15 @@ GroupState _group(
   invitationPolicy: GroupInvitationPolicy.ownerAndAdmins,
   historySharingPolicy: GroupHistorySharingPolicy.newMessagesOnly,
   members: [
-    GroupMember(
-      userId: _member,
-      displayName: '',
-      role: GroupRole.owner,
-      verified: true,
-    ),
+    GroupMember(userId: _member, role: GroupRole.owner),
     GroupMember(
       userId: auth.userId,
-      displayName: '',
       role: role,
-      verified: true,
       membership: member
           ? GroupMembershipState.active
           : GroupMembershipState.removed,
     ),
-    GroupMember(
-      userId: _otherMember,
-      displayName: '',
-      role: GroupRole.member,
-      verified: true,
-    ),
+    GroupMember(userId: _otherMember, role: GroupRole.member),
   ],
   controlRevision: 1,
   controlStateHash:

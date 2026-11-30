@@ -689,15 +689,10 @@ Future<GroupState> _create(
           )(
             currentUserId: _owner,
             currentDeviceId: _ownerDevice,
-            ownerDisplayName: 'Owner',
             metadata: const GroupMetadata(name: 'Fan-out'),
             selectedMembers: [
               for (final member in members)
-                GroupMember(
-                  userId: member,
-                  displayName: 'Member',
-                  role: GroupRole.member,
-                ),
+                GroupMember(userId: member, role: GroupRole.member),
             ],
           )
           as Success<GroupState>;

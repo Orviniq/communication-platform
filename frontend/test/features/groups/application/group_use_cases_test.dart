@@ -35,15 +35,10 @@ void main() {
     final result = await createGroup()(
       currentUserId: _local,
       currentDeviceId: _localDevice,
-      ownerDisplayName: 'Me',
       metadata: const GroupMetadata(name: '  Planning  '),
       selectedMembers: [
         for (final member in members)
-          GroupMember(
-            userId: member,
-            displayName: 'Friend',
-            role: GroupRole.member,
-          ),
+          GroupMember(userId: member, role: GroupRole.member),
       ],
     );
     return (result as Success<GroupState>).value;
@@ -79,6 +74,8 @@ void main() {
       expect(group.controlRevision, 1);
       expect(group.lifecycle, GroupLifecycle.active);
       expect(group.member(_local)?.role, GroupRole.owner);
+      expect(group.member(_alice)?.role, GroupRole.member);
+      expect(group.member(_bob)?.role, GroupRole.member);
       expect(group.activeMembers.map((member) => member.userId), [
         _local,
         _alice,
@@ -115,7 +112,6 @@ void main() {
       final result = await createGroup()(
         currentUserId: _local,
         currentDeviceId: _localDevice,
-        ownerDisplayName: 'Me',
         metadata: const GroupMetadata(name: 'Alone'),
         selectedMembers: const [],
       );
@@ -136,11 +132,8 @@ void main() {
       final result = await createGroup()(
         currentUserId: _local,
         currentDeviceId: _localDevice,
-        ownerDisplayName: 'Me',
         metadata: const GroupMetadata(name: 'Planning'),
-        selectedMembers: [
-          GroupMember(userId: _alice, displayName: '', role: GroupRole.member),
-        ],
+        selectedMembers: [GroupMember(userId: _alice, role: GroupRole.member)],
       );
 
       expect(
@@ -161,11 +154,7 @@ void main() {
         final result = await mutate(
           group,
           AddGroupMembersOperation([
-            GroupMember(
-              userId: _bob,
-              displayName: 'Bob',
-              role: GroupRole.member,
-            ),
+            GroupMember(userId: _bob, role: GroupRole.member),
           ]),
         );
 
@@ -235,8 +224,8 @@ void main() {
         invitationPolicy: GroupInvitationPolicy.ownerAndAdmins,
         historySharingPolicy: GroupHistorySharingPolicy.newMessagesOnly,
         members: [
-          GroupMember(userId: _alice, displayName: '', role: GroupRole.owner),
-          GroupMember(userId: _local, displayName: '', role: GroupRole.member),
+          GroupMember(userId: _alice, role: GroupRole.owner),
+          GroupMember(userId: _local, role: GroupRole.member),
         ],
         controlRevision: 1,
         controlStateHash: 'cd' * 32,
@@ -304,11 +293,7 @@ void main() {
         final result = await mutate(
           long,
           AddGroupMembersOperation([
-            GroupMember(
-              userId: _bob,
-              displayName: 'Bob',
-              role: GroupRole.member,
-            ),
+            GroupMember(userId: _bob, role: GroupRole.member),
           ]),
         );
 

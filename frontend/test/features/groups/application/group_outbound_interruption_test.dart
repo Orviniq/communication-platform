@@ -383,15 +383,10 @@ Future<GroupState> _create(
           )(
             currentUserId: _owner,
             currentDeviceId: _ownerDevice,
-            ownerDisplayName: 'Owner',
             metadata: GroupMetadata(name: 'Group $seed'),
             selectedMembers: [
               for (final member in members)
-                GroupMember(
-                  userId: member,
-                  displayName: 'Member',
-                  role: GroupRole.member,
-                ),
+                GroupMember(userId: member, role: GroupRole.member),
             ],
           )
           as Success<GroupState>;

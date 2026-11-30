@@ -206,10 +206,9 @@ GroupState _state({GroupLifecycle lifecycle = GroupLifecycle.active}) =>
       invitationPolicy: GroupInvitationPolicy.ownerAndAdmins,
       historySharingPolicy: GroupHistorySharingPolicy.newMessagesOnly,
       members: [
-        GroupMember(userId: _owner, displayName: '', role: GroupRole.owner),
+        GroupMember(userId: _owner, role: GroupRole.owner),
         GroupMember(
           userId: auth.userId,
-          displayName: '',
           role: GroupRole.member,
           membership: lifecycle == GroupLifecycle.removed
               ? GroupMembershipState.removed

@@ -205,7 +205,7 @@ GroupState _state() => GroupState(
       (_carol, GroupRole.member),
       (_dan, GroupRole.member),
     ])
-      GroupMember(userId: userId, displayName: '', role: role, verified: true),
+      GroupMember(userId: userId, role: role),
   ],
   controlRevision: 1,
   controlStateHash:

@@ -106,11 +106,7 @@ void main() {
       final state = _state(
         members: [
           ..._members(),
-          GroupMember(
-            userId: adminTwo,
-            displayName: 'Admin two',
-            role: GroupRole.admin,
-          ),
+          GroupMember(userId: adminTwo, role: GroupRole.admin),
         ],
       );
       bool deletes(String actor, String author) =>
@@ -452,7 +448,7 @@ void main() {
         previousHash: removed.controlStateHash,
         actor: _admin,
         operation: AddGroupMembersOperation([
-          GroupMember(userId: _member, displayName: '', role: GroupRole.member),
+          GroupMember(userId: _member, role: GroupRole.member),
         ]),
         controlHash: _repeat('72', 32),
       );
@@ -466,8 +462,7 @@ void main() {
               .state;
       expect(back.lifecycle, GroupLifecycle.active);
       expect(back.member(_member)!.isActive, isTrue);
-      // The name this device knows the member by is its own, and survives.
-      expect(back.member(_member)!.displayName, 'Member');
+      expect(back.member(_member)!.role, GroupRole.member);
     });
 
     test('an add refuses live members, privileged roles and the cap', () {
@@ -482,23 +477,14 @@ void main() {
           );
 
       final refused = [
-        add([
-          GroupMember(userId: _member, displayName: '', role: GroupRole.member),
-        ], '81'),
-        add([
-          GroupMember(
-            userId: _newMember,
-            displayName: '',
-            role: GroupRole.admin,
-          ),
-        ], '82'),
+        add([GroupMember(userId: _member, role: GroupRole.member)], '81'),
+        add([GroupMember(userId: _newMember, role: GroupRole.admin)], '82'),
         add([
           for (var index = 0; index < 48; index += 1)
             GroupMember(
               userId:
                   '00000000-0000-0000-0000-'
                   '${(0x100 + index).toRadixString(16).padLeft(12, '0')}',
-              displayName: '',
               role: GroupRole.member,
             ),
         ], '83'),
@@ -521,11 +507,7 @@ void main() {
       final state = _state(
         members: [
           ..._members(),
-          GroupMember(
-            userId: _newMember,
-            displayName: 'Second admin',
-            role: GroupRole.admin,
-          ),
+          GroupMember(userId: _newMember, role: GroupRole.admin),
         ],
       );
       final byAdmin = _signed(
@@ -578,9 +560,9 @@ GroupState _state({
 );
 
 List<GroupMember> _members() => [
-  GroupMember(userId: _owner, displayName: 'Owner', role: GroupRole.owner),
-  GroupMember(userId: _admin, displayName: 'Admin', role: GroupRole.admin),
-  GroupMember(userId: _member, displayName: 'Member', role: GroupRole.member),
+  GroupMember(userId: _owner, role: GroupRole.owner),
+  GroupMember(userId: _admin, role: GroupRole.admin),
+  GroupMember(userId: _member, role: GroupRole.member),
 ];
 
 SignedGroupControlEvent _rename(int revision, String previous, String hash) =>

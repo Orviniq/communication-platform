@@ -148,25 +148,12 @@ void main() {
         invitationPolicy: GroupInvitationPolicy.allMembers,
         historySharingPolicy: GroupHistorySharingPolicy.newMessagesOnly,
         members: [
-          GroupMember(
-            userId: _user,
-            displayName: 'Local name',
-            role: GroupRole.owner,
-            verified: true,
-          ),
-          GroupMember(
-            userId: _other,
-            displayName: 'Other',
-            role: GroupRole.member,
-          ),
+          GroupMember(userId: _user, role: GroupRole.owner),
+          GroupMember(userId: _other, role: GroupRole.member),
         ],
       ),
       AddGroupMembersOperation([
-        GroupMember(
-          userId: _other,
-          displayName: 'Other',
-          role: GroupRole.member,
-        ),
+        GroupMember(userId: _other, role: GroupRole.member),
       ]),
       RemoveGroupMemberOperation(_other),
       ChangeGroupRoleOperation(targetUserId: _other, role: GroupRole.admin),
@@ -202,9 +189,6 @@ void main() {
           GroupRole.owner,
           GroupRole.member,
         ]);
-        // Names and verification are this device's own and are never signed.
-        expect(members.every((member) => member.displayName.isEmpty), isTrue);
-        expect(members.every((member) => !member.verified), isTrue);
         expect(metadata.description, 'Planning');
       }
       if (decoded.operation case ChangeGroupRoleOperation(:final role)) {

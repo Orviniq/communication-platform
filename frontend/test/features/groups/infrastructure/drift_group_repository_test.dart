@@ -145,6 +145,51 @@ void main() {
   );
 
   test(
+    'stored projection drops member names and verified flags and decodes both '
+    'old and new rows',
+    () async {
+      final (:group, :create) = await commitCreate(_groupA);
+      final row = await (database.select(
+        database.groupStates,
+      )..where((item) => item.groupId.equals(_groupA))).getSingle();
+      final encoded =
+          jsonDecode(utf8.decode(row.controlProjectionCiphertext))
+              as Map<String, Object?>;
+      final encodedMembers = (encoded['members'] as List<Object?>)
+          .cast<Map<String, Object?>>();
+
+      for (final member in encodedMembers) {
+        expect(member.containsKey('name'), isFalse);
+        expect(member.containsKey('verified'), isFalse);
+      }
+      expect((await stored(_groupA)).members, group.members);
+
+      // An existing database written before this change holds both keys.
+      final legacy = Map<String, Object?>.of(encoded)
+        ..['members'] = [
+          for (final member in encodedMembers)
+            {
+              ...member,
+              'name': member['user_id'] == _owner ? 'Owner' : 'Member',
+              'verified': member['user_id'] == _owner,
+            },
+        ];
+      await (database.update(
+        database.groupStates,
+      )..where((item) => item.groupId.equals(_groupA))).write(
+        GroupStatesCompanion(
+          controlProjectionCiphertext: Value(
+            Uint8List.fromList(utf8.encode(jsonEncode(legacy))),
+          ),
+        ),
+      );
+
+      final decodedLegacy = await stored(_groupA);
+      expect(decodedLegacy.members, group.members);
+    },
+  );
+
+  test(
     'a transition built on a state another commit replaced is refused whole',
     () async {
       final (:group, :create) = await commitCreate(_groupA);
@@ -761,11 +806,7 @@ void main() {
           revision: 3,
           previous: removal,
           operation: AddGroupMembersOperation([
-            GroupMember(
-              userId: _member,
-              displayName: 'Member',
-              role: GroupRole.member,
-            ),
+            GroupMember(userId: _member, role: GroupRole.member),
           ]),
         ),
       );
@@ -830,31 +871,11 @@ void main() {
           invitationPolicy: GroupInvitationPolicy.ownerAndAdmins,
           historySharingPolicy: GroupHistorySharingPolicy.newMessagesOnly,
           members: [
-            GroupMember(
-              userId: _owner,
-              displayName: 'Owner',
-              role: GroupRole.owner,
-            ),
-            GroupMember(
-              userId: _admin,
-              displayName: 'Admin',
-              role: GroupRole.admin,
-            ),
-            GroupMember(
-              userId: _adminTwo,
-              displayName: 'Admin two',
-              role: GroupRole.admin,
-            ),
-            GroupMember(
-              userId: _member,
-              displayName: 'Member',
-              role: GroupRole.member,
-            ),
-            GroupMember(
-              userId: _later,
-              displayName: 'Later',
-              role: GroupRole.member,
-            ),
+            GroupMember(userId: _owner, role: GroupRole.owner),
+            GroupMember(userId: _admin, role: GroupRole.admin),
+            GroupMember(userId: _adminTwo, role: GroupRole.admin),
+            GroupMember(userId: _member, role: GroupRole.member),
+            GroupMember(userId: _later, role: GroupRole.member),
           ],
         ),
       );
@@ -1228,13 +1249,8 @@ CreateGroupOperation _createOperation() => CreateGroupOperation(
   invitationPolicy: GroupInvitationPolicy.ownerAndAdmins,
   historySharingPolicy: GroupHistorySharingPolicy.newMessagesOnly,
   members: [
-    GroupMember(
-      userId: _owner,
-      displayName: 'Owner',
-      role: GroupRole.owner,
-      verified: true,
-    ),
-    GroupMember(userId: _member, displayName: 'Member', role: GroupRole.member),
+    GroupMember(userId: _owner, role: GroupRole.owner),
+    GroupMember(userId: _member, role: GroupRole.member),
   ],
 );
 
