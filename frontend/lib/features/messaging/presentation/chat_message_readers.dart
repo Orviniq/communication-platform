@@ -17,7 +17,8 @@ final class ChatMessageReader {
   /// Keys the entry. The list never draws it.
   final String userId;
 
-  /// The member's display name, or a short id for one the group does not name.
+  /// The member's display name, or "Unknown member" for one the group does
+  /// not name.
   final String name;
 
   /// The colour seed of the member's avatar, the one Group Info gives them.

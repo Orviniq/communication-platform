@@ -432,6 +432,7 @@ void main() {
     await _pumpApp(
       tester,
       summaries: [_summary('c-muted', peer: 'u-muted', mutedUntil: until)],
+      contacts: [_contact('u-muted', 'u-muted')],
     );
     await _openSearch(tester);
     await _type(tester, 'u-muted');

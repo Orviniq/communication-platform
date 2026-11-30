@@ -46,22 +46,32 @@ class VoiceRoomInfoPage extends StatelessWidget {
       builder: (context, ref, _) {
         final scope = ref.watch(voiceScopeProvider).value;
         final room = ref.watch(voiceRoomProvider(normalized));
-        if (scope == null || (!room.hasValue && !room.hasError)) {
+        final contacts = scope == null
+            ? null
+            : ref.watch(contactListProvider(scope.userId));
+        if (scope == null ||
+            (!room.hasValue && !room.hasError) ||
+            contacts == null ||
+            (!contacts.hasValue && !contacts.hasError)) {
           return voiceLoadingPage(context);
         }
         final state = room.value;
         if (state == null) {
           return voiceRoomMissingPage(context);
         }
-        final contacts =
-            ref.watch(contactListProvider(scope.userId)).value ??
-            const <ContactProjection>[];
+        final contactList = contacts.hasError
+            ? const <ContactProjection>[]
+            : (contacts.value ?? const <ContactProjection>[]);
         final useCases = ref.watch(roomUseCasesProvider).value;
         final call = ref.watch(voiceCallMirrorProvider);
         final controller = ref.watch(voiceCallControllerProvider(scope)).value;
         return VoiceRoomInfoView(
           room: state,
-          people: VoiceRoomPeople.fromContacts(scope.userId, contacts),
+          people: VoiceRoomPeople.fromContacts(
+            scope.userId,
+            contactList,
+            unknownName: AppLocalizations.of(context).userUnknown,
+          ),
           voiceAvailable: ref.watch(voiceAvailabilityProvider),
           offline: ref.watch(voiceOfflineProvider),
           callRoomId: call.roomId,

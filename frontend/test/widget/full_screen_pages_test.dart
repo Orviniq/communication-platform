@@ -267,7 +267,12 @@ void main() {
 
   testWidgets('back from a direct chat returns to the Chats list at the '
       'same place', (tester) async {
-    await _pumpApp(tester, size: _narrow, summaries: _summaries());
+    await _pumpApp(
+      tester,
+      size: _narrow,
+      summaries: _summaries(),
+      contacts: _peerContacts(),
+    );
     final offset = await _scrollChats(tester);
 
     await tester.tap(find.text('peer-20'));
@@ -678,7 +683,12 @@ void main() {
     testWidgets("the Chats list's conversation menu rests above the gesture "
         'bar', (tester) async {
       fakeSystemInsets(tester);
-      await _pumpApp(tester, size: _narrow, summaries: _summaries());
+      await _pumpApp(
+        tester,
+        size: _narrow,
+        summaries: _summaries(),
+        contacts: _peerContacts(),
+      );
 
       await tester.longPress(find.text('peer-00'));
       await _settle(tester);
@@ -901,6 +911,15 @@ List<ConversationSummary> _summaries() => [
     ),
 ];
 
+List<ContactProjection> _peerContacts() => [
+  for (var index = 0; index < 40; index += 1)
+    ContactProjection(
+      userId: 'peer-${index.toString().padLeft(2, '0')}',
+      username: 'peer-${index.toString().padLeft(2, '0')}',
+      trustState: ContactTrustState.verified,
+    ),
+];
+
 /// Mounts the application signed in, on the real router, over providers that
 /// never reach storage: the database never opens, and the few projections
 /// the pages under test draw are answered here. The call controller is never
@@ -910,6 +929,7 @@ Future<ProviderContainer> _pumpApp(
   required Size size,
   String initialLocation = '/chats',
   List<ConversationSummary> summaries = const [],
+  List<ContactProjection> contacts = const [],
   bool privateCache = true,
   Locale locale = const Locale('en'),
   List<Override> extra = const [],
@@ -939,7 +959,7 @@ Future<ProviderContainer> _pumpApp(
           ),
         ),
       ),
-      contactListProvider.overrideWith((ref, userId) => Stream.value(const [])),
+      contactListProvider.overrideWith((ref, userId) => Stream.value(contacts)),
       // A verified peer, so a direct chat's composer takes text.
       contactProvider.overrideWith(
         (ref, userId) => Stream.value(

@@ -761,6 +761,9 @@ class AppLocalizationsFa extends AppLocalizations {
   }
 
   @override
+  String get userUnknown => 'کاربر ناشناس';
+
+  @override
   String get chatTitle => 'گفت‌وگو';
 
   @override

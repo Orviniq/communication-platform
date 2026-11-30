@@ -1,8 +1,16 @@
+import 'dart:async';
+
+import 'package:communication_platform/app/dependencies/contact_providers.dart';
+import 'package:communication_platform/app/dependencies/voice_call_service_providers.dart';
+import 'package:communication_platform/app/dependencies/voice_room_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_screen_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contacts_new_page.dart';
+import 'package:communication_platform/features/voice/application/room_use_cases.dart';
+import 'package:communication_platform/features/voice/application/voice_call_controller.dart';
 import 'package:communication_platform/features/voice/domain/room_model.dart';
 import 'package:communication_platform/features/voice/presentation/create_voice_room_page.dart';
 import 'package:communication_platform/features/voice/presentation/voice_room_info_page.dart';
@@ -10,6 +18,7 @@ import 'package:communication_platform/features/voice/presentation/voice_room_in
 import 'package:communication_platform/features/voice/presentation/voice_room_view_models.dart';
 import 'package:communication_platform/features/voice/presentation/voice_rooms_page.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/system_insets.dart';
@@ -247,7 +256,11 @@ void main() {
         'Standup',
       );
       await tester.pump();
-      await _tapVisible(tester, _key('voice-room-details-continue'));
+      await tester.ensureVisible(_key('voice-room-details-continue'));
+      await tester.pump();
+      await tester.tap(_key('voice-room-details-continue'));
+      await tester.pump();
+      await tester.pump();
 
       expect(find.text('Step 2 of 3'), findsOneWidget);
       expect(find.text('sara'), findsOneWidget);
@@ -284,7 +297,11 @@ void main() {
         'Standup',
       );
       await tester.pump();
-      await _tapVisible(tester, _key('voice-room-details-continue'));
+      await tester.ensureVisible(_key('voice-room-details-continue'));
+      await tester.pump();
+      await tester.tap(_key('voice-room-details-continue'));
+      await tester.pump();
+      await tester.pump();
 
       expect(find.text('Nobody to invite yet'), findsOneWidget);
       await _tapVisible(tester, find.text('Verify a contact'));
@@ -310,7 +327,11 @@ void main() {
         'Standup',
       );
       await tester.pump();
-      await _tapVisible(tester, _key('voice-room-details-continue'));
+      await tester.ensureVisible(_key('voice-room-details-continue'));
+      await tester.pump();
+      await tester.tap(_key('voice-room-details-continue'));
+      await tester.pump();
+      await tester.pump();
       await _tapVisible(tester, _key('voice-invite-$voiceSara'));
       await _tapVisible(tester, _key('voice-room-invite-continue'));
       await _tapVisible(tester, _key('voice-room-create'));
@@ -674,6 +695,7 @@ void main() {
           room: voiceRoom(),
           people: VoiceRoomPeople(
             currentUserId: voiceSelf,
+            unknownName: 'Unknown user',
             people: {
               voiceSara: const VoiceRoomPerson(name: 'sara', verified: true),
               voiceMehdi: const VoiceRoomPerson(name: 'mehdi', verified: false),
@@ -782,6 +804,213 @@ void main() {
       );
       expect(entry.enabled, isFalse);
       expect(find.text('This server does not offer voice.'), findsOneWidget);
+    });
+  });
+
+  group('unknown users and contacts loading (U1, U2, U7)', () {
+    const strangerId = '9a8b7c6d-1234-4000-8000-000000000099';
+
+    RoomState roomWithStranger({
+      RoomLifecycle lifecycle = RoomLifecycle.active,
+      String? removedBy,
+    }) => RoomState(
+      roomId: voiceRoomId,
+      name: 'Weekly Sync',
+      members: [
+        RoomMember(
+          userId: voiceSelf,
+          membership: lifecycle == RoomLifecycle.removed
+              ? RoomMembershipState.removed
+              : RoomMembershipState.active,
+        ),
+        RoomMember(userId: voiceSara),
+        RoomMember(userId: strangerId),
+      ],
+      controlRevision: 2,
+      controlStateHash: '${'0' * 63}2',
+      lifecycle: lifecycle,
+      removedByUserId: removedBy,
+    );
+
+    List<Override> baseOverrides({
+      required RoomState room,
+      required Stream<List<ContactProjection>> contactsStream,
+    }) {
+      final log = <String>[];
+      final call = ScriptedCall(log);
+      final controller = VoiceCallController(
+        call: call,
+        microphone: RecordingMicrophone(log),
+        service: RecordingService(log),
+        availability: FixedAvailability(),
+      );
+      addTearDown(controller.dispose);
+      return [
+        voiceScopeProvider.overrideWith(
+          (ref) => (userId: voiceSelf, deviceId: voiceSelfDevice),
+        ),
+        voiceRoomProvider.overrideWith(
+          (ref, roomId) => Stream.value(roomId == voiceRoomId ? room : null),
+        ),
+        contactListProvider.overrideWith((ref, userId) => contactsStream),
+        roomUseCasesProvider.overrideWith(
+          (ref) => Completer<RoomUseCases>().future,
+        ),
+        voiceCallControllerProvider.overrideWith((ref, scope) => controller),
+        voiceAvailabilityProvider.overrideWithValue(true),
+        voiceOfflineProvider.overrideWithValue(false),
+      ];
+    }
+
+    testWidgets('VoiceRoomInfoPage waits for contacts, then shows "Unknown '
+        'user" and no user id for a non-contact member', (tester) async {
+      final contacts = StreamController<List<ContactProjection>>();
+      addTearDown(contacts.close);
+
+      await pumpVoiceRoute(
+        tester,
+        initialLocation: '/voice-rooms/$voiceRoomId',
+        settle: false,
+        overrides: baseOverrides(
+          room: roomWithStranger(),
+          contactsStream: contacts.stream,
+        ),
+        page: (state) =>
+            VoiceRoomInfoPage(roomId: state.pathParameters['roomId']!),
+      );
+
+      expect(find.text('Loading your rooms'), findsOneWidget);
+      expect(_key('voice-room-info-screen'), findsNothing);
+      expect(find.text('Unknown user'), findsNothing);
+
+      contacts.add([voiceContacts.first]);
+      await tester.pumpAndSettle();
+
+      expect(_key('voice-room-info-screen'), findsOneWidget);
+      expect(find.text('sara'), findsOneWidget);
+      expect(find.text('Unknown user'), findsOneWidget);
+      expect(find.textContaining(strangerId), findsNothing);
+      expect(find.textContaining(strangerId.substring(0, 8)), findsNothing);
+    });
+
+    testWidgets('VoiceRoomInfoPage treats a contacts error as an empty store '
+        'and shows "Unknown user"', (tester) async {
+      final contacts = StreamController<List<ContactProjection>>();
+      addTearDown(contacts.close);
+
+      await pumpVoiceRoute(
+        tester,
+        initialLocation: '/voice-rooms/$voiceRoomId',
+        settle: false,
+        overrides: baseOverrides(
+          room: roomWithStranger(),
+          contactsStream: contacts.stream,
+        ),
+        page: (state) =>
+            VoiceRoomInfoPage(roomId: state.pathParameters['roomId']!),
+      );
+
+      contacts.addError(StateError('contacts read failed'));
+      await tester.pumpAndSettle();
+
+      expect(_key('voice-room-info-screen'), findsOneWidget);
+      expect(find.text('Unknown user'), findsNWidgets(2));
+      expect(find.textContaining(strangerId), findsNothing);
+    });
+
+    testWidgets('VoiceRoomInfoPage in Persian shows "کاربر ناشناس" for a '
+        'non-contact member', (tester) async {
+      await pumpVoiceRoute(
+        tester,
+        initialLocation: '/voice-rooms/$voiceRoomId',
+        locale: const Locale('fa'),
+        overrides: baseOverrides(
+          room: roomWithStranger(),
+          contactsStream: Stream.value([voiceContacts.first]),
+        ),
+        page: (state) =>
+            VoiceRoomInfoPage(roomId: state.pathParameters['roomId']!),
+      );
+
+      expect(find.text('کاربر ناشناس'), findsOneWidget);
+      expect(find.textContaining(strangerId), findsNothing);
+      expect(find.textContaining(strangerId.substring(0, 8)), findsNothing);
+    });
+
+    testWidgets('VoiceRoomInvitePage waits for contacts before rendering, and '
+        'shows "Unknown user" on error when removed by an unknown member', (
+      tester,
+    ) async {
+      final contacts = StreamController<List<ContactProjection>>();
+      addTearDown(contacts.close);
+
+      await pumpVoiceRoute(
+        tester,
+        initialLocation: '/voice-rooms/$voiceRoomId/invite',
+        settle: false,
+        overrides: baseOverrides(
+          room: roomWithStranger(
+            lifecycle: RoomLifecycle.removed,
+            removedBy: strangerId,
+          ),
+          contactsStream: contacts.stream,
+        ),
+        page: (state) =>
+            VoiceRoomInvitePage(roomId: state.pathParameters['roomId']!),
+      );
+
+      expect(find.text('Loading your rooms'), findsOneWidget);
+      expect(_key('voice-room-invite-screen'), findsNothing);
+      expect(find.text('Unknown user'), findsNothing);
+
+      contacts.addError(StateError('contacts read failed'));
+      await tester.pumpAndSettle();
+
+      expect(_key('voice-room-invite-screen'), findsOneWidget);
+      expect(
+        find.textContaining('Unknown user removed you from this room'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(strangerId), findsNothing);
+    });
+
+    testWidgets('CreateVoiceRoomPage keeps contactsLoading on step 2 and '
+        'treats a contacts error as an empty store', (tester) async {
+      final contacts = StreamController<List<ContactProjection>>();
+      addTearDown(contacts.close);
+
+      await pumpVoiceRoute(
+        tester,
+        initialLocation: '/voice-rooms/new',
+        overrides: baseOverrides(
+          room: roomWithStranger(),
+          contactsStream: contacts.stream,
+        ),
+        page: (_) => const CreateVoiceRoomPage(),
+      );
+
+      expect(_key('create-voice-room-screen'), findsOneWidget);
+      await tester.enterText(
+        find.descendant(
+          of: _key('voice-room-name-field'),
+          matching: find.byType(EditableText),
+        ),
+        'Standup',
+      );
+      await tester.pump();
+      await tester.ensureVisible(_key('voice-room-details-continue'));
+      await tester.pump();
+      await tester.tap(_key('voice-room-details-continue'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Loading contacts'), findsOneWidget);
+
+      contacts.addError(StateError('contacts read failed'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Loading contacts'), findsNothing);
+      expect(find.text('Nobody to invite yet'), findsOneWidget);
     });
   });
 }

@@ -428,10 +428,10 @@ rooms pinned at top. The primary hub.
   ([Adaptive shell](#adaptive-shell)). The icon is the only search entry: the body holds no search field.
 - **Body:** the scrollable list, and nothing above it. Order: pinned items first (including
   active voice rooms and pinned conversations), then the rest by most recent activity.
-- **A row for a sender whose messages are held until verified** ([ADR-093](../architecture/decisions/093-held-first-message.md) D18).
+- **A row for a sender whose messages are held until verified** ([ADR-093](../architecture/decisions/093-held-first-message.md) D18, [ADR-102](../architecture/decisions/102-unknown-user-names.md)).
   One row for each sender with held envelopes: "@username sent you N messages. Verify to read
-  them." ("1 message. Verify to read it." for one; the short identity without the "@" when
-  this phone has no contact row for the sender). It shows no preview, time, badge or menu,
+  them." ("1 message. Verify to read it." for one; "Unknown user" without the "@" when
+  this phone has no contact row for the sender, with an avatar seeded from the user id). It shows no preview, time, badge or menu,
   because no conversation exists yet. It sorts among the conversations by its latest hold
   time, below the pinned ones. A tap opens that sender's safety number
   (`/contacts/:userId/safety`), whose out-of-band comparison is the verification. The row goes
@@ -442,8 +442,8 @@ rooms pinned at top. The primary hub.
 - **Active voice-room banner** ([Persistent elements](#persistent-elements)) sits above the tab bar when applicable.
 
 **Each conversation item shows:**
-- Avatar (contact photo for DMs; group photo for groups — decrypted locally).
-- Title (contact/group name — decrypted locally).
+- Avatar (contact photo for DMs; group photo for groups — decrypted locally; id-seeded avatar for an unknown DM peer).
+- Title (contact/group name — decrypted locally; "Unknown user" when a DM peer is absent from contacts, waiting for the contacts store's first answer).
 - Last-message preview (decrypted locally).
 - Timestamp of last activity.
 - Unread count badge.
@@ -709,7 +709,7 @@ long-press.
   next active connection or background poll; there is no foreign push.
 - *Not delivered yet* — a line under the newest own direct message that the relay accepted and
   that has no delivery receipt an hour after it was sent: "Not delivered yet. If @username has
-  not verified you, ask them to." ([ADR-093](../architecture/decisions/093-held-first-message.md) D19). It is one line between the
+  not verified you, ask them to." ([ADR-093](../architecture/decisions/093-held-first-message.md) D19; "Unknown user" without the "@" when this phone has no contact row for the peer, per [ADR-102](../architecture/decisions/102-unknown-user-names.md)). It is one line between the
   timeline and the composer, and the screen holds a timer only for a qualifying message younger
   than an hour. Never in a group chat or Saved Messages, and never under a queued, sending or
   failed message.
@@ -820,7 +820,7 @@ history; up to ~50 members; roles **owner → admins → members**.
      group**, **Add members**, **Edit group**) are all in Group Info ([Group Info screen](#group-info-screen)).
 2. **Message list:** as [DM Chat Screen](#dm-chat-screen), read through the same projection ([ADR-090](../architecture/decisions/090-group-timeline.md) D1).
    The first bubble of each run from another member carries that member's display name from
-   the roster, or a short form of the user id for a sender the roster does not name; there is
+   the contacts store, or "Unknown member" for a sender the store does not name ([ADR-102](../architecture/decisions/102-unknown-user-names.md)); there is
    no avatar beside a bubble. A reply quotes the name of the member who wrote the replied
    message. The pinned banner of [DM Chat Screen](#dm-chat-screen) shows above the list to every member: it counts the
    group's pinned messages, a tap jumps to the first, and *View all* lists them, with *Unpin*
@@ -889,8 +889,8 @@ not deleted shows a row above its actions: **Seen by N**, where N is the number 
 read it, or **Not seen yet**. The row follows the database while the sheet is open, and it is
 one button with the count in its label. A tap on it closes the sheet and opens the reader list
 in a sheet of its own, titled **Seen by**. The list shows each member who read the message once:
-the member's avatar, the member's display name, or a short form of the user id for a member the
-roster does not name, and the read time. The time is written as a message time is, with the
+the member's avatar, the member's display name, or "Unknown member" for a member the
+contacts store does not name ([ADR-102](../architecture/decisions/102-unknown-user-names.md)), and the read time. The time is written as a message time is, with the
 date before it when the read was not today. A member whose read time could not be placed shows
 **Time unknown**. The newest read is first. A member read on several devices shows the earliest
 time. The list changes while it is open, and with no reader it says **Not seen yet**. A screen
@@ -928,7 +928,7 @@ stay clear of them.
    **Room info** affordance ([Voice Room Info screen](#voice-room-info-screen)). The bar grows with the text rather than truncating the
    count.
 2. **Participants area (main):** this device's own tile first, then one tile for each other
-   device of the call — avatar, name, and a status line that is always an icon and a word,
+   device of the call — avatar (seeded from the user id), name from the local contacts store (or "Unknown user" when absent, waiting for the store's first answer; [ADR-102](../architecture/decisions/102-unknown-user-names.md)), and a status line that is always an icon and a word,
    never colour alone. **[PRIVACY]** Each tile is its own connection, encrypted end to end
    between the two devices by DTLS-SRTP. **There is no media server.** Every path crosses
    the self-hosted relay, which forwards packets it cannot open and which sees only who is
@@ -1211,7 +1211,7 @@ On a server with no voice the flow offers no room to create.
    state, the room is paused until it is settled, the session started offline, or a call
    runs in another room.
    With no voice on the server there is no button, only that statement.
-4. **Members list:** "N members", this account as *You*, then each member by name with
+4. **Members list:** "N members", this account as *You*, then each member by name from the local contacts store (or "Unknown user" when absent, waiting for the store's first answer; [ADR-102](../architecture/decisions/102-unknown-user-names.md)) with
    *Verified* or *Not verified* as an icon and a word; **Invite people** → picker ([Voice Room invite picker](#voice-room-invite-picker))
    while the room holds fewer than 50. No role tags: every active member may add a member,
    remove a member and rename the room. Tapping a member → a sheet or dialog with the

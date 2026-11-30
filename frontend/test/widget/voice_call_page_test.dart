@@ -10,6 +10,7 @@ import 'package:communication_platform/app/dependencies/voice_call_service_provi
 import 'package:communication_platform/app/dependencies/voice_room_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_screen_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/server_config/domain/server_config_model.dart';
 import 'package:communication_platform/features/voice/application/room_use_cases.dart';
 import 'package:communication_platform/features/voice/application/voice_call_controller.dart';
@@ -421,7 +422,10 @@ void main() {
         controller,
         roomId: callRoomId,
         room: mesh.room.stateFor(eleventh.userId),
-        people: VoiceRoomPeople(currentUserId: eleventh.userId),
+        people: VoiceRoomPeople(
+          currentUserId: eleventh.userId,
+          unknownName: 'Unknown user',
+        ),
       );
 
       await tester.ensureVisible(key('voice-call-join'));
@@ -889,5 +893,121 @@ void main() {
       find.byKey(const ValueKey('active-voice-banner'), skipOffstage: false),
       findsNothing,
     );
+  });
+
+  group('unknown users and contacts loading (U1, U2, U7)', () {
+    const strangerId = '9a8b7c6d-1234-4000-8000-000000000099';
+    const strangerDeviceId = '9a8b7c6d-1234-4000-8000-0000000000d9';
+
+    Future<void> pumpRoutedCall(
+      WidgetTester tester, {
+      required VoiceCallController controller,
+      required RoomState room,
+      required Stream<List<ContactProjection>> contactsStream,
+    }) => pumpVoiceRoute(
+      tester,
+      initialLocation: '/voice-rooms/${room.roomId}/call',
+      settle: false,
+      overrides: [
+        publishedLimitsProvider.overrideWithValue(ServerConfig.fallback),
+        voiceScopeProvider.overrideWith(
+          (ref) => (userId: voiceSelf, deviceId: voiceSelfDevice),
+        ),
+        voiceRoomProvider.overrideWith(
+          (ref, roomId) => Stream.value(roomId == room.roomId ? room : null),
+        ),
+        contactListProvider.overrideWith((ref, userId) => contactsStream),
+        voiceCallControllerProvider.overrideWith((ref, scope) => controller),
+        voiceAvailabilityProvider.overrideWithValue(true),
+        voiceOfflineProvider.overrideWithValue(false),
+        voiceSignallingConnectedProvider.overrideWithValue(true),
+      ],
+      page: (state) => VoiceCallPage(roomId: state.pathParameters['roomId']!),
+    );
+
+    testWidgets('waits for contacts before rendering, then shows "Unknown '
+        'user" and no user id for a non-contact participant', (tester) async {
+      final contacts = StreamController<List<ContactProjection>>();
+      addTearDown(contacts.close);
+      call.peers = const [
+        _sara,
+        VoiceCallParticipant(
+          userId: strangerId,
+          deviceId: strangerDeviceId,
+          status: VoiceParticipantStatus.connected,
+        ),
+      ];
+      final controller = controllerWith();
+      await controller.join(voiceRoomId);
+      final room = RoomState(
+        roomId: voiceRoomId,
+        name: 'Weekly Sync',
+        members: [
+          RoomMember(userId: voiceSelf),
+          RoomMember(userId: voiceSara),
+          RoomMember(userId: strangerId),
+        ],
+        controlRevision: 2,
+        controlStateHash: '${'0' * 63}2',
+      );
+
+      await pumpRoutedCall(
+        tester,
+        controller: controller,
+        room: room,
+        contactsStream: contacts.stream,
+      );
+
+      expect(find.text('Loading your rooms'), findsOneWidget);
+      expect(find.text('Unknown user'), findsNothing);
+      expect(key('voice-call-people'), findsNothing);
+
+      contacts.add([voiceContacts.first]);
+      await tester.pumpAndSettle();
+
+      expect(find.text('sara'), findsOneWidget);
+      expect(find.text('Unknown user'), findsOneWidget);
+      expect(find.textContaining(strangerId), findsNothing);
+      expect(find.textContaining(strangerId.substring(0, 8)), findsNothing);
+    });
+
+    testWidgets('treats a contacts error as an empty store and shows "Unknown '
+        'user"', (tester) async {
+      final contacts = StreamController<List<ContactProjection>>();
+      addTearDown(contacts.close);
+      call.peers = const [
+        VoiceCallParticipant(
+          userId: strangerId,
+          deviceId: strangerDeviceId,
+          status: VoiceParticipantStatus.connected,
+        ),
+      ];
+      final controller = controllerWith();
+      await controller.join(voiceRoomId);
+      final room = RoomState(
+        roomId: voiceRoomId,
+        name: 'Weekly Sync',
+        members: [
+          RoomMember(userId: voiceSelf),
+          RoomMember(userId: strangerId),
+        ],
+        controlRevision: 2,
+        controlStateHash: '${'0' * 63}2',
+      );
+
+      await pumpRoutedCall(
+        tester,
+        controller: controller,
+        room: room,
+        contactsStream: contacts.stream,
+      );
+
+      contacts.addError(StateError('contacts read failed'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Unknown user'), findsOneWidget);
+      expect(find.textContaining(strangerId), findsNothing);
+      expect(find.textContaining(strangerId.substring(0, 8)), findsNothing);
+    });
   });
 }

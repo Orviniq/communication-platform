@@ -40,13 +40,17 @@ class CreateVoiceRoomPage extends StatelessWidget {
         }
         final contacts = ref.watch(contactListProvider(scope.userId));
         final useCases = ref.watch(roomUseCasesProvider).value;
+        final contactList = contacts.hasError
+            ? const <ContactProjection>[]
+            : (contacts.value ?? const <ContactProjection>[]);
         final people = VoiceRoomPeople.fromContacts(
           scope.userId,
-          contacts.value ?? const <ContactProjection>[],
+          contactList,
+          unknownName: AppLocalizations.of(context).userUnknown,
         );
         return CreateVoiceRoomView(
           candidates: people.verifiedContacts(),
-          contactsLoading: !contacts.hasValue,
+          contactsLoading: !contacts.hasValue && !contacts.hasError,
           voiceAvailable: ref.watch(voiceAvailabilityProvider),
           onCreate: useCases == null
               ? null

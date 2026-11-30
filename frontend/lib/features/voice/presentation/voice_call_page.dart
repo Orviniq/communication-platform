@@ -50,19 +50,28 @@ class VoiceCallPage extends StatelessWidget {
             ? null
             : ref.watch(voiceCallControllerProvider(scope)).value;
         final room = ref.watch(voiceRoomProvider(normalized));
+        final contacts = scope == null
+            ? null
+            : ref.watch(contactListProvider(scope.userId));
         if (scope == null ||
             controller == null ||
-            (!room.hasValue && !room.hasError)) {
+            (!room.hasValue && !room.hasError) ||
+            contacts == null ||
+            (!contacts.hasValue && !contacts.hasError)) {
           return voiceLoadingPage(context);
         }
-        final contacts =
-            ref.watch(contactListProvider(scope.userId)).value ??
-            const <ContactProjection>[];
+        final contactList = contacts.hasError
+            ? const <ContactProjection>[]
+            : (contacts.value ?? const <ContactProjection>[]);
         return VoiceCallView(
           roomId: normalized,
           room: room.value,
           controller: controller,
-          people: VoiceRoomPeople.fromContacts(scope.userId, contacts),
+          people: VoiceRoomPeople.fromContacts(
+            scope.userId,
+            contactList,
+            unknownName: AppLocalizations.of(context).userUnknown,
+          ),
           voiceAvailable: ref.watch(voiceAvailabilityProvider),
           signallingConnected: ref.watch(voiceSignallingConnectedProvider),
           offline: ref.watch(voiceOfflineProvider),

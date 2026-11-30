@@ -1,6 +1,5 @@
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
-import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_model_mapper.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -60,8 +59,7 @@ void main() {
 
   group('a group (ADR-090)', () {
     const names = {_alice: 'Alice', _bob: 'Bob'};
-    String memberName(String userId) =>
-        names[userId] ?? chatShortIdentity(userId);
+    String memberName(String userId) => names[userId] ?? 'Unknown member';
     List<ChatMessageViewModel> mapGroup(
       ChatMessageProjection projection,
       List<ConversationMessage> source, {
@@ -85,11 +83,11 @@ void main() {
 
       expect(
         [for (final view in views) view.authorName],
-        ['Alice', chatShortIdentity(_stranger), 'You', 'Bob', 'Alice', 'Alice'],
+        ['Alice', 'Unknown member', 'You', 'Bob', 'Alice', 'Alice'],
       );
       expect(
         [for (final view in views) view.replyAuthor],
-        [null, null, null, 'Alice', chatShortIdentity(_stranger), 'You'],
+        [null, null, null, 'Alice', 'Unknown member', 'You'],
       );
       // A user the roster does not name is never shown by the raw id.
       expect(views[1].authorName, isNot(_stranger));

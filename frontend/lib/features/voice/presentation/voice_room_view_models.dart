@@ -1,5 +1,4 @@
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
-import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
 import 'package:communication_platform/features/voice/domain/room_model.dart';
 
 /// One account as a voice screen names it.
@@ -16,11 +15,12 @@ final class VoiceRoomPerson {
 ///
 /// A room keeps no display name and no verification of its own: both are read
 /// from contacts (`room_model.dart`, `RoomMember`). An account that is not a
-/// contact is named by the short form of its id the chat list uses, and never
-/// by anything a member sent.
+/// contact is named by [unknownName] ("Unknown user"), never by its user id
+/// and never by anything a member sent.
 final class VoiceRoomPeople {
   VoiceRoomPeople({
     required String currentUserId,
+    required this.unknownName,
     Map<String, VoiceRoomPerson> people = const {},
   }) : currentUserId = currentUserId.toLowerCase(),
        _people = {
@@ -30,9 +30,11 @@ final class VoiceRoomPeople {
 
   factory VoiceRoomPeople.fromContacts(
     String currentUserId,
-    Iterable<ContactProjection> contacts,
-  ) => VoiceRoomPeople(
+    Iterable<ContactProjection> contacts, {
+    required String unknownName,
+  }) => VoiceRoomPeople(
     currentUserId: currentUserId,
+    unknownName: unknownName,
     people: {
       for (final contact in contacts)
         contact.userId: VoiceRoomPerson(
@@ -43,12 +45,13 @@ final class VoiceRoomPeople {
   );
 
   final String currentUserId;
+  final String unknownName;
   final Map<String, VoiceRoomPerson> _people;
 
   bool isCurrentUser(String userId) => userId.toLowerCase() == currentUserId;
 
   String nameOf(String userId) =>
-      _people[userId.toLowerCase()]?.name ?? chatShortIdentity(userId);
+      _people[userId.toLowerCase()]?.name ?? unknownName;
 
   bool isVerified(String userId) =>
       _people[userId.toLowerCase()]?.verified ?? false;

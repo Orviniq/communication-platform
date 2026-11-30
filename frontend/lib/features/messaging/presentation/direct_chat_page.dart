@@ -18,10 +18,10 @@ import 'package:communication_platform/features/attachments/presentation/attachm
 import 'package:communication_platform/features/attachments/presentation/attachment_upload_tray.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/groups/presentation/group_components.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_arrivals.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_attachment_tiles.dart';
-import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_conversation_view.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_forward.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_model_mapper.dart';
@@ -218,6 +218,9 @@ class _ProjectedConversationPageState
       conversationSummariesProvider(widget.currentUserId),
       (_, _) {},
     );
+    // Live subscription for the forward picker, which reads the contacts store
+    // when it opens (U5).
+    ref.listenManual(contactListProvider(widget.currentUserId), (_, _) {});
     _readMarker = VisibleConversationReadMarker(
       registry: ref.read(visibleConversationProvider),
       conversationId: widget.conversationId,
@@ -313,11 +316,14 @@ class _ProjectedConversationPageState
     final contact = peerUserId == null
         ? const AsyncValue<ContactProjection?>.data(null)
         : ref.watch(contactProvider(peerUserId));
-    final peerName =
-        contact.value?.presentationName ??
-        (peerUserId == null
-            ? strings.savedMessagesTitle
-            : chatShortIdentity(peerUserId));
+    final contactResolved =
+        peerUserId == null || contact.hasValue || contact.hasError;
+    final resolvedContact = contact.hasError ? null : contact.value;
+    final peerName = peerUserId == null
+        ? strings.savedMessagesTitle
+        : !contactResolved
+        ? ''
+        : resolvedContact?.presentationName ?? strings.userUnknown;
     final messages = ref.watch(
       conversationMessagesProvider((
         currentUserId: widget.currentUserId,
@@ -342,8 +348,8 @@ class _ProjectedConversationPageState
     final securityGate = savedMessages
         ? ChatSecurityGate.ready
         : ChatViewModelMapper.securityGate(
-            contact.value?.trustState,
-            resolved: contact.hasValue || contact.hasError,
+            resolvedContact?.trustState,
+            resolved: contactResolved,
           );
     final model = messages.when(
       data: (timeline) => ChatTimelineViewModel(
@@ -402,12 +408,19 @@ class _ProjectedConversationPageState
         errorCode: 'local_history_unavailable',
       ),
     );
-    final username = contact.value?.username;
-    final hintPeer = peerUserId == null || savedMessages
+    final username = resolvedContact?.username;
+    final hintPeer = peerUserId == null || savedMessages || !contactResolved
         ? null
         : username == null
-        ? chatShortIdentity(peerUserId)
+        ? strings.userUnknown
         : '@$username';
+    final peerAvatarSeed =
+        peerUserId != null &&
+            !savedMessages &&
+            contactResolved &&
+            resolvedContact == null
+        ? groupAvatarSeed(peerUserId)
+        : null;
     // Registering visibility here rather than inside the view keeps it tied to
     // the route that actually resolved a conversation identity, and to the
     // identity it resolved. A message arriving into the conversation on screen
@@ -419,6 +432,7 @@ class _ProjectedConversationPageState
       child: ChatConversationView(
         model: model,
         peerUserId: peerUserId,
+        peerAvatarSeed: peerAvatarSeed,
         peerStatus: peerStatus,
         initialDraft: draft,
         forwardTargets: () => _forwardTargets(strings),
@@ -436,7 +450,8 @@ class _ProjectedConversationPageState
           publishedLimitsProvider.select((limits) => limits.attachmentTtlDays),
         ),
         // Named as the Chats row names a sender: the username with an `@`, or
-        // the short identity without one. Saved Messages names nobody.
+        // the localized unknown-user label without one. Saved Messages names
+        // nobody.
         undeliveredHintPeer: hintPeer,
         now: ref.watch(timeSourceProvider).now,
         onIntent: (intent) => _dispatch(context, intent),

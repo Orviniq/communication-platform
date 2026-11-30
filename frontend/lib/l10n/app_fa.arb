@@ -245,6 +245,7 @@
       "sender": {"type": "String"}
     }
   },
+  "userUnknown": "کاربر ناشناس",
   "chatTitle": "گفت‌وگو",
   "savedMessagesTitle": "پیام‌های ذخیره‌شده",
   "savedMessagesEmptyTitle": "هنوز چیزی ذخیره نشده",

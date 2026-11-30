@@ -29,7 +29,6 @@ import 'package:communication_platform/features/messaging/application/ports/conv
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_application_event_projector.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_conversation_domain_repository.dart';
-import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_conversation_view.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
 import 'package:communication_platform/features/messaging/presentation/direct_chat_page.dart';
@@ -56,6 +55,9 @@ const _member = '00000000-0000-0000-0000-000000000003';
 const _otherMember = '00000000-0000-0000-0000-000000000004';
 const _directId =
     'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+const _contactDirectId =
+    'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+const _unknownPeer = '1a2b3c4d5e6f70818293a4b5';
 const _groupId =
     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const _leftGroupId =
@@ -89,6 +91,7 @@ void main() {
     bool unread = false,
     VisibleConversationRegistry? registry,
     List<ConversationSummary> others = const [],
+    List<ContactProjection> contacts = const [],
     List<_SeedMessage> messages = const [
       (id: _messageId, sender: _member, text: 'hello team'),
       (id: _secondMessageId, sender: _member, text: 'see you there'),
@@ -112,6 +115,7 @@ void main() {
         _summary(_groupId, ConversationKind.group, title: 'Team'),
         ...others,
       ],
+      contacts: contacts,
       registry: registry,
       page: const GroupChatPage(groupId: _groupId),
     );
@@ -694,20 +698,36 @@ void main() {
     ) async {
       await openGroup(
         tester,
-        others: [_summary(_directId, ConversationKind.direct, peer: _peer)],
+        others: [
+          _summary(
+            _directId,
+            ConversationKind.direct,
+            peer: _peer,
+            at: 1700000002000,
+          ),
+          _summary(
+            _contactDirectId,
+            ConversationKind.direct,
+            peer: _otherMember,
+            at: 1700000001000,
+          ),
+        ],
+        contacts: [_contact(_otherMember, 'other_u', name: 'Other Contact')],
       );
 
       await _openActions(tester, 'hello team');
       await tester.tap(find.text(strings.chatForwardAction));
       await tester.pumpAndSettle();
-      // The open group is not a target of its own forward.
+      // The open group is not a target of its own forward. A contact shows its
+      // name and an unknown peer shows "Unknown user".
       expect(_targetTitles(tester), [
         strings.savedMessagesTitle,
-        chatShortIdentity(_peer),
+        strings.userUnknown,
+        'Other Contact',
       ]);
       await tester.tap(find.text(strings.savedMessagesTitle).last);
       await tester.pump();
-      await tester.tap(find.text(chatShortIdentity(_peer)).last);
+      await tester.tap(find.text(strings.userUnknown).last);
       await tester.pump();
       await tester.tap(find.text(strings.chatForwardAction).last);
       await tester.pumpAndSettle();
@@ -726,6 +746,67 @@ void main() {
       }
       expect(find.text(strings.chatActionFailedMessage), findsNothing);
     });
+
+    testWidgets(
+      'from a direct chat, the forward picker names a contact by its name and '
+      'an unknown peer by the word',
+      (tester) async {
+        const unknownDirectId =
+            'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
+        await _seedConversation(
+          database,
+          conversationId: _directId,
+          kind: ConversationKind.direct,
+          peerUserId: _peer,
+          messages: [(id: _messageId, sender: _peer, text: 'forward me')],
+        );
+        await _pump(
+          tester,
+          database: database,
+          fanout: fanout,
+          groupSender: groupSender,
+          groups: {_groupId: _group(_groupId, 'Team')},
+          summaries: [
+            _summary(_directId, ConversationKind.direct, peer: _peer),
+            _summary(
+              _contactDirectId,
+              ConversationKind.direct,
+              peer: _otherMember,
+              at: 1700000002000,
+            ),
+            _summary(
+              unknownDirectId,
+              ConversationKind.direct,
+              peer: _unknownPeer,
+              at: 1700000001000,
+            ),
+          ],
+          contacts: [_contact(_otherMember, 'other_u', name: 'Other Contact')],
+          page: const DirectChatPage(
+            peerUserId: _peer,
+            conversationId: _directId,
+          ),
+        );
+
+        await _openActions(tester, 'forward me');
+        await tester.tap(find.text(strings.chatForwardAction).last);
+        await tester.pumpAndSettle();
+
+        expect(_targetTitles(tester), [
+          strings.savedMessagesTitle,
+          'Other Contact',
+          strings.userUnknown,
+        ]);
+        expect(find.textContaining('1a2b3c4d'), findsNothing);
+        await tester.tap(find.text('Other Contact').last);
+        await tester.pump();
+        await tester.tap(find.text(strings.chatForwardAction).last);
+        await tester.pumpAndSettle();
+
+        expect(fanout.events, hasLength(1));
+        expect(fanout.events.single.peerUserId, _otherMember);
+      },
+    );
 
     testWidgets('the picker of an attachment message lists no group', (
       tester,
@@ -1021,6 +1102,21 @@ GroupState _group(
   lifecycle: lifecycle,
 );
 
+ContactProjection _contact(String userId, String username, {String? name}) =>
+    ContactProjection(
+      userId: userId,
+      username: username,
+      trustState: ContactTrustState.verified,
+      authenticatedProfile: name == null
+          ? null
+          : AuthenticatedProfile(
+              displayName: name,
+              avatarSeed: 1,
+              version: 1,
+              authorDeviceId: 'device',
+            ),
+    );
+
 Future<ProviderContainer> _pump(
   WidgetTester tester, {
   required LocalDatabase database,
@@ -1029,6 +1125,7 @@ Future<ProviderContainer> _pump(
   required Map<String, GroupState> groups,
   required List<ConversationSummary> summaries,
   required Widget page,
+  List<ContactProjection> contacts = const [],
   VisibleConversationRegistry? registry,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -1051,6 +1148,7 @@ Future<ProviderContainer> _pump(
       conversationSummariesProvider.overrideWith(
         (ref, userId) => Stream.value(summaries),
       ),
+      contactListProvider.overrideWith((ref, userId) => Stream.value(contacts)),
       contactProvider.overrideWith(
         (ref, userId) => Stream.value(
           ContactProjection(

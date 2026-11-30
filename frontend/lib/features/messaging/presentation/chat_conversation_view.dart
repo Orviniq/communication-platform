@@ -24,6 +24,7 @@ class ChatConversationView extends StatefulWidget {
     required this.model,
     required this.onIntent,
     this.peerUserId,
+    this.peerAvatarSeed,
     this.peerStatus = const PeerStatusNone(),
     this.initialDraft,
     this.forwardTargets,
@@ -39,6 +40,11 @@ class ChatConversationView extends StatefulWidget {
   final ChatTimelineViewModel model;
   final ChatIntentCallback onIntent;
   final String? peerUserId;
+
+  /// Seed for the header avatar when the peer is not in the local contacts
+  /// store. Null for a named contact, Saved Messages, or while the contact
+  /// read is in flight.
+  final int? peerAvatarSeed;
 
   /// What this phone knows of the peer's online status, drawn under the name
   /// when the peer is verified (ADR-098 D11). Nothing for Saved Messages.
@@ -63,9 +69,10 @@ class ChatConversationView extends StatefulWidget {
   final int attachmentRetentionDays;
 
   /// How the peer is named in the line under an own direct message that no
-  /// receipt has answered for an hour (ADR-093 D19): `@username`, or the short
-  /// identity without the `@`. Null shows no such line, as in Saved Messages.
-  /// A group chat has its own page and never draws it.
+  /// receipt has answered for an hour (ADR-093 D19): `@username`, or the
+  /// localized unknown-user label without the `@`. Null shows no such line, as
+  /// in Saved Messages or while the contact read is in flight. A group chat has
+  /// its own page and never draws it.
   final String? undeliveredHintPeer;
 
   /// The clock the line's hour is counted against.
@@ -187,6 +194,7 @@ class _ChatConversationViewState extends State<ChatConversationView> {
                     ContactAvatar(
                       username: widget.model.title,
                       semanticLabel: widget.model.title,
+                      authenticatedSeed: widget.peerAvatarSeed,
                       radius: 20,
                     ),
                   const SizedBox(width: AppSpacing.x2),

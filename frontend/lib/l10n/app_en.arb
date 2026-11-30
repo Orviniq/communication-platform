@@ -298,7 +298,7 @@
   },
   "chatsHeldSenderLine": "{count, plural, =1{{sender} sent you 1 message. Verify to read it.} other{{sender} sent you {count} messages. Verify to read them.}}",
   "@chatsHeldSenderLine": {
-    "description": "The Chats row of a sender whose messages wait for a verification (ADR-093 D18). {sender} is '@username', or a short identity when this phone has no name for the sender. It is the sender's claim until the safety number is compared, and the row shows nothing of the messages.",
+    "description": "The Chats row of a sender whose messages wait for a verification (ADR-093 D18). {sender} is '@username', or userUnknown when this phone has no name for the sender. It is the sender's claim until the safety number is compared, and the row shows nothing of the messages.",
     "placeholders": {
       "count": {"type": "int"},
       "sender": {"type": "String"}
@@ -310,10 +310,14 @@
   },
   "chatUndeliveredHint": "Not delivered yet. If {sender} has not verified you, ask them to.",
   "@chatUndeliveredHint": {
-    "description": "The line under the newest own direct message that no receipt has answered for an hour (ADR-093 D19). {sender} is '@username', or a short identity when this phone has no name for the peer. A phone that is only off costs the reader one line of advice that does not apply.",
+    "description": "The line under the newest own direct message that no receipt has answered for an hour (ADR-093 D19). {sender} is '@username', or userUnknown when this phone has no name for the peer. A phone that is only off costs the reader one line of advice that does not apply.",
     "placeholders": {
       "sender": {"type": "String"}
     }
+  },
+  "userUnknown": "Unknown user",
+  "@userUnknown": {
+    "description": "Display label for a user outside groups whose name is not in the local contacts store."
   },
   "chatTitle": "Conversation",
   "savedMessagesTitle": "Saved Messages",

@@ -763,6 +763,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get userUnknown => 'Unknown user';
+
+  @override
   String get chatTitle => 'Conversation';
 
   @override

@@ -220,6 +220,7 @@ final class ChatListItemViewModel {
     required this.pinned,
     required this.savedMessages,
     required this.peerUserId,
+    this.avatarSeed,
     this.delivery,
     this.group = false,
   });
@@ -233,6 +234,11 @@ final class ChatListItemViewModel {
   final bool pinned;
   final bool savedMessages;
   final String? peerUserId;
+
+  /// Seed for the avatar when the peer is not in the local contacts store, so
+  /// two unknown users look distinct. Null for named contacts, groups, and Saved
+  /// Messages.
+  final int? avatarSeed;
   final ChatDeliveryViewState? delivery;
   final bool group;
 }
@@ -273,17 +279,22 @@ final class ChatHeldSenderViewModel {
     required this.avatarName,
     required this.count,
     required this.latestHeldAt,
+    this.avatarSeed,
   });
 
   /// The claimed sender, which the safety-number route is opened for.
   final String userId;
 
-  /// How the row names the sender: `@username`, or the short identity without
-  /// the `@` for a user this phone has no contact row for.
+  /// How the row names the sender: `@username`, or the localized unknown-user
+  /// label without the `@` for a user this phone has no contact row for.
   final String sender;
 
-  /// What the deterministic local avatar is drawn from.
+  /// What the deterministic local avatar initials are drawn from.
   final String avatarName;
+
+  /// Seed for the avatar color when the sender is not in the local contacts
+  /// store.
+  final int? avatarSeed;
 
   final int count;
   final DateTime latestHeldAt;
