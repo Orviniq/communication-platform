@@ -60,7 +60,8 @@ jobs:
         run: |
           python -m pip check
           python manage.py openapi --check
-          pytest ops/tests/test_sbom.py
+          python manage.py check
+          bash ops/gen_sbom.sh "$RUNNER_TEMP/sbom.json"
 
   test:
     name: test
@@ -170,15 +171,16 @@ jobs:
           POSTGRES_USER: chatapp
         run: |
           generate() { python -c 'import secrets; print(secrets.token_urlsafe(64))'; }
-          export DJANGO_SECRET_KEY="$(generate)"
-          export JWT_SIGNING_KEY="$(generate)"
-          export POSTGRES_PASSWORD="$(generate)"
-          export REDIS_URL="redis://:$(generate)@127.0.0.1:6379/0"
+          export DJANGO_SECRET_KEY JWT_SIGNING_KEY POSTGRES_PASSWORD REDIS_URL TURN_STATIC_AUTH_SECRET
+          DJANGO_SECRET_KEY="$(generate)"
+          JWT_SIGNING_KEY="$(generate)"
+          POSTGRES_PASSWORD="$(generate)"
+          REDIS_URL="redis://:$(generate)@127.0.0.1:6379/0"
           # The relay stub is the configured shape, not the off one: with
           # TURN_URLS empty `core.E005` would never weigh the relay secret, so
           # the gate would pass over the branch a serving deployment runs.
           export TURN_URLS="turn:ci.invalid:3478?transport=udp"
-          export TURN_STATIC_AUTH_SECRET="$(generate)"
+          TURN_STATIC_AUTH_SECRET="$(generate)"
           python manage.py check --deploy --fail-level WARNING
           python manage.py collectstatic --noinput
           test -s static_root/admin/css/base.css

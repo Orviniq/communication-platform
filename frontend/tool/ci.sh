@@ -2,6 +2,11 @@
 set -eu
 
 cd "$(dirname "$0")/.."
+suite=${1:-all}
+case "$suite" in
+  all|host|android) ;;
+  *) echo "Usage: sh tool/ci.sh [all|host|android]" >&2; exit 2 ;;
+esac
 flutter pub get --enforce-lockfile
 sh ./tool/generate.sh
 git diff --exit-code -- lib
@@ -10,9 +15,14 @@ test -z "$(git ls-files --others --exclude-standard -- lib)" || {
   git ls-files --others --exclude-standard -- lib
   exit 1
 }
-dart format --output=none --set-exit-if-changed lib test integration_test
-flutter analyze --fatal-infos --fatal-warnings
-flutter test
+if [ "$suite" != android ]; then
+  dart format --output=none --set-exit-if-changed lib test integration_test
+  flutter analyze --fatal-infos --fatal-warnings
+  flutter test
+fi
+if [ "$suite" = host ]; then
+  exit 0
+fi
 flutter build apk --debug --flavor development --target lib/main_development.dart
 # CI never holds the production key (ADR-076 D6). The release build asks for an
 # unsigned package explicitly, and runs in a subshell from which every production

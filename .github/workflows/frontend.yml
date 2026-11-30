@@ -22,7 +22,15 @@ jobs:
       - run: cargo test --locked --manifest-path native/crypto_core/Cargo.toml
 
   flutter:
-    name: Flutter analysis, tests and Android packaging
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: host
+            name: Flutter analysis and tests
+          - suite: android
+            name: Android debug and unsigned release APKs
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -32,10 +40,13 @@ jobs:
           flutter-version-file: frontend/.fvmrc
           cache: true
       - name: Select Java and install the pinned Android NDK
+        if: matrix.suite == 'android'
         run: |
           ndk_version=28.2.13676358
-          sdkmanager "ndk;$ndk_version"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk_version"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
       - name: Run the Android CI entry point
-        run: sh tool/ci.sh
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: sh tool/ci.sh "$SUITE"
