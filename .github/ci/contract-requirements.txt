@@ -1,0 +1,3 @@
+# Linux x86-64, CPython 3.12. CI tooling only.
+tree-sitter==0.27.0 --hash=sha256:646e716cc256497e76a86b7651e2aa32c01c15b8e2ff703fa19d2fb952f0a368
+tree-sitter-dart==0.1.0 --hash=sha256:b680bcde02d1ba0b9791d092804733a517fb3bfe9b32e002a0622ce2286e6304
