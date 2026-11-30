@@ -116,6 +116,20 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
           python manage.py migrate --check
+      - name: Use pg_dump from the PostgreSQL 18 service
+        env:
+          PG_CI_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          # The independent dump tests need a client as new as the server.
+          mkdir -p "$RUNNER_TEMP/pg-tools"
+          cat > "$RUNNER_TEMP/pg-tools/pg_dump" <<'SH'
+          #!/usr/bin/env bash
+          exec docker exec --env PGPASSWORD "$PG_CI_SERVICE_CONTAINER" pg_dump "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/pg-tools/pg_dump"
+          echo "$RUNNER_TEMP/pg-tools" >> "$GITHUB_PATH"
+          echo "PG_CI_SERVICE_CONTAINER=$PG_CI_SERVICE_CONTAINER" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/pg-tools/pg_dump" --version
       - name: pytest
         # pytest-randomly reorders every run and prints the seed it used, so a
         # failure that depends on test order is reproducible from the log.

@@ -50,3 +50,11 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
         run: sh tool/ci.sh "$SUITE"
+      - name: Upload screenshot comparison failures
+        if: failure() && matrix.suite == 'host'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flutter-golden-diffs
+          path: frontend/test/golden/failures/
+          if-no-files-found: ignore
+          retention-days: 7
