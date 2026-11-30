@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/group_member_name_providers.dart';
 import 'package:communication_platform/app/dependencies/group_providers.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
@@ -171,6 +172,7 @@ class _GroupChatSessionState extends ConsumerState<_GroupChatSession> {
       conversationSummariesProvider(widget.currentUserId),
       (_, _) {},
     );
+    ref.listenManual(contactListProvider(widget.currentUserId), (_, _) {});
     _localStateSubscription = ref.listenManual(
       manageLocalConversationStateProvider.future,
       (_, _) {},

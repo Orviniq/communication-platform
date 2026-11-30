@@ -4,6 +4,7 @@ import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
+import 'package:communication_platform/features/groups/presentation/group_components.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_model_mapper.dart';
@@ -16,8 +17,9 @@ import 'package:flutter/material.dart';
 ///
 /// One mapping for every surface that lists conversations, so a conversation
 /// carries the same title wherever it appears: a direct conversation is named
-/// after its peer's presentation name from [contacts], or a short form of the
-/// peer's identity when the peer is not a contact.
+/// after its peer's presentation name from [contacts], or [strings.userUnknown]
+/// when the peer is not a contact (with an id-seeded avatar so two unknown
+/// peers look distinct).
 List<ChatListItemViewModel> chatListItems(
   List<ConversationSummary> summaries, {
   required List<ContactProjection> contacts,
@@ -31,39 +33,44 @@ List<ChatListItemViewModel> chatListItems(
     summaries,
     now: now,
     savedMessagesTitle: strings.savedMessagesTitle,
-    peerTitle: (id) => names[id] ?? chatShortIdentity(id),
+    peerTitle: (id) => names[id] ?? strings.userUnknown,
+    peerAvatarSeed: (id) => names.containsKey(id) ? null : groupAvatarSeed(id),
   );
 }
 
 /// The senders in [held], as the Chats list shows them (ADR-093 D18).
 ///
 /// A sender is named by the username the local contact list holds for it, with
-/// an `@`, or, for a user this phone has no row for, by the short identity
-/// Chats already uses, without one. There is no lookup: the server has no route
+/// an `@`, or, for a user this phone has no row for, [unknownUser] without one
+/// (with an id-seeded avatar). There is no lookup: the server has no route
 /// from a user id to a name, and the name is the sender's claim either way.
 List<ChatHeldSenderViewModel> chatHeldSenderItems(
   List<HeldSender> held, {
   required List<ContactProjection> contacts,
+  required String unknownUser,
 }) {
   final usernames = {
     for (final contact in contacts) contact.userId: contact.username,
   };
   return [
     for (final sender in held)
-      if (sender.count > 0) _heldSenderItem(sender, usernames[sender.userId]),
+      if (sender.count > 0)
+        _heldSenderItem(sender, usernames[sender.userId], unknownUser),
   ];
 }
 
-ChatHeldSenderViewModel _heldSenderItem(HeldSender sender, String? username) =>
-    ChatHeldSenderViewModel(
-      userId: sender.userId,
-      sender: username == null
-          ? chatShortIdentity(sender.userId)
-          : '@$username',
-      avatarName: username ?? chatShortIdentity(sender.userId),
-      count: sender.count,
-      latestHeldAt: sender.latestHeldAt,
-    );
+ChatHeldSenderViewModel _heldSenderItem(
+  HeldSender sender,
+  String? username,
+  String unknownUser,
+) => ChatHeldSenderViewModel(
+  userId: sender.userId,
+  sender: username == null ? unknownUser : '@$username',
+  avatarName: username ?? unknownUser,
+  avatarSeed: username == null ? groupAvatarSeed(sender.userId) : null,
+  count: sender.count,
+  latestHeldAt: sender.latestHeldAt,
+);
 
 /// The rows of the Chats list, in order.
 ///
@@ -207,6 +214,7 @@ class ChatHeldSenderRow extends StatelessWidget {
                   ContactAvatar(
                     username: sender.avatarName,
                     semanticLabel: sender.sender,
+                    authenticatedSeed: sender.avatarSeed,
                   ),
                   const SizedBox(width: AppSpacing.x3),
                   Expanded(
@@ -273,6 +281,7 @@ class ChatListRow extends StatelessWidget {
                   ContactAvatar(
                     username: item.title,
                     semanticLabel: item.title,
+                    authenticatedSeed: item.avatarSeed,
                   ),
                 const SizedBox(width: AppSpacing.x3),
                 Expanded(

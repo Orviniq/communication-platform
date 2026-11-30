@@ -34,6 +34,7 @@ abstract final class ChatViewModelMapper {
     required DateTime now,
     required String savedMessagesTitle,
     required String Function(String peerUserId) peerTitle,
+    int? Function(String peerUserId)? peerAvatarSeed,
   }) {
     final items = [
       for (final summary in summaries)
@@ -58,6 +59,11 @@ abstract final class ChatViewModelMapper {
           pinned: summary.pinned,
           savedMessages: summary.kind == ConversationKind.saved,
           peerUserId: summary.peerUserId,
+          avatarSeed:
+              summary.kind == ConversationKind.direct &&
+                  summary.peerUserId != null
+              ? peerAvatarSeed?.call(summary.peerUserId!)
+              : null,
           group: summary.kind == ConversationKind.group,
         ),
     ];

@@ -65,25 +65,32 @@ class _ChatsListPageState extends State<ChatsListPage> with ChatListMuteClock {
     final summaries = ref.watch(conversationSummariesProvider(currentUserId));
     trackMuteExpiry(summaries.value ?? const <ConversationSummary>[]);
     final contacts = ref.watch(contactListProvider(currentUserId));
+    final contactsReady = contacts.hasValue || contacts.hasError;
+    final contactList = contacts.hasError
+        ? const <ContactProjection>[]
+        : (contacts.value ?? const <ContactProjection>[]);
     // Senders with envelopes held for a verification (ADR-093 D18). A failed
     // read leaves them out: the conversations are the list's own content.
     final held = ref.watch(heldSendersProvider);
     final strings = AppLocalizations.of(context);
     final model = summaries.when(
-      data: (items) => ChatListViewModel(
-        items: chatListItems(
-          items,
-          contacts: contacts.value ?? const <ContactProjection>[],
-          now: mutedAsOf,
-          strings: strings,
-        ),
-        heldSenders: chatHeldSenderItems(
-          held.value ?? const <HeldSender>[],
-          contacts: contacts.value ?? const <ContactProjection>[],
-        ),
-        loading: false,
-        failed: false,
-      ),
+      data: (items) => contactsReady
+          ? ChatListViewModel(
+              items: chatListItems(
+                items,
+                contacts: contactList,
+                now: mutedAsOf,
+                strings: strings,
+              ),
+              heldSenders: chatHeldSenderItems(
+                held.value ?? const <HeldSender>[],
+                contacts: contactList,
+                unknownUser: strings.userUnknown,
+              ),
+              loading: false,
+              failed: false,
+            )
+          : ChatListViewModel(items: const [], loading: true, failed: false),
       loading: () =>
           ChatListViewModel(items: const [], loading: true, failed: false),
       error: (_, _) =>

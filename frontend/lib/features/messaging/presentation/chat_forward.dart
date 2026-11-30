@@ -1,3 +1,4 @@
+import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/group_providers.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
@@ -5,10 +6,10 @@ import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
-import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
-import 'package:communication_platform/features/messaging/presentation/chat_view_model_mapper.dart';
+import 'package:communication_platform/features/messaging/presentation/chat_list_row.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -17,8 +18,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// Where a message may be forwarded from the conversation [conversationId]:
 /// every other conversation on this phone, and Saved Messages.
 ///
-/// Read from the conversation list at the moment the picker opens, which is
-/// the only moment it is wanted.
+/// Read from the conversation list and contacts store at the moment the picker
+/// opens, which is the only moment it is wanted.
 List<ChatListItemViewModel> chatForwardTargets(
   WidgetRef ref, {
   required String currentUserId,
@@ -29,11 +30,14 @@ List<ChatListItemViewModel> chatForwardTargets(
   final summaries =
       ref.read(conversationSummariesProvider(currentUserId)).value ??
       const <ConversationSummary>[];
-  final targets = ChatViewModelMapper.summaries(
+  final contacts =
+      ref.read(contactListProvider(currentUserId)).value ??
+      const <ContactProjection>[];
+  final targets = chatListItems(
     summaries,
+    contacts: contacts,
     now: DateTime.now(),
-    savedMessagesTitle: strings.savedMessagesTitle,
-    peerTitle: chatShortIdentity,
+    strings: strings,
   ).where((item) => item.conversationId != conversationId).toList();
   if (!savedMessages && !targets.any((target) => target.savedMessages)) {
     targets.insert(
@@ -104,6 +108,7 @@ Future<void> showChatForwardPicker({
                               : ContactAvatar(
                                   username: target.title,
                                   semanticLabel: target.title,
+                                  authenticatedSeed: target.avatarSeed,
                                   radius: 18,
                                 ),
                           onChanged: (value) {
