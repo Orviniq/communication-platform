@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
-import 'package:communication_platform/app/dependencies/voice_call_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_call_service_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_room_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_screen_providers.dart';
