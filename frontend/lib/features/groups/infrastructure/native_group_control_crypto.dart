@@ -283,7 +283,6 @@ GroupControlEvent decodeGroupControlProjection(Uint8List bytes) {
         members.add(
           GroupMember(
             userId: userId,
-            displayName: '',
             role: _enumValue(GroupRole.values, reader.u8()),
           ),
         );
@@ -300,7 +299,6 @@ GroupControlEvent decodeGroupControlProjection(Uint8List bytes) {
         for (var index = 0; index < count; index += 1)
           GroupMember(
             userId: protocolUuidString(reader.take(16)),
-            displayName: '',
             role: GroupRole.member,
           ),
       ]);

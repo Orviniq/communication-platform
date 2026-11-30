@@ -295,7 +295,7 @@ void main() {
         2,
         create,
         AddGroupMembersOperation([
-          GroupMember(userId: _member, displayName: '', role: GroupRole.member),
+          GroupMember(userId: _member, role: GroupRole.member),
         ]),
       );
 
@@ -407,7 +407,6 @@ CreateGroupOperation _create({
     for (final member in members)
       GroupMember(
         userId: member,
-        displayName: '',
         role: member == _owner ? GroupRole.owner : GroupRole.member,
       ),
   ],

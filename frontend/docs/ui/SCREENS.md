@@ -1097,8 +1097,10 @@ Reached from Contacts ([Contacts / New Chat](#contacts--new-chat)). Multi-step:
 **Layout (top → bottom).**
 1. **Top bar:** back; an **Edit** affordance for owner/admins → Edit Group screen.
 2. **Header:** group photo, name, description, member count.
-3. **Members section:** each row — avatar, name, a **role tag** (owner/admin/member), a
-   verified-key indicator if verified.
+3. **Members section:** each row — avatar, name, a **role tag** (owner/admin/member), and a
+   verified-key indicator if verified, with name and verification state resolved from the local
+   contacts store ([ADR-102](../architecture/decisions/102-unknown-user-names.md),
+   [ADR-103](../architecture/decisions/103-group-member-fields.md)).
    - **Tap a member** → sheet with **Message** (DM), **Verify safety number** ([Safety Number screen](#safety-number-screen)), and
      **owner/admin-only**: **Remove from group** (→ confirm). **[PRIVACY]** Removing a
      member cuts off their access to future messages.

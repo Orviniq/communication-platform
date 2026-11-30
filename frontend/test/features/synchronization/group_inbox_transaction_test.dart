@@ -54,16 +54,8 @@ void main() {
         invitationPolicy: GroupInvitationPolicy.ownerAndAdmins,
         historySharingPolicy: GroupHistorySharingPolicy.newMessagesOnly,
         members: [
-          GroupMember(
-            userId: _owner,
-            displayName: 'Owner',
-            role: GroupRole.owner,
-          ),
-          GroupMember(
-            userId: _member,
-            displayName: 'Member',
-            role: GroupRole.member,
-          ),
+          GroupMember(userId: _owner, role: GroupRole.owner),
+          GroupMember(userId: _member, role: GroupRole.member),
         ],
       ),
     );

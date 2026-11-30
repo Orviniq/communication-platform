@@ -110,7 +110,7 @@ void main() {
         of: find.byKey(ValueKey('group-member-$userId')),
         matching: find.text(strings.groupVerifiedMember),
       );
-      // The roster says every member is verified; the phone says one is.
+      // The roster has no trust flag; the phone says one member is verified.
       expect(verifiedIn(_owner), findsOneWidget);
       expect(verifiedIn(_admin), findsNothing);
       expect(verifiedIn(_stranger), findsNothing);
@@ -178,132 +178,119 @@ void main() {
   });
 
   group('Create Group', () {
-    testWidgets('a restored session stores its username as the owner\'s name', (
-      tester,
-    ) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(430, 900);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      addTearDown(tester.view.resetPhysicalSize);
-      final repository = _Repository();
-      final harness = _RestoredHarness();
-      addTearDown(harness.close);
-      final container = ProviderContainer(
-        overrides: [
-          authenticationUseCasesProvider.overrideWithValue(harness.useCases),
-          currentMessagingDeviceIdProvider.overrideWith(
-            (ref) => Future.value('00000000-0000-0000-0000-000000000011'),
-          ),
-          contactListProvider.overrideWith(
-            (ref, ownUserId) => Stream.value([
-              const ContactProjection(
-                userId: _admin,
-                username: 'bob',
-                trustState: ContactTrustState.unverified,
-              ),
-            ]),
-          ),
-          groupUseCasesProvider.overrideWith((ref) => repository.useCases()),
-        ],
-      );
-      addTearDown(container.dispose);
-      // A cold start: nothing was typed, so the name can only come from the
-      // stored session.
-      await container.read(authenticationControllerProvider.notifier).restore();
-      expect(
-        container.read(authenticationControllerProvider).username,
-        'alice',
-      );
+    testWidgets(
+      'creates a group from a restored session with the owner and selected '
+      'member in the roster',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(430, 900);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final repository = _Repository();
+        final harness = _RestoredHarness();
+        addTearDown(harness.close);
+        final container = ProviderContainer(
+          overrides: [
+            authenticationUseCasesProvider.overrideWithValue(harness.useCases),
+            currentMessagingDeviceIdProvider.overrideWith(
+              (ref) => Future.value('00000000-0000-0000-0000-000000000011'),
+            ),
+            contactListProvider.overrideWith(
+              (ref, ownUserId) => Stream.value([
+                const ContactProjection(
+                  userId: _admin,
+                  username: 'bob',
+                  trustState: ContactTrustState.unverified,
+                ),
+              ]),
+            ),
+            groupUseCasesProvider.overrideWith((ref) => repository.useCases()),
+          ],
+        );
+        addTearDown(container.dispose);
+        // A cold start: nothing was typed, so the name can only come from the
+        // stored session.
+        await container
+            .read(authenticationControllerProvider.notifier)
+            .restore();
+        expect(
+          container.read(authenticationControllerProvider).username,
+          'alice',
+        );
 
-      final router = GoRouter(
-        initialLocation: '/chats/new',
-        routes: [
-          GoRoute(
-            path: '/chats/new',
-            builder: (context, state) => const CreateGroupPage(),
+        final router = GoRouter(
+          initialLocation: '/chats/new',
+          routes: [
+            GoRoute(
+              path: '/chats/new',
+              builder: (context, state) => const CreateGroupPage(),
+            ),
+            GoRoute(
+              path: '/chats',
+              builder: (context, state) => const Text('Chats list'),
+            ),
+            GoRoute(
+              path: '/groups/:groupId',
+              builder: (context, state) => const Text('Group chat'),
+            ),
+          ],
+        );
+        addTearDown(router.dispose);
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp.router(
+              theme: AppTheme.light(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, appChild) =>
+                  AppDesignSystem(child: appChild ?? const SizedBox.shrink()),
+              routerConfig: router,
+            ),
           ),
-          GoRoute(
-            path: '/chats',
-            builder: (context, state) => const Text('Chats list'),
-          ),
-          GoRoute(
-            path: '/groups/:groupId',
-            builder: (context, state) => const Text('Group chat'),
-          ),
-        ],
-      );
-      addTearDown(router.dispose);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: MaterialApp.router(
-            theme: AppTheme.light(),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            builder: (context, appChild) =>
-                AppDesignSystem(child: appChild ?? const SizedBox.shrink()),
-            routerConfig: router,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      final picker = find.byKey(const ValueKey('group-picker-$_admin'));
-      await tester.ensureVisible(picker);
-      await tester.tap(picker);
-      await tester.pump();
-      await tester.ensureVisible(find.byKey(const ValueKey('group-next')));
-      await tester.tap(find.byKey(const ValueKey('group-next')));
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.descendant(
-          of: find.byKey(const ValueKey('group-name-field')),
-          matching: find.byType(EditableText),
-        ),
-        'Private Team',
-      );
-      await tester.ensureVisible(find.byKey(const ValueKey('group-create')));
-      await tester.tap(find.byKey(const ValueKey('group-create')));
-      await tester.pumpAndSettle();
+        final picker = find.byKey(const ValueKey('group-picker-$_admin'));
+        await tester.ensureVisible(picker);
+        await tester.tap(picker);
+        await tester.pump();
+        await tester.ensureVisible(find.byKey(const ValueKey('group-next')));
+        await tester.tap(find.byKey(const ValueKey('group-next')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.descendant(
+            of: find.byKey(const ValueKey('group-name-field')),
+            matching: find.byType(EditableText),
+          ),
+          'Private Team',
+        );
+        await tester.ensureVisible(find.byKey(const ValueKey('group-create')));
+        await tester.tap(find.byKey(const ValueKey('group-create')));
+        await tester.pumpAndSettle();
 
-      final created = repository.committed.single;
-      final owner = created.members.singleWhere(
-        (member) => member.role == GroupRole.owner,
-      );
-      expect(owner.userId, auth.userId);
-      expect(owner.displayName, 'alice');
-      expect(owner.displayName, isNot(owner.userId));
-    });
+        final created = repository.committed.single;
+        final owner = created.members.singleWhere(
+          (member) => member.role == GroupRole.owner,
+        );
+        expect(owner.userId, auth.userId);
+        expect(created.member(_admin)?.role, GroupRole.member);
+      },
+    );
   });
 }
 
 /// The roster as a control event decodes it on a receiving phone: user ids and
-/// roles, and no name, with every member marked verified as the creator's
-/// phone wrote it.
+/// roles only.
 GroupState _state() => GroupState(
   groupId: _groupId,
   metadata: const GroupMetadata(name: 'Private Team', description: ''),
   invitationPolicy: GroupInvitationPolicy.ownerAndAdmins,
   historySharingPolicy: GroupHistorySharingPolicy.reshareAvailable,
   members: [
-    GroupMember(
-      userId: _owner,
-      displayName: '',
-      role: GroupRole.owner,
-      verified: true,
-    ),
-    GroupMember(
-      userId: _admin,
-      displayName: '',
-      role: GroupRole.admin,
-      verified: true,
-    ),
-    GroupMember(
-      userId: _stranger,
-      displayName: '',
-      role: GroupRole.member,
-      verified: true,
-    ),
+    GroupMember(userId: _owner, role: GroupRole.owner),
+    GroupMember(userId: _admin, role: GroupRole.admin),
+    GroupMember(userId: _stranger, role: GroupRole.member),
   ],
   controlRevision: 1,
   controlStateHash:

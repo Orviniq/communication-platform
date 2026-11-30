@@ -1191,21 +1191,10 @@ GroupState _state({GroupLifecycle lifecycle = GroupLifecycle.active}) =>
       invitationPolicy: GroupInvitationPolicy.ownerAndAdmins,
       historySharingPolicy: GroupHistorySharingPolicy.reshareAvailable,
       members: [
-        GroupMember(
-          userId: _owner,
-          displayName: '',
-          role: GroupRole.owner,
-          verified: true,
-        ),
-        GroupMember(
-          userId: _admin,
-          displayName: '',
-          role: GroupRole.admin,
-          verified: true,
-        ),
+        GroupMember(userId: _owner, role: GroupRole.owner),
+        GroupMember(userId: _admin, role: GroupRole.admin),
         GroupMember(
           userId: _member,
-          displayName: '',
           role: GroupRole.member,
           membership: lifecycle == GroupLifecycle.removed
               ? GroupMembershipState.removed

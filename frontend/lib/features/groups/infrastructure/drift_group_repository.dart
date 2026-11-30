@@ -839,10 +839,8 @@ Uint8List _encodeState(GroupState state) => Uint8List.fromList(
         for (final member in state.members)
           {
             'user_id': member.userId,
-            'name': member.displayName,
             'role': member.role.index,
             'membership': member.membership.index,
-            'verified': member.verified,
           },
       ],
       'revision': state.controlRevision,
@@ -880,19 +878,11 @@ GroupState _decodeState(Uint8List bytes) {
   );
 }
 
-GroupMember _decodeMember(Map<String, Object?> value) {
-  final verified = value['verified'];
-  if (verified is! bool) {
-    throw const FormatException('invalid member projection');
-  }
-  return GroupMember(
-    userId: _string(value['user_id']),
-    displayName: _string(value['name']),
-    role: _enum(GroupRole.values, value['role']),
-    membership: _enum(GroupMembershipState.values, value['membership']),
-    verified: verified,
-  );
-}
+GroupMember _decodeMember(Map<String, Object?> value) => GroupMember(
+  userId: _string(value['user_id']),
+  role: _enum(GroupRole.values, value['role']),
+  membership: _enum(GroupMembershipState.values, value['membership']),
+);
 
 Map<String, Object?> _map(Object? value) => value is Map<String, Object?>
     ? value

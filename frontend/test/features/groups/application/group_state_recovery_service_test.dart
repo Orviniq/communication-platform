@@ -187,19 +187,17 @@ GroupState _group({
       ? [
           GroupMember(
             userId: _local,
-            displayName: '',
             role: GroupRole.member,
             membership: localMembership,
           ),
-          GroupMember(userId: _owner, displayName: '', role: GroupRole.owner),
-          GroupMember(userId: _admin, displayName: '', role: GroupRole.admin),
-          GroupMember(userId: _member, displayName: '', role: GroupRole.member),
+          GroupMember(userId: _owner, role: GroupRole.owner),
+          GroupMember(userId: _admin, role: GroupRole.admin),
+          GroupMember(userId: _member, role: GroupRole.member),
         ]
       : [
-          GroupMember(userId: _local, displayName: '', role: GroupRole.owner),
+          GroupMember(userId: _local, role: GroupRole.owner),
           GroupMember(
             userId: _owner,
-            displayName: '',
             role: GroupRole.member,
             membership: GroupMembershipState.removed,
           ),

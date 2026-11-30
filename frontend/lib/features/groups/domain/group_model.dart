@@ -78,21 +78,14 @@ final class GroupMetadata {
 
 /// One member of a group, as this device holds it.
 ///
-/// [userId], [role] and [membership] are the roster every member agrees on,
-/// because each is derived from signed control events. [displayName] and
-/// [verified] are what this device stored for the member when it created the
-/// group or added the member: neither is signed, neither leaves the device, and
-/// a device that learned the member from a control event holds neither. No
-/// screen reads them. A screen names a member from the contacts store when it
-/// is shown (`GroupMemberNames`), so a rename or a verification reaches every
-/// group at once.
+/// [userId], [role] and [membership] are the roster facts every member agrees
+/// on, derived from signed control events. Names and verification state live
+/// in the local contacts store, not on the group roster.
 final class GroupMember {
   GroupMember({
     required String userId,
-    required this.displayName,
     required this.role,
     this.membership = GroupMembershipState.active,
-    this.verified = false,
   }) : userId = userId.toLowerCase() {
     if (!_groupUuid.hasMatch(this.userId)) {
       throw const FormatException('invalid group member');
@@ -100,38 +93,27 @@ final class GroupMember {
   }
 
   final String userId;
-  final String displayName;
   final GroupRole role;
   final GroupMembershipState membership;
-  final bool verified;
 
   bool get isActive => membership == GroupMembershipState.active;
 
-  GroupMember copyWith({
-    String? displayName,
-    GroupRole? role,
-    GroupMembershipState? membership,
-    bool? verified,
-  }) => GroupMember(
-    userId: userId,
-    displayName: displayName ?? this.displayName,
-    role: role ?? this.role,
-    membership: membership ?? this.membership,
-    verified: verified ?? this.verified,
-  );
+  GroupMember copyWith({GroupRole? role, GroupMembershipState? membership}) =>
+      GroupMember(
+        userId: userId,
+        role: role ?? this.role,
+        membership: membership ?? this.membership,
+      );
 
   @override
   bool operator ==(Object other) =>
       other is GroupMember &&
       other.userId == userId &&
-      other.displayName == displayName &&
       other.role == role &&
-      other.membership == membership &&
-      other.verified == verified;
+      other.membership == membership;
 
   @override
-  int get hashCode =>
-      Object.hash(userId, displayName, role, membership, verified);
+  int get hashCode => Object.hash(userId, role, membership);
 }
 
 /// Minimal group-owned projection of one account-authenticated live device.
@@ -878,15 +860,7 @@ final class GroupControlStateMachine {
           if (existing == null) {
             mutable.members.add(member);
           } else {
-            mutable.replaceMember(
-              member.userId,
-              (current) => member.copyWith(
-                displayName: current.displayName.isEmpty
-                    ? member.displayName
-                    : current.displayName,
-                verified: current.verified || member.verified,
-              ),
-            );
+            mutable.replaceMember(member.userId, (_) => member);
           }
           if (member.userId == localUserId) {
             mutable.lifecycle = GroupLifecycle.active;

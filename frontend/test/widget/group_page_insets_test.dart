@@ -245,13 +245,8 @@ GroupState _state() => GroupState(
   invitationPolicy: GroupInvitationPolicy.ownerAndAdmins,
   historySharingPolicy: GroupHistorySharingPolicy.reshareAvailable,
   members: [
-    GroupMember(
-      userId: _owner,
-      displayName: 'Owner',
-      role: GroupRole.owner,
-      verified: true,
-    ),
-    GroupMember(userId: _member, displayName: 'Member', role: GroupRole.member),
+    GroupMember(userId: _owner, role: GroupRole.owner),
+    GroupMember(userId: _member, role: GroupRole.member),
   ],
   controlRevision: 1,
   controlStateHash:
