@@ -46,6 +46,20 @@ Setup, dependencies, and test commands are not repeated here. They live in
 [`frontend/README.md`](../frontend/README.md). Run the affected side's suite before
 opening a pull request and record the result in the pull request template.
 
+GitHub runs CI on pull requests to `main` and on the merged commit. The
+**CI required** check gathers the results. A backend change runs the backend
+suite and the Android REST contract check. A frontend change runs Flutter,
+native Rust, Android packaging and the same contract check. The OpenAPI file,
+published API and client contracts, security policy and CI definitions select
+both suites. README-only changes at the repository root run workflow checks.
+Use **Actions → CI → Run workflow** to run every suite for a revision.
+
+The primary backend job uses Python 3.14, PostgreSQL 18 and Redis 7. Python
+3.12 checks OpenAPI generation and dependency compatibility. Android CI uses
+the locked toolchains and verifies an unsigned production APK. The contact
+discovery exception in the REST check is tracked in
+[the frontend status matrix](../frontend/docs/STATUS.md).
+
 ## Security
 
 Never report a vulnerability through a public issue or a public pull request. Follow
