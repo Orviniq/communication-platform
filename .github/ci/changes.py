@@ -21,11 +21,12 @@ def affected(paths):
             backend = True
         elif path.startswith("frontend/"):
             frontend = True
-        elif path in {"README.md", "LICENSE"} or path.startswith(
-            ".github/ISSUE_TEMPLATE/"
+        elif (
+            path in {"README.md", "LICENSE"}
+            or path.startswith(".github/ISSUE_TEMPLATE/")
+            or path.startswith(".github/")
+            and path.endswith(".md")
         ):
-            continue
-        elif path.startswith(".github/") and path.endswith(".md"):
             continue
         else:
             # Shared policy, CI itself, and unclassified files get both suites.

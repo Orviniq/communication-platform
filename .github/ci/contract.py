@@ -10,6 +10,10 @@ from tree_sitter import Language, Parser, Query, QueryCursor
 DART = Language(tree_sitter_dart.language())
 PARSER = Parser(DART)
 ARGUMENTS = Query(DART, "(arguments) @args")
+DIO_RECEIVERS = Query(DART, '((identifier) @dio (#eq? @dio "_dio"))')
+HTTP_CALL = re.compile(
+    rb"\s*\.\s*(get|post|put|patch|delete|head)\s*(?:<[^()]*>)?\s*\(\s*"
+)
 CONTACTS = Path(
     "frontend/lib/features/contacts/infrastructure/dio_contact_repository.dart"
 )
@@ -19,12 +23,26 @@ KNOWN_GAP = (CONTACTS, "GET", "/api/v1/users")
 def literal(node):
     if node.type != "string_literal":
         raise ValueError(f"Expected a literal REST path, found {node.text.decode()}")
-    path = node.text.decode()[1:-1]
+    return normalize(node.text.decode()[1:-1])
+
+
+def normalize(path):
     # Each Dart interpolation occupies one complete path segment.
     return "/".join(
         "{}" if re.fullmatch(r"\$\w+|\$\{[^}]+\}", part) else part
         for part in path.split("/")
     )
+
+
+def method_name(node):
+    while node and node.type != "function_body":
+        node = node.parent
+    signature = node.prev_named_sibling if node else None
+    if signature and signature.type == "method_signature":
+        name = signature.named_children[0].child_by_field_name("name")
+        if name:
+            return name.text
+    return None
 
 
 def operations(file, source):
@@ -45,7 +63,12 @@ def operations(file, source):
         if callee == "ApiRequest":
             method = named["method"].text.decode().removeprefix(".").upper()
             path = named["path"]
-            if file == CONTACTS and path.text == b"path" and method == "GET":
+            if (
+                file == CONTACTS
+                and path.text == b"path"
+                and method == "GET"
+                and method_name(args) == b"_profile"
+            ):
                 # Both callers of _profile supply their path as the first argument.
                 continue
             yield method, literal(path)
@@ -55,18 +78,17 @@ def operations(file, source):
     # A single positional argument after a generic method can also parse as a
     # comparison in unresolved Dart syntax. Read the receiver and HTTP verb
     # immediately before the URI literal for both tree shapes.
-    strings = (
-        QueryCursor(Query(DART, "(string_literal) @s")).captures(root).get("s", [])
-    )
-    for string in strings:
-        if string.text[1:9] != b"/api/v1/":
-            continue
-        start = source[max(0, string.start_byte - 200) : string.start_byte]
-        call = re.search(
-            rb"\b_dio\.(get|post|put|patch|delete|head)(?:<[^()]*>)?\(\s*$", start
-        )
+    for receiver in QueryCursor(DIO_RECEIVERS).captures(root).get("dio", []):
+        call = HTTP_CALL.match(source, receiver.end_byte)
         if call:
-            yield call[1].decode().upper(), literal(string)
+            path = root.descendant_for_byte_range(call.end(), call.end() + 1)
+            while (
+                path.parent
+                and path.parent.start_byte == call.end()
+                and path.type != "string_literal"
+            ):
+                path = path.parent
+            yield call[1].decode().upper(), literal(path)
 
 
 def check(files, schema):

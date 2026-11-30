@@ -1,5 +1,5 @@
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 from contract import CONTACTS, operations
 
@@ -22,6 +22,16 @@ class ContractTests(unittest.TestCase):
                     b"void f() { client.send(ApiRequest<Data>(method: RestMethod.post, path: path)); }",
                 )
             )
+
+    def test_new_dynamic_streaming_endpoint_requires_contract_coverage(self):
+        code = b"Future<void> f() async { await _dio.post<Data>(url); }"
+        with self.assertRaisesRegex(ValueError, "literal REST path"):
+            list(operations(Path("attachment.dart"), code))
+
+    def test_unrelated_contact_method_cannot_reuse_the_profile_exception(self):
+        code = b"class X { void other() { client.send(ApiRequest<Data>(method: RestMethod.get, path: path)); } }"
+        with self.assertRaisesRegex(ValueError, "literal REST path"):
+            list(operations(CONTACTS, code))
 
     def test_streaming_and_profile_helpers(self):
         code = b"""Future<void> f() async {
