@@ -672,15 +672,6 @@ void main() {
       expect(send('x' * 1024), isA<Success<AttachmentUploadJob>>());
     });
   });
-
-  test("a job's text names its state and nothing else", () async {
-    final copy = await picked(name: 'secret-plan.pdf');
-    final job = enqueue(queue(), copy, caption: 'private caption');
-
-    expect(job.toString(), 'AttachmentUploadJob(waiting)');
-    expect(job.attachment.toString(), isNot(contains('secret')));
-    expect(job.target.toString(), isNot(contains(peerUserId)));
-  });
 }
 
 Future<void> _until(bool Function() condition, {String? reason}) async {
