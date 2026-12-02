@@ -136,6 +136,10 @@ pub fn operation(operation: u32, input: &[u8]) -> CryptoResult<Vec<u8>> {
         7 => decode_device_control(input),
         8 => seal_device_label(input),
         9 => open_device_label(input),
+        10 => crate::profile::seal(&RustCryptoProvider::default(), input),
+        11 => crate::profile::open(input),
+        12 => crate::profile::encode_keys(input),
+        13 => crate::profile::decode_keys(input),
         _ => Err(CryptoError::UnsupportedOperation),
     }
 }

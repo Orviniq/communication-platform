@@ -135,6 +135,15 @@ int32_t cp_crypto_v1_pairwise_operation(
     uint8_t* output,
     uintptr_t output_len,
     uintptr_t* written);
+/* Profile operations in the application dispatcher (ADR-104).
+ * Requests and successful responses may contain secrets. Clear caller buffers.
+ */
+enum cp_profile_operation {
+    CP_SEAL_PROFILE = 10,        /* CPPSE001 -> CPPSO001 */
+    CP_OPEN_PROFILE = 11,        /* CPPOE001 -> CPPOO001 */
+    CP_ENCODE_PROFILE_KEYS = 12, /* CPPKE001 -> CPPKW001 */
+    CP_DECODE_PROFILE_KEYS = 13  /* CPCTV001 kind 5 -> CPPKD001 */
+};
 int32_t cp_crypto_v1_application_operation(
     uint32_t operation,
     const uint8_t* input,
