@@ -6,39 +6,42 @@ import 'package:communication_platform/features/contacts/domain/contact_model.da
 import 'package:communication_platform/features/networking/infrastructure/api/api_dtos.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/api_request.dart';
 
-final class DirectoryResponseDto {
-  const DirectoryResponseDto(this.users);
+final class UserLookupResponseDto {
+  const UserLookupResponseDto(this.user);
 
-  factory DirectoryResponseDto.fromJson(Object? value) {
+  factory UserLookupResponseDto.fromJson(Object? value) {
     final json = requireJsonObject(value);
-    final values = json['users'];
-    if (values is! List<Object?> || values.length > 10000) {
+    final userId = json['user_id'];
+    final username = json['username'];
+    if (json.length != 2 ||
+        userId is! String ||
+        !_uuid.hasMatch(userId) ||
+        username is! String ||
+        !_username.hasMatch(username) ||
+        username != username.toLowerCase()) {
       throw const MalformedApiBody();
     }
-    final users = <DirectoryUser>[];
-    final ids = <String>{};
-    String? previous;
-    for (final value in values) {
-      final row = requireJsonObject(value);
-      final userId = row['user_id'];
-      final username = row['username'];
-      if (row.length != 2 ||
-          userId is! String ||
-          !_uuid.hasMatch(userId) ||
-          username is! String ||
-          !_username.hasMatch(username) ||
-          username != username.toLowerCase() ||
-          !ids.add(userId) ||
-          (previous != null && previous.compareTo(username) > 0)) {
-        throw const MalformedApiBody();
-      }
-      users.add(DirectoryUser(userId: userId, username: username));
-      previous = username;
-    }
-    return DirectoryResponseDto(List.unmodifiable(users));
+    return UserLookupResponseDto(
+      DirectoryUser(userId: userId.toLowerCase(), username: username),
+    );
   }
 
-  final List<DirectoryUser> users;
+  final DirectoryUser user;
+}
+
+final class DiscoverabilityResponseDto {
+  const DiscoverabilityResponseDto(this.discoverable);
+
+  factory DiscoverabilityResponseDto.fromJson(Object? value) {
+    final json = requireJsonObject(value);
+    final discoverable = json['discoverable'];
+    if (json.length != 1 || discoverable is! bool) {
+      throw const MalformedApiBody();
+    }
+    return DiscoverabilityResponseDto(discoverable);
+  }
+
+  final bool discoverable;
 }
 
 final class ProfileResponseDto {

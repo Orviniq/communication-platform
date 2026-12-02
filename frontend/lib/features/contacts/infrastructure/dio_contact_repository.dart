@@ -13,7 +13,11 @@ import 'package:communication_platform/features/networking/infrastructure/api/di
 import 'package:communication_platform/features/server_config/application/server_config_snapshot.dart';
 
 final class DioContactRepository
-    implements DirectoryRemotePort, ProfileRemotePort, PeerIdentityRemotePort {
+    implements
+        UserLookupRemotePort,
+        AccountDiscoverabilityRemotePort,
+        ProfileRemotePort,
+        PeerIdentityRemotePort {
   const DioContactRepository(this.client, this.config);
 
   final DioRestClient client;
@@ -22,12 +26,46 @@ final class DioContactRepository
   final ServerConfigSnapshot config;
 
   @override
-  Future<Result<List<DirectoryUser>>> fetchActivatedUsers() => client
+  Future<Result<DirectoryUser>> lookupUsername(String username) {
+    final normalized = ContactUsernamePolicy.normalize(username);
+    if (!ContactUsernamePolicy.isValid(normalized)) {
+      return Future.value(
+        const Result.failure(
+          ValidationFailure(ValidationFailureKind.invalidInput),
+        ),
+      );
+    }
+    return client
+        .send(
+          ApiRequest<UserLookupResponseDto>(
+            method: RestMethod.post,
+            path: '/api/v1/users/lookup',
+            body: {'username': normalized},
+            decode: UserLookupResponseDto.fromJson,
+            acceptedStatusCodes: const {200},
+            authentication: AuthenticationRequirement.full,
+            limits: ApiContractLimits.smallJson,
+            // The route reads and writes nothing, so a lost answer is asked for
+            // again rather than given up on; ApiRequest reserves readOnly for
+            // GET and HEAD.
+            replaySafety: ReplaySafety.contractIdempotent,
+          ),
+        )
+        .then(
+          (result) => result.fold(
+            onSuccess: (value) => Result.success(value.user),
+            onFailure: Result.failure,
+          ),
+        );
+  }
+
+  @override
+  Future<Result<bool>> fetchDiscoverability() => client
       .send(
-        ApiRequest<DirectoryResponseDto>(
+        ApiRequest<DiscoverabilityResponseDto>(
           method: RestMethod.get,
-          path: '/api/v1/users',
-          decode: DirectoryResponseDto.fromJson,
+          path: '/api/v1/me/discoverability',
+          decode: DiscoverabilityResponseDto.fromJson,
           acceptedStatusCodes: const {200},
           authentication: AuthenticationRequirement.full,
           limits: ApiContractLimits.smallJson,
@@ -36,10 +74,32 @@ final class DioContactRepository
       )
       .then(
         (result) => result.fold(
-          onSuccess: (value) => Result.success(value.users),
+          onSuccess: (value) => Result.success(value.discoverable),
           onFailure: Result.failure,
         ),
       );
+
+  @override
+  Future<Result<bool>> updateDiscoverability({required bool discoverable}) =>
+      client
+          .send(
+            ApiRequest<DiscoverabilityResponseDto>(
+              method: RestMethod.put,
+              path: '/api/v1/me/discoverability',
+              body: {'discoverable': discoverable},
+              decode: DiscoverabilityResponseDto.fromJson,
+              acceptedStatusCodes: const {200},
+              authentication: AuthenticationRequirement.full,
+              limits: ApiContractLimits.smallJson,
+              replaySafety: ReplaySafety.contractIdempotent,
+            ),
+          )
+          .then(
+            (result) => result.fold(
+              onSuccess: (value) => Result.success(value.discoverable),
+              onFailure: Result.failure,
+            ),
+          );
 
   @override
   Future<Result<ProfileCiphertext?>> fetchProfile({required String userId}) =>

@@ -214,8 +214,52 @@
   "contactsSearchLabel": "Search contacts",
   "contactsLoadingTitle": "Loading contacts",
   "contactsEmptyTitle": "No contacts yet",
-  "contactsEmptyMessage": "Activated users will appear here after the directory refreshes.",
-  "contactsOfflineMessage": "Offline — showing cached contacts",
+  "contactsEmptyMessage": "Look up a person by their exact username to add them to your contacts.",
+  "contactsLookupLabel": "Find by exact username",
+  "contactsLookupHint": "Exact username (3–32 characters)",
+  "contactsLookupAction": "Look up",
+  "contactsLookupLoadingAction": "Looking up…",
+  "contactsLookupInvalidUsername": "Enter 3 to 32 letters, digits, or underscores.",
+  "contactsLookupNotFound": "No account can be found by that name.",
+  "contactsLookupThrottled": "Daily lookup limit reached. Try again in {wait}.",
+  "@contactsLookupThrottled": {
+    "placeholders": {
+      "wait": {
+        "type": "String"
+      }
+    }
+  },
+  "contactsLookupThrottledUnknownWait": "Daily lookup limit reached. Try again later.",
+  "contactsLookupWaitHours": "{hours, plural, =1{1 hour} other{{hours} hours}}",
+  "@contactsLookupWaitHours": {
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      }
+    }
+  },
+  "contactsLookupWaitMinutes": "{minutes, plural, =1{1 minute} other{{minutes} minutes}}",
+  "@contactsLookupWaitMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "contactsLookupWaitSeconds": "{seconds, plural, =1{1 second} other{{seconds} seconds}}",
+  "@contactsLookupWaitSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "contactsLookupUnavailable": "Lookup is temporarily unavailable. Please try again.",
+  "contactsLookupOffline": "Offline — could not reach the server.",
+  "contactsLookupError": "Could not look up that username. Please try again.",
+  "contactsLookupUnverifiedNote": "Found by server lookup — verify safety number before trusting.",
+  "contactsLookupOpenChat": "Open chat",
+  "contactsLookupViewProfile": "View profile",
   "contactsLoadMore": "Load more contacts",
   "contactsVerified": "Identity verified",
   "contactsUnverified": "Identity not verified",
@@ -716,6 +760,11 @@
   "settingsOnlineStatusTitle": "Show my online status",
   "settingsOnlineStatusSummary": "Off on this phone: nobody sees when you are online or typing, and you do not see anyone's.",
   "settingsOnlineStatusSaveFailed": "This choice could not be saved on this phone.",
+  "settingsDiscoverabilityTitle": "Let people find me by my username",
+  "settingsDiscoverabilitySummary": "On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration.",
+  "settingsDiscoverabilityLoading": "Checking account setting…",
+  "settingsDiscoverabilityLoadFailed": "Could not load this setting from the server.",
+  "settingsDiscoverabilitySaveFailed": "Could not update this setting on the server.",
   "sustainedTitle": "Receiving while closed",
   "sustainedWhatItDoes": "Normally your phone stops this app when you leave it, and only lets it look for new messages every fifteen minutes at best. Turned on, the app is kept open in the background instead, so a message can reach you without waiting for that. How quickly it does on your phone has not been measured.",
   "sustainedWhatItCosts": "It uses more battery, because the app stays connected. It puts a permanent notice on your phone saying the app is running: anyone who unlocks your phone and looks can see it, and it stays there until you turn this off. It is hidden on the lock screen.",

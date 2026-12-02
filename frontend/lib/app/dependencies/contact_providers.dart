@@ -2,6 +2,8 @@ import 'package:communication_platform/app/config/app_environment.dart';
 import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
+import 'package:communication_platform/core/result/failure.dart';
+import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/client_authentication_service.dart';
 import 'package:communication_platform/features/contacts/application/contact_services.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
@@ -12,6 +14,7 @@ import 'package:communication_platform/features/contacts/infrastructure/fake_pro
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final authenticatedRestClientProvider = Provider<DioRestClient>(
@@ -136,3 +139,131 @@ final contactProvider = StreamProvider.autoDispose
       final local = await ref.watch(contactLocalProvider.future);
       yield* local.watchContact(userId);
     });
+
+final discoverabilityRemoteProvider =
+    Provider<AccountDiscoverabilityRemotePort>(
+      (ref) => ref.watch(contactRemoteProvider),
+    );
+
+final discoverabilityServiceProvider = Provider<AccountDiscoverabilityService>(
+  (ref) => AccountDiscoverabilityService(
+    remote: ref.watch(discoverabilityRemoteProvider),
+  ),
+);
+
+enum DiscoverabilityLoadStatus { unconfigured, loading, failed, ready }
+
+final class DiscoverabilityViewState {
+  const DiscoverabilityViewState._({
+    required this.status,
+    this.discoverable,
+    this.saving = false,
+    this.failure,
+  });
+
+  const DiscoverabilityViewState.unconfigured()
+    : this._(status: DiscoverabilityLoadStatus.unconfigured);
+
+  const DiscoverabilityViewState.loading()
+    : this._(status: DiscoverabilityLoadStatus.loading);
+
+  const DiscoverabilityViewState.failed(Failure failure)
+    : this._(status: DiscoverabilityLoadStatus.failed, failure: failure);
+
+  const DiscoverabilityViewState.ready({
+    required bool discoverable,
+    bool saving = false,
+  }) : this._(
+         status: DiscoverabilityLoadStatus.ready,
+         discoverable: discoverable,
+         saving: saving,
+       );
+
+  final DiscoverabilityLoadStatus status;
+  final bool? discoverable;
+  final bool saving;
+  final Failure? failure;
+}
+
+final discoverabilityControllerProvider =
+    NotifierProvider.autoDispose<
+      DiscoverabilityController,
+      DiscoverabilityViewState
+    >(DiscoverabilityController.new);
+
+base class DiscoverabilityController
+    extends Notifier<DiscoverabilityViewState> {
+  var _closed = false;
+  Future<void> _settled = Future<void>.value();
+
+  @visibleForTesting
+  Future<void> get settled => _settled;
+
+  @override
+  DiscoverabilityViewState build() {
+    _closed = false;
+    ref.onDispose(() => _closed = true);
+    AccountDiscoverabilityService service;
+    try {
+      service = ref.watch(discoverabilityServiceProvider);
+    } on Object {
+      _settled = Future<void>.value();
+      return const DiscoverabilityViewState.unconfigured();
+    }
+    _settled = _load(service);
+    return const DiscoverabilityViewState.loading();
+  }
+
+  Future<void> _load(AccountDiscoverabilityService service) async {
+    final result = await service.fetchDiscoverability();
+    if (_closed) {
+      return;
+    }
+    state = result.fold(
+      onSuccess: (discoverable) =>
+          DiscoverabilityViewState.ready(discoverable: discoverable),
+      onFailure: DiscoverabilityViewState.failed,
+    );
+  }
+
+  Future<void> retry() async {
+    if (_closed) {
+      return;
+    }
+    AccountDiscoverabilityService service;
+    try {
+      service = ref.read(discoverabilityServiceProvider);
+    } on Object {
+      state = const DiscoverabilityViewState.unconfigured();
+      return;
+    }
+    state = const DiscoverabilityViewState.loading();
+    _settled = _load(service);
+    await _settled;
+  }
+
+  Future<Result<bool>> setDiscoverable(bool next) async {
+    final current = state;
+    if (_closed ||
+        current.status != DiscoverabilityLoadStatus.ready ||
+        current.saving ||
+        current.discoverable == null) {
+      return const Result.failure(
+        ValidationFailure(ValidationFailureKind.invalidInput),
+      );
+    }
+    final previous = current.discoverable!;
+    final service = ref.read(discoverabilityServiceProvider);
+    state = DiscoverabilityViewState.ready(discoverable: next, saving: true);
+    final result = await service.updateDiscoverability(discoverable: next);
+    if (_closed) {
+      return result;
+    }
+    state = result.fold(
+      onSuccess: (confirmed) =>
+          DiscoverabilityViewState.ready(discoverable: confirmed),
+      onFailure: (_) => DiscoverabilityViewState.ready(discoverable: previous),
+    );
+    return result;
+  }
+}

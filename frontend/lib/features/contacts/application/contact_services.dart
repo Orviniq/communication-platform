@@ -9,15 +9,36 @@ final class DirectoryService {
 
   static const maximumPageSize = 50;
 
-  final DirectoryRemotePort remote;
+  final UserLookupRemotePort remote;
   final ContactLocalPort local;
 
-  Future<Result<void>> refresh() async {
-    final fetched = await remote.fetchActivatedUsers();
-    return fetched.fold(
-      onSuccess: local.replaceDirectory,
-      onFailure: Result.failure,
-    );
+  /// Looks up one exact username on explicit user request and stores it as a
+  /// local contact entry.
+  ///
+  /// A lookup result is only a claim of the server until the user verifies
+  /// the peer's safety number out of band (`CLIENT_CONTRACT.md` §P).
+  Future<Result<DirectoryUser>> lookupByUsername(
+    String username, {
+    String? ownUserId,
+  }) async {
+    final normalized = ContactUsernamePolicy.normalize(username);
+    if (!ContactUsernamePolicy.isValid(normalized)) {
+      return const Result.failure(
+        ValidationFailure(ValidationFailureKind.invalidInput),
+      );
+    }
+    final fetched = await remote.lookupUsername(normalized);
+    if (fetched case FailureResult(failure: final failure)) {
+      return Result.failure(failure);
+    }
+    final user = (fetched as Success<DirectoryUser>).value;
+    if (ownUserId == null || user.userId != ownUserId) {
+      final stored = await local.upsertContactUser(user);
+      if (stored case FailureResult(failure: final failure)) {
+        return Result.failure(failure);
+      }
+    }
+    return Result.success(user);
   }
 
   Stream<DirectoryPage> watch({
@@ -221,4 +242,15 @@ final class ProfileService {
       BackendFailure(BackendFailureCode.staleVersion),
     );
   }
+}
+
+final class AccountDiscoverabilityService {
+  const AccountDiscoverabilityService({required this.remote});
+
+  final AccountDiscoverabilityRemotePort remote;
+
+  Future<Result<bool>> fetchDiscoverability() => remote.fetchDiscoverability();
+
+  Future<Result<bool>> updateDiscoverability({required bool discoverable}) =>
+      remote.updateDiscoverability(discoverable: discoverable);
 }

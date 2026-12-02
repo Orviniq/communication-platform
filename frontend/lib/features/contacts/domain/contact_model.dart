@@ -19,6 +19,15 @@ final class DirectoryUser {
   final String username;
 }
 
+/// Client-side normalization and validation matching the server's username rule.
+abstract final class ContactUsernamePolicy {
+  static final RegExp _pattern = RegExp(r'^[a-z0-9_]{3,32}$');
+
+  static String normalize(String value) => value.trim().toLowerCase();
+
+  static bool isValid(String value) => _pattern.hasMatch(normalize(value));
+}
+
 final class ProfileDraft {
   const ProfileDraft({required this.displayName, required this.avatarSeed});
 

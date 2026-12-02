@@ -514,10 +514,89 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get contactsEmptyMessage =>
-      'Activated users will appear here after the directory refreshes.';
+      'Look up a person by their exact username to add them to your contacts.';
 
   @override
-  String get contactsOfflineMessage => 'Offline — showing cached contacts';
+  String get contactsLookupLabel => 'Find by exact username';
+
+  @override
+  String get contactsLookupHint => 'Exact username (3–32 characters)';
+
+  @override
+  String get contactsLookupAction => 'Look up';
+
+  @override
+  String get contactsLookupLoadingAction => 'Looking up…';
+
+  @override
+  String get contactsLookupInvalidUsername =>
+      'Enter 3 to 32 letters, digits, or underscores.';
+
+  @override
+  String get contactsLookupNotFound => 'No account can be found by that name.';
+
+  @override
+  String contactsLookupThrottled(String wait) {
+    return 'Daily lookup limit reached. Try again in $wait.';
+  }
+
+  @override
+  String get contactsLookupThrottledUnknownWait =>
+      'Daily lookup limit reached. Try again later.';
+
+  @override
+  String contactsLookupWaitHours(int hours) {
+    String _temp0 = intl.Intl.pluralLogic(
+      hours,
+      locale: localeName,
+      other: '$hours hours',
+      one: '1 hour',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String contactsLookupWaitMinutes(int minutes) {
+    String _temp0 = intl.Intl.pluralLogic(
+      minutes,
+      locale: localeName,
+      other: '$minutes minutes',
+      one: '1 minute',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String contactsLookupWaitSeconds(int seconds) {
+    String _temp0 = intl.Intl.pluralLogic(
+      seconds,
+      locale: localeName,
+      other: '$seconds seconds',
+      one: '1 second',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get contactsLookupUnavailable =>
+      'Lookup is temporarily unavailable. Please try again.';
+
+  @override
+  String get contactsLookupOffline => 'Offline — could not reach the server.';
+
+  @override
+  String get contactsLookupError =>
+      'Could not look up that username. Please try again.';
+
+  @override
+  String get contactsLookupUnverifiedNote =>
+      'Found by server lookup — verify safety number before trusting.';
+
+  @override
+  String get contactsLookupOpenChat => 'Open chat';
+
+  @override
+  String get contactsLookupViewProfile => 'View profile';
 
   @override
   String get contactsLoadMore => 'Load more contacts';
@@ -1686,6 +1765,25 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsOnlineStatusSaveFailed =>
       'This choice could not be saved on this phone.';
+
+  @override
+  String get settingsDiscoverabilityTitle =>
+      'Let people find me by my username';
+
+  @override
+  String get settingsDiscoverabilitySummary =>
+      'On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration.';
+
+  @override
+  String get settingsDiscoverabilityLoading => 'Checking account setting…';
+
+  @override
+  String get settingsDiscoverabilityLoadFailed =>
+      'Could not load this setting from the server.';
+
+  @override
+  String get settingsDiscoverabilitySaveFailed =>
+      'Could not update this setting on the server.';
 
   @override
   String get sustainedTitle => 'Receiving while closed';

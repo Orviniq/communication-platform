@@ -3,6 +3,7 @@ import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
+import 'package:communication_platform/features/contacts/presentation/discoverability_settings_entry.dart';
 import 'package:communication_platform/features/notifications/presentation/notification_settings_entry.dart';
 import 'package:communication_platform/features/settings/presentation/erase_account_dialog.dart';
 import 'package:communication_platform/features/settings/presentation/settings_components.dart';
@@ -74,6 +75,8 @@ final class SettingsPage extends StatelessWidget {
               // and whether it shows theirs (ADR-098 D9): one switch, on by
               // default, for this phone alone.
               const OnlineStatusSettingsEntry(),
+              // Whether exact-username lookup can find this account (5e).
+              const DiscoverabilitySettingsEntry(),
               SettingsEntry(
                 entryKey: const ValueKey('settings-appearance'),
                 icon: AppIcons.settings,

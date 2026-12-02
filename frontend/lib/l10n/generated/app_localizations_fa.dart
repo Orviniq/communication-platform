@@ -512,10 +512,71 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get contactsEmptyMessage =>
-      'کاربران فعال پس از به‌روزرسانی فهرست اینجا نمایش داده می‌شوند.';
+      'برای افزودن یک شخص به مخاطبان، نام کاربری دقیق او را جست‌وجو کنید.';
 
   @override
-  String get contactsOfflineMessage => 'آفلاین — نمایش مخاطبان ذخیره‌شده';
+  String get contactsLookupLabel => 'یافتن با نام کاربری دقیق';
+
+  @override
+  String get contactsLookupHint => 'نام کاربری دقیق (۳ تا ۳۲ نویسه)';
+
+  @override
+  String get contactsLookupAction => 'جست‌وجو';
+
+  @override
+  String get contactsLookupLoadingAction => 'در حال جست‌وجو…';
+
+  @override
+  String get contactsLookupInvalidUsername =>
+      '۳ تا ۳۲ حرف انگلیسی، عدد یا زیرخط وارد کنید.';
+
+  @override
+  String get contactsLookupNotFound => 'هیچ حسابی با این نام پیدا نشد.';
+
+  @override
+  String contactsLookupThrottled(String wait) {
+    return 'سقف روزانهٔ جست‌وجو پر شده است. $wait دیگر دوباره تلاش کنید.';
+  }
+
+  @override
+  String get contactsLookupThrottledUnknownWait =>
+      'سقف روزانهٔ جست‌وجو پر شده است. بعداً دوباره تلاش کنید.';
+
+  @override
+  String contactsLookupWaitHours(int hours) {
+    return '$hours ساعت';
+  }
+
+  @override
+  String contactsLookupWaitMinutes(int minutes) {
+    return '$minutes دقیقه';
+  }
+
+  @override
+  String contactsLookupWaitSeconds(int seconds) {
+    return '$seconds ثانیه';
+  }
+
+  @override
+  String get contactsLookupUnavailable =>
+      'جست‌وجو موقتاً در دسترس نیست. لطفاً دوباره تلاش کنید.';
+
+  @override
+  String get contactsLookupOffline => 'آفلاین — اتصال به سرور برقرار نشد.';
+
+  @override
+  String get contactsLookupError =>
+      'جست‌وجوی این نام کاربری انجام نشد. لطفاً دوباره تلاش کنید.';
+
+  @override
+  String get contactsLookupUnverifiedNote =>
+      'پیدا شده از طریق سرور — پیش از اعتماد، شماره امنیتی را تأیید کنید.';
+
+  @override
+  String get contactsLookupOpenChat => 'باز کردن گفتگو';
+
+  @override
+  String get contactsLookupViewProfile => 'مشاهدهٔ پروفایل';
 
   @override
   String get contactsLoadMore => 'نمایش مخاطبان بیشتر';
@@ -1676,6 +1737,25 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get settingsOnlineStatusSaveFailed =>
       'این انتخاب روی همین گوشی ذخیره نشد.';
+
+  @override
+  String get settingsDiscoverabilityTitle =>
+      'اجازه دهید دیگران با نام کاربری‌ام مرا پیدا کنند';
+
+  @override
+  String get settingsDiscoverabilitySummary =>
+      'به‌طور پیش‌فرض روشن است. وقتی خاموش باشد، جست‌وجوی نام کاربری دقیق شما هیچ حسابی پیدا نمی‌کند. مخاطبان و اعضای گروه‌ها یا اتاق‌های صوتی مشترک که شناسهٔ حساب شما را دارند همچنان می‌توانند با شما ارتباط بگیرند، و نام کاربری‌تان هنگام ثبت‌نام همچنان اشغال‌شده می‌ماند.';
+
+  @override
+  String get settingsDiscoverabilityLoading => 'در حال بررسی تنظیم حساب…';
+
+  @override
+  String get settingsDiscoverabilityLoadFailed =>
+      'بارگیری این تنظیم از سرور انجام نشد.';
+
+  @override
+  String get settingsDiscoverabilitySaveFailed =>
+      'ذخیرهٔ این تنظیم روی سرور انجام نشد.';
 
   @override
   String get sustainedTitle => 'دریافت هنگام بسته بودن';
