@@ -405,7 +405,7 @@ every published profile version uses a fresh 32-byte key distributed via `CPCTV0
 to the active audience (excluding blocked peers and removed contacts outside shared
 groups), and blocking a peer or removing a contact immediately publishes a new version.
 
-Specified by ADR-104 (Proposed). Not built yet.
+The [Rust profile codec](../../native/crypto_core/src/profile.rs) signs account profiles with the device key and opens them against an authenticated live signer set supplied by its caller. [ADR-104 §5](../architecture/decisions/104-profile-publishing.md#5-rust-operations-and-interoperability-vectors) defines operations 10–13. The [profile fixtures](../../native/crypto_core/vectors/profile-v1.json) pin the signed record, 1024-byte blob and FFI frames. Production publication and key admission still require the contacts adapters.
 
 Fixed-bucket metadata uses `MetadataBlobV1`:
 

@@ -82,7 +82,7 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 | `contact.block_set` | Required private block-state synchronization, pending | yes, own devices only |
 | `privacy.settings_set` | Required account presence and read-receipt preferences, pending `CPCTV001` kind 7 | yes, own devices only |
 
-[^profile-publish]: Specified by ADR-104 (Proposed). Not built yet.
+[^profile-publish]: The [native codec](../../native/crypto_core/src/profile.rs) encodes and decodes `CPCTV001` kind 5. Its [fixtures](../../native/crypto_core/vectors/profile-v1.json) cover own-device, direct and group scopes. Production dispatch and admission are pending.
 
 Unknown kinds are stored as unsupported encrypted events, bounded in size, and never
 partially interpreted.
