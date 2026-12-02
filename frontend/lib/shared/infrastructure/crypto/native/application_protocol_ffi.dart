@@ -33,7 +33,7 @@ abstract interface class ApplicationProtocolNativeApi {
 
 final class DynamicApplicationProtocolNativeApi
     implements ApplicationProtocolNativeApi {
-  DynamicApplicationProtocolNativeApi._(DynamicLibrary library)
+  DynamicApplicationProtocolNativeApi.fromLibrary(DynamicLibrary library)
     : _operation = library
           .lookupFunction<
             _ApplicationOperationNative,
@@ -41,7 +41,7 @@ final class DynamicApplicationProtocolNativeApi
           >('cp_crypto_v1_application_operation');
 
   factory DynamicApplicationProtocolNativeApi.openAndroid() =>
-      DynamicApplicationProtocolNativeApi._(
+      DynamicApplicationProtocolNativeApi.fromLibrary(
         DynamicLibrary.open(cryptoCoreAndroidLibraryName),
       );
 

@@ -181,6 +181,27 @@ Receiving an initial envelope is two phase and side-effect free until commit:
   Any other payload is discarded unread, nothing past those 140 bytes is parsed, and the
   envelope remains held unopened; follow-ups on a held session are never opened this way.
 
+### Non-committing initial notice inspection
+
+Pairwise operation 22 (`OP_INSPECT_UNVERIFIED_INITIAL_NOTICE` in
+[`pairwise.rs`](../../native/crypto_core/src/pairwise.rs)) implements the §5.3
+exception. Integers are big endian and each frame has a u32 length prefix.
+
+```text
+CPPWR001 || frame(device_state) || unix_day:u32 || recipient_device_id[16]
+         || recipient_user_id[16] || frame(envelope) || probe_token[32]
+         || frame(CPSAV001 sender projection) || sender_user_signing_public[32]
+CPPWO001 || operation:u8=22 || outcome:u8=0 || notice_present:u8 || [notice[140]]
+```
+
+The request binds the recipient account to the device state. Probe, projection,
+initial signature or envelope authentication failures return a native error.
+An authenticated first ciphertext yields a single zero presence byte unless
+its exact kind-3 notice names both parties and verifies under the supplied
+user-signing key. Only that notice can accompany a presence byte of one.
+The operation borrows the prekeys, constructs no ratchet state and emits no
+state transition or replay marker.
+
 ## Ratchet header and envelope
 
 `EnvelopeV1` is exactly one allowed backend bucket:

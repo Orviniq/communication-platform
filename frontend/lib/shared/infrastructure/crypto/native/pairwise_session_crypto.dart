@@ -188,6 +188,42 @@ final class NativePairwiseSessionCrypto implements PairwiseSessionCryptoPort {
   }
 
   @override
+  Future<Result<UnverifiedInitialNoticeInspection>>
+  inspectUnverifiedInitialNotice({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required Uint8List recipientUserId,
+    required Uint8List envelope,
+    required PairwiseInitialSenderProjection probe,
+    required Uint8List senderUserId,
+    required PeerPublicDevice senderDevice,
+    required Uint8List senderUserSigningPublic,
+  }) async {
+    try {
+      _validateDayAndSkipped(unixDay, 0);
+      _validateEnvelope(envelope);
+      if (senderDevice.isUnsigned ||
+          !_same(probe.senderUserId, senderUserId) ||
+          !_same(_uuidBytes(senderDevice.deviceId), probe.senderDeviceId)) {
+        return _integrityFailure();
+      }
+      final writer = _Writer()
+        ..frame(deviceState)
+        ..u32(unixDay)
+        ..bytes(_exact(recipientDeviceId, 16))
+        ..bytes(_exact(recipientUserId, 16))
+        ..frame(envelope)
+        ..bytes(probe.opaqueProbe)
+        ..frame(_encodeAuthenticatedSenderProjection(probe, senderDevice))
+        ..bytes(_exact(senderUserSigningPublic, 32));
+      return await crypto.inspectUnverifiedInitialNotice(writer.takeBytes());
+    } on Object {
+      return _malformed();
+    }
+  }
+
+  @override
   Future<Result<AcceptedPairwiseInitial>> acceptVerifiedInitial({
     required Uint8List deviceState,
     required int unixDay,

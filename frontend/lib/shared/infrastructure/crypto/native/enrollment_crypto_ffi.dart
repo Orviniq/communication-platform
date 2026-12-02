@@ -173,7 +173,7 @@ final class NativeBufferResult {
 
 final class DynamicEnrollmentCryptoNativeApi
     implements EnrollmentCryptoNativeApi {
-  DynamicEnrollmentCryptoNativeApi._(DynamicLibrary library)
+  DynamicEnrollmentCryptoNativeApi.fromLibrary(DynamicLibrary library)
     : _prepareDevice = library.lookupFunction<_PrepareNative, _PrepareDart>(
         'cp_crypto_v1_prepare_device',
       ),
@@ -204,7 +204,7 @@ final class DynamicEnrollmentCryptoNativeApi
           );
 
   factory DynamicEnrollmentCryptoNativeApi.openAndroid() =>
-      DynamicEnrollmentCryptoNativeApi._(
+      DynamicEnrollmentCryptoNativeApi.fromLibrary(
         DynamicLibrary.open(cryptoCoreAndroidLibraryName),
       );
 

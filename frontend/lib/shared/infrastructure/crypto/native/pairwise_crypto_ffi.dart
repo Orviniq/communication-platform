@@ -31,14 +31,14 @@ abstract interface class PairwiseCryptoNativeApi {
 }
 
 final class DynamicPairwiseCryptoNativeApi implements PairwiseCryptoNativeApi {
-  DynamicPairwiseCryptoNativeApi._(DynamicLibrary library)
+  DynamicPairwiseCryptoNativeApi.fromLibrary(DynamicLibrary library)
     : _operation = library
           .lookupFunction<_PairwiseOperationNative, _PairwiseOperationDart>(
             'cp_crypto_v1_pairwise_operation',
           );
 
   factory DynamicPairwiseCryptoNativeApi.openAndroid() =>
-      DynamicPairwiseCryptoNativeApi._(
+      DynamicPairwiseCryptoNativeApi.fromLibrary(
         DynamicLibrary.open(cryptoCoreAndroidLibraryName),
       );
 

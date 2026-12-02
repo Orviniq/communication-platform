@@ -212,6 +212,9 @@ no consumed one-time key, and no replay marker) solely to check whether the open
 is a fixed-length 140-byte `CPCTV001` kind-3 verification notice naming the claimed sender
 as signer and this account as subject; any other payload is discarded unread, nothing past
 those 140 bytes is parsed, and the envelope remains held.
+Pairwise operation `22` (`OP_INSPECT_UNVERIFIED_INITIAL_NOTICE`) implements this
+read and verifies the notice with the supplied sender user-signing key. See the
+[operation framing](PAIRWISE-V1.md#non-committing-initial-notice-inspection).
 Rotating any signed bundle field atomically uploads a fresh `cross_sig` and incremented
 `bundle_version` in the same prekey request.
 
@@ -323,8 +326,13 @@ state; first-seen keys never authorize messaging.
 - Direct conversations require **both** people verified (`MUTUAL` state) before
   application content is sent or admitted (on both new and existing sessions); until then,
   only session establishment (for a sender this device verified), `CPCTV001` kind-3
-  notices, `session.repair`, and `CPCTV001` kind-4 `protocol.notice` pass. `CP-CONTACT-V1`,
-  `CPCTV001`, and `MUTUAL` admission are not yet implemented in `frontend/lib/`.
+  notices, `session.repair`, and `CPCTV001` kind-4 `protocol.notice` pass. `CP-CONTACT-V1`
+  and `MUTUAL` admission await orchestration. The [native contact codec](../../native/crypto_core/src/contact_control.rs)
+  validates `CPCTV001` kinds 1–4, 6 and 7. Application operation 14 accepts
+  `CPCCR001 || wire` and returns `CPCCO001 || wire`. Operation 15 takes raw wire
+  and returns `CPCDO001 || wire` after the same structural checks. Operations
+  10–13 are reserved for profiles, including kind 5. The [project vectors](../../native/crypto_core/vectors/contact-control-v1.json)
+  pin the §6.6 bytes and both user-signing attestations.
 
 ## Device-list log
 

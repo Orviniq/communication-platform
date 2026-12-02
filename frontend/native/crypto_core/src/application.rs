@@ -136,6 +136,8 @@ pub fn operation(operation: u32, input: &[u8]) -> CryptoResult<Vec<u8>> {
         7 => decode_device_control(input),
         8 => seal_device_label(input),
         9 => open_device_label(input),
+        14 => crate::contact_control::encode(input),
+        15 => crate::contact_control::decode(input),
         _ => Err(CryptoError::UnsupportedOperation),
     }
 }
