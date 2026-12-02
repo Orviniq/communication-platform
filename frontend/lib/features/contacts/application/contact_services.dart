@@ -202,7 +202,7 @@ final class ProfileService {
         return Result.failure(failure);
       }
       final profile = AuthenticatedProfile(
-        displayName: draft.displayName.trim(),
+        displayName: draft.trimmedName,
         avatarSeed: draft.avatarSeed,
         version: revision,
         authorDeviceId: account.deviceId,

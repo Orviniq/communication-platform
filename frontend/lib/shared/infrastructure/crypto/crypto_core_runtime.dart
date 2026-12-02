@@ -8,6 +8,7 @@ import 'package:communication_platform/core/application/ports/device_control_cry
 import 'package:communication_platform/core/application/ports/enrollment_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/profile_crypto_port.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/attachment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/crypto_core_model.dart';
@@ -15,8 +16,11 @@ import 'package:communication_platform/core/protocol/device_control_model.dart';
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+
+part 'profile_crypto_operations.dart';
 
 /// Testable worker boundary. Production implements this in one dedicated isolate.
 abstract interface class CryptoCoreWorker {
@@ -73,6 +77,7 @@ abstract interface class AttachmentCryptoWorker {
 
 /// Scope-owned lifecycle wrapper around the platform crypto worker.
 final class CryptoCoreRuntime
+    with _ProfileCryptoOperations
     implements
         CryptoCorePort,
         EnrollmentCryptoPort,
@@ -761,6 +766,7 @@ final class CryptoCoreRuntime
   Future<Result<Uint8List>> randomBytes(int length) =>
       attachmentWorker?.randomBytes(length) ?? _unsupported();
 
+  @override
   Future<Result<Uint8List>> _applicationCall(
     int operation,
     Uint8List payload,
@@ -798,6 +804,7 @@ final class CryptoCoreRuntime
 
 /// Fail-closed implementation used when the reviewed native boundary is absent.
 final class UnsupportedCryptoCore
+    with _ProfileCryptoOperations
     implements
         CryptoCorePort,
         EnrollmentCryptoPort,
@@ -807,6 +814,12 @@ final class UnsupportedCryptoCore
         DeviceControlCryptoPort,
         AttachmentCryptoPort {
   const UnsupportedCryptoCore();
+
+  @override
+  Future<Result<Uint8List>> _applicationCall(
+    int operation,
+    Uint8List payload,
+  ) => _identityUnsupported();
 
   @override
   Future<Result<CryptoCoreCapabilities>> capabilities() async {
@@ -1464,7 +1477,8 @@ final class _ApplicationReader {
   final Uint8List _bytes;
   int _position = 0;
 
-  bool get finished => _position == _bytes.length;
+  int get remaining => _bytes.length - _position;
+  bool get finished => remaining == 0;
 
   Uint8List take(int length) {
     if (length < 0 || _position + length > _bytes.length) {

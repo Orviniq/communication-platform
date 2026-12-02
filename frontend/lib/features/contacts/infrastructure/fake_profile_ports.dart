@@ -38,7 +38,7 @@ final class DevelopmentFakeProfileProtection implements ProfileProtectionPort {
       utf8.encode(
         jsonEncode({
           'format': 1,
-          'display_name': profile.displayName.trim(),
+          'display_name': profile.trimmedName,
           'avatar_seed': profile.avatarSeed,
           'author_user_id': authorUserId,
           'author_device_id': authorDeviceId,

@@ -11,7 +11,7 @@ void main() {
     'fake profile envelope round-trips but never claims production readiness',
     () async {
       final protection = DevelopmentFakeProfileProtection(random: Random(7));
-      const draft = ProfileDraft(displayName: 'Alice', avatarSeed: 12);
+      const draft = ProfileDraft(displayName: 'Alice', avatarSeed: 7);
 
       final sealed = await protection.seal(
         profile: draft,
@@ -36,7 +36,7 @@ void main() {
   test('any ciphertext or key substitution fails authentication', () async {
     final protection = DevelopmentFakeProfileProtection(random: Random(9));
     final sealed = await protection.seal(
-      profile: const ProfileDraft(displayName: 'Alice', avatarSeed: 12),
+      profile: const ProfileDraft(displayName: 'Alice', avatarSeed: 7),
       authorUserId: 'owner',
       authorDeviceId: 'device',
       revision: 1,

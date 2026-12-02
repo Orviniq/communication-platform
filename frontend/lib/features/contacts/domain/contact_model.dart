@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 
 enum ContactTrustState {
   unverified,
@@ -25,8 +26,9 @@ final class ProfileDraft {
   final String displayName;
   final int avatarSeed;
 
-  bool get isValid =>
-      displayName.trim().isNotEmpty && displayName.trim().length <= 64;
+  String get trimmedName => ProfileProtocolV1.trimName(displayName);
+
+  bool get isValid => ProfileProtocolV1.validContent(trimmedName, avatarSeed);
 }
 
 final class AuthenticatedProfile {
