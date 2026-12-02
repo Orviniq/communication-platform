@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:communication_platform/app/config/app_environment.dart';
@@ -33,9 +34,10 @@ void main() {
         trustState: ContactTrustState.unverified,
       ),
     );
+    final remote = _FakeLookupRemote();
     final service = DirectoryService(
-      remote: const _OfflineDirectory(),
-      local: const _UnusedLocal(),
+      remote: remote,
+      local: _RecordingContactLocal(),
     );
 
     await _pump(
@@ -47,10 +49,7 @@ void main() {
       ),
     );
 
-    expect(
-      find.byKey(const ValueKey('contacts-offline-cache')),
-      findsOneWidget,
-    );
+    expect(remote.calls, isEmpty);
     expect(find.text('person_00'), findsOneWidget);
     expect(find.text('person_20'), findsNothing);
     await tester.dragUntilVisible(
@@ -64,10 +63,14 @@ void main() {
 
     await tester.drag(find.byType(ListView), const Offset(0, 2000));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'person_44');
+    await tester.enterText(
+      find.byKey(const ValueKey('contacts-search-field')),
+      'person_44',
+    );
     await tester.pump();
     expect(find.text('person_44'), findsWidgets);
     expect(find.text('person_00'), findsNothing);
+    expect(remote.calls, isEmpty);
   });
 
   testWidgets('Contacts/New finds a display name only on a verified contact', (
@@ -97,23 +100,189 @@ void main() {
             authenticatedProfile: profile,
           ),
         ]),
-        directoryService: const DirectoryService(
-          remote: _OfflineDirectory(),
-          local: _UnusedLocal(),
+        directoryService: DirectoryService(
+          remote: _FakeLookupRemote(),
+          local: _RecordingContactLocal(),
         ),
       ),
     );
 
-    await tester.enterText(find.byType(TextField), '  MARYAM ');
+    await tester.enterText(
+      find.byKey(const ValueKey('contacts-search-field')),
+      '  MARYAM ',
+    );
     await tester.pump();
     expect(find.text('Maryam'), findsOneWidget);
     expect(find.text('@first_friend'), findsOneWidget);
     expect(find.text('second_friend'), findsNothing);
 
-    await tester.enterText(find.byType(TextField), 'friend');
+    await tester.enterText(
+      find.byKey(const ValueKey('contacts-search-field')),
+      'friend',
+    );
     await tester.pump();
     expect(find.text('Maryam'), findsOneWidget);
     expect(find.text('second_friend'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Contacts/New exact lookup validates locally, submits explicitly, and warns unverified',
+    (tester) async {
+      final remote = _FakeLookupRemote();
+      final local = _RecordingContactLocal();
+      await _pump(
+        tester,
+        ContactsNewPage(
+          ownUserId: 'self',
+          contacts: Stream.value(const []),
+          directoryService: DirectoryService(remote: remote, local: local),
+        ),
+      );
+
+      final lookupField = find.byKey(const ValueKey('contacts-lookup-field'));
+      final submitButton = find.byKey(const ValueKey('contacts-lookup-submit'));
+
+      await tester.enterText(lookupField, 'ab');
+      await tester.pump();
+      expect(remote.calls, isEmpty);
+
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Enter 3 to 32 letters, digits, or underscores.'),
+        findsOneWidget,
+      );
+      expect(remote.calls, isEmpty);
+
+      await tester.enterText(lookupField, '  Alice_01 ');
+      await tester.pump();
+      expect(remote.calls, isEmpty);
+
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+
+      expect(remote.calls, ['alice_01']);
+      expect(local.upserted.single.username, 'alice_01');
+      expect(
+        find.byKey(const ValueKey('contacts-lookup-match')),
+        findsOneWidget,
+      );
+      expect(find.text('@alice_01'), findsOneWidget);
+      expect(
+        find.textContaining('verify safety number before trusting'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('contacts-lookup-open-chat')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('contacts-lookup-open-profile')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Contacts/New exact lookup handles 404, 429 ceiling wait, and 503 retry',
+    (tester) async {
+      final remote = _FakeLookupRemote(
+        responses: [
+          const Result.failure(BackendFailure(BackendFailureCode.notFound)),
+          const Result.failure(
+            BackendFailure(
+              BackendFailureCode.throttled,
+              retryAfter: Duration(seconds: 3601),
+            ),
+          ),
+          const Result.failure(
+            BackendFailure(
+              BackendFailureCode.throttled,
+              retryAfter: Duration(seconds: 61),
+            ),
+          ),
+          const Result.failure(BackendFailure(BackendFailureCode.unavailable)),
+          const Result.success(
+            DirectoryUser(userId: _peerId, username: 'alice'),
+          ),
+        ],
+      );
+      final local = _RecordingContactLocal();
+      await _pump(
+        tester,
+        ContactsNewPage(
+          ownUserId: 'self',
+          contacts: Stream.value(const []),
+          directoryService: DirectoryService(remote: remote, local: local),
+        ),
+      );
+
+      final lookupField = find.byKey(const ValueKey('contacts-lookup-field'));
+      final submitButton = find.byKey(const ValueKey('contacts-lookup-submit'));
+
+      await tester.enterText(lookupField, 'alice');
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('No account can be found by that name.'),
+        findsOneWidget,
+      );
+
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('2 hours'), findsOneWidget);
+
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('2 minutes'), findsOneWidget);
+
+      await tester.tap(submitButton);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('contacts-lookup-error')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('contacts-lookup-retry')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('contacts-lookup-match')),
+        findsOneWidget,
+      );
+      expect(remote.calls, hasLength(5));
+    },
+  );
+
+  testWidgets('Contacts/New lookup renders in Persian RTL without overflow', (
+    tester,
+  ) async {
+    final remote = _FakeLookupRemote();
+    final local = _RecordingContactLocal();
+    await _pump(
+      tester,
+      ContactsNewPage(
+        ownUserId: 'self',
+        contacts: Stream.value(const []),
+        directoryService: DirectoryService(remote: remote, local: local),
+      ),
+      locale: const Locale('fa'),
+      textScale: 2,
+    );
+
+    expect(
+      tester
+          .widget<Directionality>(find.byType(Directionality).first)
+          .textDirection,
+      TextDirection.rtl,
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('contacts-lookup-field')),
+      'alice',
+    );
+    await tester.tap(find.byKey(const ValueKey('contacts-lookup-submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('@alice'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -334,6 +503,7 @@ Future<void> _pump(
   WidgetTester tester,
   Widget child, {
   Locale locale = const Locale('en'),
+  double textScale = 1,
   AppEnvironment environment = AppEnvironment.development,
 }) async {
   await tester.pumpWidget(
@@ -344,8 +514,12 @@ Future<void> _pump(
         theme: AppTheme.light(),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        builder: (context, child) =>
-            AppDesignSystem(child: child ?? const SizedBox.shrink()),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: AppDesignSystem(child: child ?? const SizedBox.shrink()),
+        ),
         home: child,
       ),
     ),
@@ -366,12 +540,32 @@ PeerIdentityPublic _identity() => PeerIdentityPublic(
   version: 1,
 );
 
-final class _OfflineDirectory implements DirectoryRemotePort {
-  const _OfflineDirectory();
+final class _FakeLookupRemote implements UserLookupRemotePort {
+  _FakeLookupRemote({List<Result<DirectoryUser>>? responses})
+    : _responses = responses ?? const [];
+
+  final List<Result<DirectoryUser>> _responses;
+  final calls = <String>[];
+  var _index = 0;
 
   @override
-  Future<Result<List<DirectoryUser>>> fetchActivatedUsers() async =>
-      const Result.failure(TransportFailure(TransportFailureKind.offline));
+  Future<Result<DirectoryUser>> lookupUsername(String username) async {
+    calls.add(username);
+    if (_index < _responses.length) {
+      return _responses[_index++];
+    }
+    return Result.success(DirectoryUser(userId: _peerId, username: username));
+  }
+}
+
+final class _RecordingContactLocal extends _UnusedLocal {
+  final upserted = <DirectoryUser>[];
+
+  @override
+  Future<Result<void>> upsertContactUser(DirectoryUser user) async {
+    upserted.add(user);
+    return const Result.success(null);
+  }
 }
 
 final class _TrustLocal extends _UnusedLocal {

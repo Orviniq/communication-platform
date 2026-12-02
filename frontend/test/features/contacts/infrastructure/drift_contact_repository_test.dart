@@ -25,7 +25,7 @@ void main() {
     'offline cache never presents a profile ahead of verified identity proof',
     () async {
       const user = DirectoryUser(userId: 'peer', username: 'backend_username');
-      await repository.replaceDirectory([user]);
+      await repository.upsertContactUser(user);
       await repository.writeProfile(
         user.userId,
         ProfileCiphertext(blob: Uint8List(1024), version: 1),
@@ -80,18 +80,26 @@ void main() {
     },
   );
 
-  test('directory refresh deactivates stale cached rows atomically', () async {
-    await repository.replaceDirectory(const [
-      DirectoryUser(userId: 'alice-id', username: 'alice'),
-      DirectoryUser(userId: 'bob-id', username: 'bob'),
-    ]);
-    await repository.replaceDirectory(const [
-      DirectoryUser(userId: 'bob-id', username: 'bob'),
-    ]);
+  test(
+    'upsertContactUser adds or updates one row without removing other stored contacts',
+    () async {
+      await repository.upsertContactUser(
+        const DirectoryUser(userId: 'alice-id', username: 'alice'),
+      );
+      await repository.upsertContactUser(
+        const DirectoryUser(userId: 'bob-id', username: 'bob'),
+      );
+      await repository.upsertContactUser(
+        const DirectoryUser(userId: 'bob-id', username: 'bob_updated'),
+      );
 
-    final contacts = await repository.watchContacts(ownUserId: 'self').first;
-    expect(contacts.map((contact) => contact.username), ['bob']);
-  });
+      final contacts = await repository.watchContacts(ownUserId: 'self').first;
+      expect(contacts.map((contact) => contact.username), [
+        'alice',
+        'bob_updated',
+      ]);
+    },
+  );
 
   test('a device change that has not landed yet is not a fork', () async {
     await _writePosture(database, GlobalSecurityState.pendingDeviceChange);

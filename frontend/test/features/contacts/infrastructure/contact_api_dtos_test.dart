@@ -7,40 +7,73 @@ import 'package:communication_platform/features/networking/infrastructure/api/ap
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('activated directory accepts canonical sorted pages', () {
-    final dto = DirectoryResponseDto.fromJson({
-      'users': [
-        {
-          'user_id': '11111111-1111-4111-8111-111111111111',
-          'username': 'alice',
-        },
-        {'user_id': '22222222-2222-4222-8222-222222222222', 'username': 'bob'},
-      ],
+  group('exact username lookup response', () {
+    test('accepts two-field response and lowercases UUID', () {
+      final dto = UserLookupResponseDto.fromJson({
+        'user_id': '11111111-1111-4111-8111-111111111111'.toUpperCase(),
+        'username': 'alice_01',
+      });
+
+      expect(dto.user.userId, '11111111-1111-4111-8111-111111111111');
+      expect(dto.user.username, 'alice_01');
     });
 
-    expect(dto.users.map((user) => user.username), ['alice', 'bob']);
+    test('rejects missing, extra, or non-canonical fields', () {
+      for (final body in <Object?>[
+        null,
+        <String, Object?>{},
+        {'user_id': _first},
+        {'username': 'alice'},
+        {'user_id': _first, 'username': 'alice', 'extra': true},
+        {'user_id': 'not-a-uuid', 'username': 'alice'},
+        {'user_id': _first, 'username': 'Alice'},
+        {'user_id': _first, 'username': 'ab'},
+        {'user_id': _first, 'username': 'a' * 33},
+        {'user_id': _first, 'username': 'alice-bob'},
+      ]) {
+        expect(
+          () => UserLookupResponseDto.fromJson(body),
+          throwsA(isA<MalformedApiBody>()),
+          reason: '$body',
+        );
+      }
+    });
   });
 
-  test(
-    'activated directory rejects duplicate, unsorted, or noncanonical data',
-    () {
+  group('discoverability response', () {
+    test('accepts strict boolean field', () {
       expect(
-        () => DirectoryResponseDto.fromJson({
-          'users': [
-            {
-              'user_id': '11111111-1111-4111-8111-111111111111',
-              'username': 'bob',
-            },
-            {
-              'user_id': '11111111-1111-4111-8111-111111111111',
-              'username': 'Alice',
-            },
-          ],
-        }),
-        throwsA(isA<MalformedApiBody>()),
+        DiscoverabilityResponseDto.fromJson({
+          'discoverable': true,
+        }).discoverable,
+        isTrue,
       );
-    },
-  );
+      expect(
+        DiscoverabilityResponseDto.fromJson({
+          'discoverable': false,
+        }).discoverable,
+        isFalse,
+      );
+    });
+
+    test('rejects non-boolean or extra fields', () {
+      for (final body in <Object?>[
+        null,
+        <String, Object?>{},
+        {'discoverable': 'false'},
+        {'discoverable': 0},
+        {'discoverable': null},
+        {'discoverable_by_username': true},
+        {'discoverable': true, 'extra': 1},
+      ]) {
+        expect(
+          () => DiscoverabilityResponseDto.fromJson(body),
+          throwsA(isA<MalformedApiBody>()),
+          reason: '$body',
+        );
+      }
+    });
+  });
 
   test('304 device response maps only to the explicit ETag cache state', () {
     final dto = PeerDevicesResponseDto.fromJson(null);

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/group_member_name_providers.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
+import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/application/authentication_use_cases.dart';
 import 'package:communication_platform/features/authentication/application/ports/authentication_ports.dart';
@@ -50,10 +51,12 @@ void main() {
     ],
     String? storedUsername = 'me_u',
   }) async {
-    await repository.replaceDirectory(const [
-      DirectoryUser(userId: _alice, username: 'alice_u'),
-      DirectoryUser(userId: _bob, username: 'bob_u'),
-    ]);
+    await repository.upsertContactUser(
+      const DirectoryUser(userId: _alice, username: 'alice_u'),
+    );
+    await repository.upsertContactUser(
+      const DirectoryUser(userId: _bob, username: 'bob_u'),
+    );
     await repository.writeProfile(
       _alice,
       ProfileCiphertext(blob: Uint8List(1024), version: 1),
@@ -178,11 +181,9 @@ void main() {
       expect(initial.nameOf(_carol), isNull);
       expect(rig_.directory.reads, 0);
 
-      await repository.replaceDirectory(const [
-        DirectoryUser(userId: _alice, username: 'alice_u'),
-        DirectoryUser(userId: _bob, username: 'bob_u'),
-        DirectoryUser(userId: _carol, username: 'carol_u'),
-      ]);
+      await repository.upsertContactUser(
+        const DirectoryUser(userId: _carol, username: 'carol_u'),
+      );
       final updated = await namesWhen(
         rig_,
         GroupMemberNamesRequest([_alice, _carol]),
@@ -204,16 +205,19 @@ final class _Rig {
   final _Directory directory;
 }
 
-final class _Directory implements DirectoryRemotePort {
+final class _Directory implements UserLookupRemotePort {
   _Directory(this.users);
 
   final List<DirectoryUser> users;
   var reads = 0;
 
   @override
-  Future<Result<List<DirectoryUser>>> fetchActivatedUsers() async {
+  Future<Result<DirectoryUser>> lookupUsername(String username) async {
     reads += 1;
-    return Result.success(users);
+    final match = users.where((u) => u.username == username).firstOrNull;
+    return match == null
+        ? const Result.failure(BackendFailure(BackendFailureCode.notFound))
+        : Result.success(match);
   }
 }
 

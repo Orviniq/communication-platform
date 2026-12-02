@@ -1,3 +1,5 @@
+import 'package:communication_platform/core/result/failure.dart';
+import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/contact_services.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
@@ -44,7 +46,7 @@ void main() {
 
   test('directory pagination is bounded and retains cached offline rows', () {
     const service = DirectoryService(
-      remote: _UnusedDirectoryRemote(),
+      remote: _UnusedLookupRemote(),
       local: _UnusedContactLocal(),
     );
     final contacts = List<ContactProjection>.generate(
@@ -77,12 +79,48 @@ void main() {
     expect(second.offset, 70);
     expect(second.hasMore, isTrue);
   });
+
+  test(
+    'exact username lookup rejects invalid names locally and upserts peers',
+    () async {
+      final remote = _RecordingLookupRemote();
+      final local = _RecordingContactLocal();
+      final service = DirectoryService(remote: remote, local: local);
+
+      final invalid = await service.lookupByUsername('ab');
+      expect(
+        (invalid as FailureResult<DirectoryUser>).failure,
+        const ValidationFailure(ValidationFailureKind.invalidInput),
+      );
+      expect(remote.lookups, isEmpty);
+      expect(local.upserted, isEmpty);
+
+      final found = await service.lookupByUsername(
+        '  Alice_1 ',
+        ownUserId: 'self-id',
+      );
+      expect((found as Success<DirectoryUser>).value.username, 'alice_1');
+      expect(remote.lookups, ['alice_1']);
+      expect(local.upserted.single.userId, 'peer-id');
+
+      remote.nextUser = const DirectoryUser(
+        userId: 'self-id',
+        username: 'self_user',
+      );
+      final own = await service.lookupByUsername(
+        'self_user',
+        ownUserId: 'self-id',
+      );
+      expect((own as Success<DirectoryUser>).value.userId, 'self-id');
+      expect(local.upserted, hasLength(1));
+    },
+  );
 }
 
 // These ports are deliberately unreachable: this test exercises the pure paging
 // operation without introducing a second cache beside Drift.
-final class _UnusedDirectoryRemote implements DirectoryRemotePort {
-  const _UnusedDirectoryRemote();
+final class _UnusedLookupRemote implements UserLookupRemotePort {
+  const _UnusedLookupRemote();
 
   @override
   Never noSuchMethod(Invocation invocation) => throw StateError('unused');
@@ -93,4 +131,28 @@ final class _UnusedContactLocal implements ContactLocalPort {
 
   @override
   Never noSuchMethod(Invocation invocation) => throw StateError('unused');
+}
+
+final class _RecordingLookupRemote implements UserLookupRemotePort {
+  final lookups = <String>[];
+  DirectoryUser nextUser = const DirectoryUser(
+    userId: 'peer-id',
+    username: 'alice_1',
+  );
+
+  @override
+  Future<Result<DirectoryUser>> lookupUsername(String username) async {
+    lookups.add(username);
+    return Result.success(nextUser);
+  }
+}
+
+final class _RecordingContactLocal extends _UnusedContactLocal {
+  final upserted = <DirectoryUser>[];
+
+  @override
+  Future<Result<void>> upsertContactUser(DirectoryUser user) async {
+    upserted.add(user);
+    return const Result.success(null);
+  }
 }
