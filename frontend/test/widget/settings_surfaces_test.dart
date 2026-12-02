@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:communication_platform/app/config/app_environment.dart';
+import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/dependencies/diagnostics.dart';
 import 'package:communication_platform/app/dependencies/recovery_providers.dart';
@@ -7,6 +10,7 @@ import 'package:communication_platform/app/design_system/app_theme.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/devices/application/rotate_recovery_secret.dart';
 import 'package:communication_platform/features/devices/presentation/sensitive_screen_control.dart';
 import 'package:communication_platform/features/diagnostics/domain/diagnostics_report.dart';
@@ -95,6 +99,179 @@ void main() {
       expect(tester.takeException(), isNull);
       await _reveal(tester, 'settings-log-out');
       expect(find.byKey(const ValueKey('settings-log-out')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Discoverability', () {
+    testWidgets(
+      'stays loading without faking switch value before GET completes',
+      (tester) async {
+        final gate = Completer<Result<bool>>();
+        final remote = _FakeDiscoverabilityRemote(
+          onGet: () => gate.future,
+          onPut: (value) async => Result.success(value),
+        );
+        final container = ProviderContainer(
+          overrides: [
+            appEnvironmentProvider.overrideWithValue(
+              AppEnvironment.development,
+            ),
+            discoverabilityRemoteProvider.overrideWithValue(remote),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              supportedLocales: AppLocalizations.supportedLocales,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              builder: (context, appChild) =>
+                  AppDesignSystem(child: appChild ?? const SizedBox.shrink()),
+              home: const SettingsPage(),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final row = find.byKey(const ValueKey('settings-discoverability'));
+        await tester.scrollUntilVisible(
+          row,
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pump();
+        expect(row, findsOneWidget);
+        expect(find.text('Checking account setting…'), findsOneWidget);
+        expect(
+          find.descendant(of: row, matching: find.byType(Switch)),
+          findsNothing,
+        );
+
+        gate.complete(const Result.success(false));
+        await tester.pumpAndSettle();
+
+        final tile = tester.widget<SwitchListTile>(
+          find.descendant(of: row, matching: find.byType(SwitchListTile)),
+        );
+        expect(tile.value, isFalse);
+      },
+    );
+
+    testWidgets('shows Retry when GET fails and loads once Retry succeeds', (
+      tester,
+    ) async {
+      var attempt = 0;
+      final remote = _FakeDiscoverabilityRemote(
+        onGet: () async {
+          attempt += 1;
+          return attempt == 1
+              ? const Result.failure(
+                  TransportFailure(TransportFailureKind.offline),
+                )
+              : const Result.success(true);
+        },
+        onPut: (value) async => Result.success(value),
+      );
+
+      await _pump(tester, const SettingsPage(), discoverability: remote);
+      await _reveal(tester, 'settings-discoverability');
+
+      final row = find.byKey(const ValueKey('settings-discoverability'));
+      expect(
+        find.descendant(of: row, matching: find.byType(Switch)),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('settings-discoverability-retry')),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('settings-discoverability-retry')),
+      );
+      await tester.pumpAndSettle();
+
+      final tile = tester.widget<SwitchListTile>(
+        find.descendant(of: row, matching: find.byType(SwitchListTile)),
+      );
+      expect(tile.value, isTrue);
+    });
+
+    testWidgets('toggling calls PUT and rolls back with snackbar on failure', (
+      tester,
+    ) async {
+      var shouldFailPut = false;
+      final remote = _FakeDiscoverabilityRemote(
+        onGet: () async => const Result.success(true),
+        onPut: (value) async => shouldFailPut
+            ? const Result.failure(
+                TransportFailure(TransportFailureKind.offline),
+              )
+            : Result.success(value),
+      );
+
+      await _pump(tester, const SettingsPage(), discoverability: remote);
+      await _reveal(tester, 'settings-discoverability');
+
+      final row = find.byKey(const ValueKey('settings-discoverability'));
+      expect(find.text('Let people find me by my username'), findsOneWidget);
+      expect(find.textContaining('QR'), findsNothing);
+
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(remote.putValues, [false]);
+      expect(
+        tester
+            .widget<SwitchListTile>(
+              find.descendant(of: row, matching: find.byType(SwitchListTile)),
+            )
+            .value,
+        isFalse,
+      );
+
+      shouldFailPut = true;
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(remote.putValues, [false, true]);
+      expect(
+        tester
+            .widget<SwitchListTile>(
+              find.descendant(of: row, matching: find.byType(SwitchListTile)),
+            )
+            .value,
+        isFalse,
+      );
+      expect(
+        find.text('Could not update this setting on the server.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('renders in Persian RTL at 200% text without overflow', (
+      tester,
+    ) async {
+      final remote = _FakeDiscoverabilityRemote(
+        onGet: () async => const Result.success(true),
+        onPut: (value) async => Result.success(value),
+      );
+
+      await _pump(
+        tester,
+        const SettingsPage(),
+        locale: const Locale('fa'),
+        textScale: 2,
+        discoverability: remote,
+      );
+      await _reveal(tester, 'settings-discoverability');
+
+      expect(
+        find.text('اجازه دهید دیگران با نام کاربری‌ام مرا پیدا کنند'),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
   });
@@ -458,6 +635,7 @@ Future<ProviderContainer> _pump(
   bool signedIn = false,
   RotateRecoverySecret? rotate,
   DiagnosticsReport? report,
+  AccountDiscoverabilityRemotePort? discoverability,
 }) async {
   final harness = signedIn ? AuthenticationHarness() : null;
   if (harness != null) {
@@ -478,6 +656,8 @@ Future<ProviderContainer> _pump(
         diagnosticsReportProvider.overrideWith(
           (ref) => Future<DiagnosticsReport>.value(report),
         ),
+      if (discoverability != null)
+        discoverabilityRemoteProvider.overrideWithValue(discoverability),
     ],
   );
   addTearDown(container.dispose);
@@ -543,3 +723,21 @@ RotateRecoverySecret _rotation({Failure? uploadFailure}) =>
       repository: FakeEnrollmentRepository()..uploadFailure = uploadFailure,
       versions: FakeBackupVersionStore(),
     );
+
+final class _FakeDiscoverabilityRemote
+    implements AccountDiscoverabilityRemotePort {
+  _FakeDiscoverabilityRemote({required this.onGet, required this.onPut});
+
+  final Future<Result<bool>> Function() onGet;
+  final Future<Result<bool>> Function(bool discoverable) onPut;
+  final putValues = <bool>[];
+
+  @override
+  Future<Result<bool>> fetchDiscoverability() => onGet();
+
+  @override
+  Future<Result<bool>> updateDiscoverability({required bool discoverable}) {
+    putValues.add(discoverable);
+    return onPut(discoverable);
+  }
+}

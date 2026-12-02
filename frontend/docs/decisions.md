@@ -1,11 +1,12 @@
 # Architecture decisions
 
-The frontend architecture decision records have moved to [architecture/decisions/README.md](architecture/decisions/README.md), with one file per ADR (`001`–`103`) under `frontend/docs/architecture/decisions/`.
+The frontend architecture decision records have moved to [architecture/decisions/README.md](architecture/decisions/README.md), with one file per ADR (`001`–`104`) under `frontend/docs/architecture/decisions/`.
 
 - Historical server ADRs ([0021](../../docs/architecture/decisions/0021-relayed-webrtc-mesh-and-no-server-room.md), [0023](../../docs/architecture/decisions/0023-one-device-bound-session-token.md), [0024](../../docs/architecture/decisions/0024-peer-state-published-limits-and-no-activity-dates.md), [0027](../../docs/architecture/decisions/0027-the-serving-origin-moves-and-a-pin-moves-with-it.md)) and dated validation records ([production-release build 2](validation/production-release/2026-09-14-build-2/README.md), [voice-mesh 2026-10-05](validation/voice-mesh/2026-10-05/README.md)) remain readable through this pointer.
 - Non-ADR notes previously at the bottom of this file (`Dependency opinion` and `Decisions that do not block development`) are mapped under [Disposition of Legacy Non-ADR Sections](architecture/decisions/README.md#disposition-of-legacy-non-adr-sections).
 
 <!-- Compatibility fragment anchors preserved from the single-file register -->
+<a id="adr-104-in-full--exact-username-lookup-discoverability-setting-and-cpctv001-codec-foundation-2026-12-02"></a>
 <a id="adr-103-in-full--a-group-member-holds-a-user-id-a-role-and-a-membership-state-and-no-name-2026-12-01"></a>
 <a id="adr-102-in-full--every-screen-names-a-person-from-this-phones-contacts-and-an-unknown-person-is-a-word-2026-11-30"></a>
 <a id="adr-101-in-full--presence-reads-stale-peers-and-the-goodbye-never-waits-for-the-network-2026-11-13"></a>

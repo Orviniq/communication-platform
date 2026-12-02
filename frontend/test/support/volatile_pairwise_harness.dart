@@ -103,6 +103,20 @@ final class FakeRatchetCrypto implements PairwiseSessionCryptoPort {
   );
 
   @override
+  Future<Result<UnverifiedInitialNoticeInspection>>
+  inspectUnverifiedInitialNotice({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required Uint8List recipientUserId,
+    required Uint8List envelope,
+    required PairwiseInitialSenderProjection probe,
+    required Uint8List senderUserId,
+    required PeerPublicDevice senderDevice,
+    required Uint8List senderUserSigningPublic,
+  }) async => Result.success(UnverifiedInitialNoticeInspection(null));
+
+  @override
   Future<Result<PairwisePublicHeaderInspection>> inspectPublicHeader({
     required Uint8List envelope,
   }) async {

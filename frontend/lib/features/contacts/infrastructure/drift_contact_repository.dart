@@ -102,27 +102,20 @@ ORDER BY u.directory_entry_ciphertext ASC
   }
 
   @override
-  Future<Result<void>> replaceDirectory(List<DirectoryUser> users) async {
+  Future<Result<void>> upsertContactUser(DirectoryUser user) async {
     try {
-      await database.writeTransaction<void>(() async {
-        await database
-            .update(database.users)
-            .write(const UsersCompanion(activated: Value(false)));
-        for (final user in users) {
-          await database
-              .into(database.users)
-              .insertOnConflictUpdate(
-                UsersCompanion.insert(
-                  userId: user.userId,
-                  activated: true,
-                  directoryEntryCiphertext: Uint8List.fromList(
-                    utf8.encode(user.username),
-                  ),
-                  localState: 0,
-                ),
-              );
-        }
-      });
+      await database
+          .into(database.users)
+          .insertOnConflictUpdate(
+            UsersCompanion.insert(
+              userId: user.userId,
+              activated: true,
+              directoryEntryCiphertext: Uint8List.fromList(
+                utf8.encode(user.username),
+              ),
+              localState: 0,
+            ),
+          );
       return const Result.success(null);
     } on Object {
       return const Result.failure(

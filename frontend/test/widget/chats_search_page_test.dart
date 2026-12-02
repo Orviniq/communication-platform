@@ -622,7 +622,7 @@ final class _RecordingDirectory {
   }
 }
 
-final class _Recorder implements DirectoryRemotePort, ContactLocalPort {
+final class _Recorder implements UserLookupRemotePort, ContactLocalPort {
   _Recorder(this.calls);
 
   final List<Symbol> calls;

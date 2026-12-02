@@ -544,7 +544,7 @@ final class _Local implements ContactLocalPort {
       );
 
   @override
-  Future<Result<void>> replaceDirectory(List<DirectoryUser> users) async =>
+  Future<Result<void>> upsertContactUser(DirectoryUser user) async =>
       const Result.success(null);
 
   @override

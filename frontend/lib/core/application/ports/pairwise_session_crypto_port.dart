@@ -32,6 +32,19 @@ abstract interface class PairwiseSessionCryptoPort implements Port {
     required Uint8List envelope,
   });
 
+  Future<Result<UnverifiedInitialNoticeInspection>>
+  inspectUnverifiedInitialNotice({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required Uint8List recipientUserId,
+    required Uint8List envelope,
+    required PairwiseInitialSenderProjection probe,
+    required Uint8List senderUserId,
+    required PeerPublicDevice senderDevice,
+    required Uint8List senderUserSigningPublic,
+  });
+
   Future<Result<AcceptedPairwiseInitial>> acceptVerifiedInitial({
     required Uint8List deviceState,
     required int unixDay,

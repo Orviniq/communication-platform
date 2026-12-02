@@ -971,14 +971,110 @@ abstract class AppLocalizations {
   /// No description provided for @contactsEmptyMessage.
   ///
   /// In en, this message translates to:
-  /// **'Activated users will appear here after the directory refreshes.'**
+  /// **'Look up a person by their exact username to add them to your contacts.'**
   String get contactsEmptyMessage;
 
-  /// No description provided for @contactsOfflineMessage.
+  /// No description provided for @contactsLookupLabel.
   ///
   /// In en, this message translates to:
-  /// **'Offline — showing cached contacts'**
-  String get contactsOfflineMessage;
+  /// **'Find by exact username'**
+  String get contactsLookupLabel;
+
+  /// No description provided for @contactsLookupHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Exact username (3–32 characters)'**
+  String get contactsLookupHint;
+
+  /// No description provided for @contactsLookupAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Look up'**
+  String get contactsLookupAction;
+
+  /// No description provided for @contactsLookupLoadingAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Looking up…'**
+  String get contactsLookupLoadingAction;
+
+  /// No description provided for @contactsLookupInvalidUsername.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter 3 to 32 letters, digits, or underscores.'**
+  String get contactsLookupInvalidUsername;
+
+  /// No description provided for @contactsLookupNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'No account can be found by that name.'**
+  String get contactsLookupNotFound;
+
+  /// No description provided for @contactsLookupThrottled.
+  ///
+  /// In en, this message translates to:
+  /// **'Daily lookup limit reached. Try again in {wait}.'**
+  String contactsLookupThrottled(String wait);
+
+  /// No description provided for @contactsLookupThrottledUnknownWait.
+  ///
+  /// In en, this message translates to:
+  /// **'Daily lookup limit reached. Try again later.'**
+  String get contactsLookupThrottledUnknownWait;
+
+  /// No description provided for @contactsLookupWaitHours.
+  ///
+  /// In en, this message translates to:
+  /// **'{hours, plural, =1{1 hour} other{{hours} hours}}'**
+  String contactsLookupWaitHours(int hours);
+
+  /// No description provided for @contactsLookupWaitMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes, plural, =1{1 minute} other{{minutes} minutes}}'**
+  String contactsLookupWaitMinutes(int minutes);
+
+  /// No description provided for @contactsLookupWaitSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'{seconds, plural, =1{1 second} other{{seconds} seconds}}'**
+  String contactsLookupWaitSeconds(int seconds);
+
+  /// No description provided for @contactsLookupUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Lookup is temporarily unavailable. Please try again.'**
+  String get contactsLookupUnavailable;
+
+  /// No description provided for @contactsLookupOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline — could not reach the server.'**
+  String get contactsLookupOffline;
+
+  /// No description provided for @contactsLookupError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not look up that username. Please try again.'**
+  String get contactsLookupError;
+
+  /// No description provided for @contactsLookupUnverifiedNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Found by server lookup — verify safety number before trusting.'**
+  String get contactsLookupUnverifiedNote;
+
+  /// No description provided for @contactsLookupOpenChat.
+  ///
+  /// In en, this message translates to:
+  /// **'Open chat'**
+  String get contactsLookupOpenChat;
+
+  /// No description provided for @contactsLookupViewProfile.
+  ///
+  /// In en, this message translates to:
+  /// **'View profile'**
+  String get contactsLookupViewProfile;
 
   /// No description provided for @contactsLoadMore.
   ///
@@ -2902,6 +2998,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This choice could not be saved on this phone.'**
   String get settingsOnlineStatusSaveFailed;
+
+  /// No description provided for @settingsDiscoverabilityTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Let people find me by my username'**
+  String get settingsDiscoverabilityTitle;
+
+  /// No description provided for @settingsDiscoverabilitySummary.
+  ///
+  /// In en, this message translates to:
+  /// **'On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration.'**
+  String get settingsDiscoverabilitySummary;
+
+  /// No description provided for @settingsDiscoverabilityLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking account setting…'**
+  String get settingsDiscoverabilityLoading;
+
+  /// No description provided for @settingsDiscoverabilityLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load this setting from the server.'**
+  String get settingsDiscoverabilityLoadFailed;
+
+  /// No description provided for @settingsDiscoverabilitySaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not update this setting on the server.'**
+  String get settingsDiscoverabilitySaveFailed;
 
   /// No description provided for @sustainedTitle.
   ///

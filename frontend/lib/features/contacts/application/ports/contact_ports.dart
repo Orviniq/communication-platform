@@ -5,8 +5,14 @@ import 'package:communication_platform/core/protocol/identity_protocol_model.dar
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 
-abstract interface class DirectoryRemotePort implements Port {
-  Future<Result<List<DirectoryUser>>> fetchActivatedUsers();
+abstract interface class UserLookupRemotePort implements Port {
+  Future<Result<DirectoryUser>> lookupUsername(String username);
+}
+
+abstract interface class AccountDiscoverabilityRemotePort implements Port {
+  Future<Result<bool>> fetchDiscoverability();
+
+  Future<Result<bool>> updateDiscoverability({required bool discoverable});
 }
 
 abstract interface class ProfileRemotePort implements Port {
@@ -66,7 +72,7 @@ abstract interface class ContactLocalPort implements Port {
 
   Stream<ContactProjection?> watchContact(String userId);
 
-  Future<Result<void>> replaceDirectory(List<DirectoryUser> users);
+  Future<Result<void>> upsertContactUser(DirectoryUser user);
 
   Future<Result<ContactTrustRecord?>> readTrust(String userId);
 

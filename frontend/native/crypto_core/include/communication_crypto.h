@@ -7,6 +7,10 @@
  * device state, so it has a larger frozen bound than the other v1 entrypoints. */
 #define CP_CRYPTO_V1_PAIRWISE_MAX_IO_BYTES UINT32_C(2097152)
 #define CP_CRYPTO_V1_PAIRWISE_OP_INSPECT_PUBLIC_HEADER UINT32_C(17)
+#define CP_CRYPTO_V1_PAIRWISE_OP_INSPECT_UNVERIFIED_INITIAL_NOTICE UINT32_C(22)
+/* Application operations 10 through 13 are reserved for profiles (kind 5). */
+#define CP_ENCODE_CONTACT_CONTROL UINT32_C(14)
+#define CP_DECODE_CONTACT_CONTROL UINT32_C(15)
 #define CP_CRYPTO_V1_ENVELOPE_KIND_REGULAR UINT8_C(0)
 #define CP_CRYPTO_V1_ENVELOPE_KIND_INITIAL UINT8_C(1)
 

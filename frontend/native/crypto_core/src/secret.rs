@@ -67,6 +67,10 @@ impl SecretVec {
         Self::from_slice(bytes, MAX_PASSWORD_BYTES)
     }
 
+    pub(crate) fn into_zeroizing(mut self) -> zeroize::Zeroizing<Vec<u8>> {
+        zeroize::Zeroizing::new(std::mem::take(&mut self.0))
+    }
+
     pub fn expose(&self) -> &[u8] {
         &self.0
     }

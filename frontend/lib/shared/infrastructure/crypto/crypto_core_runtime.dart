@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
 import 'package:communication_platform/core/application/ports/attachment_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/crypto_core_port.dart';
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/enrollment_crypto_port.dart';
@@ -10,6 +11,7 @@ import 'package:communication_platform/core/application/ports/identity_crypto_po
 import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/attachment_crypto_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/crypto_core_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
@@ -79,6 +81,7 @@ final class CryptoCoreRuntime
         IdentityCryptoPort,
         PairwiseCryptoPort,
         ApplicationProtocolPort,
+        ContactControlCryptoPort,
         DeviceControlCryptoPort,
         AttachmentCryptoPort {
   CryptoCoreRuntime({
@@ -463,6 +466,150 @@ final class CryptoCoreRuntime
   }
 
   @override
+  Future<Result<Uint8List>> encodeContactControl(
+    ContactControlPayload payload,
+  ) async {
+    final writer = _ApplicationWriter()
+      ..bytes(ascii.encode('CPCCR001CPCTV001'));
+    switch (payload) {
+      case ContactEntries(:final records):
+        writer
+          ..u8(1)
+          ..u16(records.length);
+        for (final r in records) {
+          writer
+            ..bytes(r.targetUserId)
+            ..u32(r.revision)
+            ..bytes(r.authorDeviceId)
+            ..boolean(r.present)
+            ..u8(r.username.length)
+            ..bytes(ascii.encode(r.username));
+        }
+      case BlockedPeers(:final records):
+        writer
+          ..u8(2)
+          ..u16(records.length);
+        for (final r in records) {
+          writer
+            ..bytes(r.targetUserId)
+            ..u32(r.revision)
+            ..bytes(r.authorDeviceId)
+            ..boolean(r.blocked);
+        }
+      case MasterVerificationNoticeRecord():
+        writer
+          ..u8(3)
+          ..u16(1)
+          ..bytes(payload.signerUserId)
+          ..bytes(payload.subjectUserId)
+          ..bytes(payload.subjectMasterPublic)
+          ..bytes(payload.signature)
+          ..boolean(payload.replyRequested);
+      case ProtocolNoticeRecord():
+        writer
+          ..u8(4)
+          ..u16(1)
+          ..u8(payload.version);
+      case CarriedOverConfirmations(:final records):
+        writer
+          ..u8(6)
+          ..u16(records.length);
+        for (final r in records) {
+          writer
+            ..bytes(r.peerUserId)
+            ..bytes(r.peerMasterPublic)
+            ..bytes(r.ownMasterPublic);
+        }
+      case PrivacySettingsRecord():
+        writer
+          ..u8(7)
+          ..u16(1)
+          ..u32(payload.revision)
+          ..bytes(payload.authorDeviceId)
+          ..u8(payload.presenceAudience)
+          ..boolean(payload.readReceipts);
+    }
+    final request = writer.takeBytes();
+    final response = await _applicationCall(14, request);
+    if (response case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    return _prefixedPayload((response as Success<Uint8List>).value, 'CPCCO001');
+  }
+
+  @override
+  Future<Result<ContactControlPayload>> decodeContactControl(
+    Uint8List bytes,
+  ) async {
+    final response = await _applicationCall(15, bytes);
+    if (response case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    try {
+      final reader = _ApplicationReader((response as Success<Uint8List>).value)
+        ..expectMagic('CPCDO001')
+        ..expectMagic('CPCTV001');
+      final kind = reader.u8();
+      final count = reader.u16();
+      if (count < 1 ||
+          count > ContactControlProtocolV1.maximumBatchRecords ||
+          ((kind == 3 || kind == 4 || kind == 7) && count != 1)) {
+        throw const FormatException();
+      }
+      final ContactControlPayload result = switch (kind) {
+        1 => ContactEntries([
+          for (var i = 0; i < count; i++)
+            ContactEntryRecord(
+              targetUserId: reader.take(16),
+              revision: reader.u32(),
+              authorDeviceId: reader.take(16),
+              present: reader.boolean(),
+              username: ascii.decode(reader.take(reader.u8())),
+            ),
+        ]),
+        2 => BlockedPeers([
+          for (var i = 0; i < count; i++)
+            BlockedPeerRecord(
+              targetUserId: reader.take(16),
+              revision: reader.u32(),
+              authorDeviceId: reader.take(16),
+              blocked: reader.boolean(),
+            ),
+        ]),
+        3 => MasterVerificationNoticeRecord(
+          signerUserId: reader.take(16),
+          subjectUserId: reader.take(16),
+          subjectMasterPublic: reader.take(32),
+          signature: reader.take(64),
+          replyRequested: reader.boolean(),
+        ),
+        4 => ProtocolNoticeRecord(reader.u8()),
+        6 => CarriedOverConfirmations([
+          for (var i = 0; i < count; i++)
+            CarriedOverConfirmationRecord(
+              peerUserId: reader.take(16),
+              peerMasterPublic: reader.take(32),
+              ownMasterPublic: reader.take(32),
+            ),
+        ]),
+        7 => PrivacySettingsRecord(
+          revision: reader.u32(),
+          authorDeviceId: reader.take(16),
+          presenceAudience: reader.u8(),
+          readReceipts: reader.boolean(),
+        ),
+        _ => throw const FormatException(),
+      };
+      if (!reader.finished) throw const FormatException();
+      return Result.success(result);
+    } on Object {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.malformedServerResponse),
+      );
+    }
+  }
+
+  @override
   Future<Result<Uint8List>> encodeDeviceControl(
     DeviceControlEvent event,
   ) async {
@@ -804,6 +951,7 @@ final class UnsupportedCryptoCore
         IdentityCryptoPort,
         PairwiseCryptoPort,
         ApplicationProtocolPort,
+        ContactControlCryptoPort,
         DeviceControlCryptoPort,
         AttachmentCryptoPort {
   const UnsupportedCryptoCore();
@@ -881,6 +1029,15 @@ final class UnsupportedCryptoCore
 
   @override
   Future<Result<Uint8List>> deriveSavedConversationId(Uint8List userId) =>
+      _identityUnsupported();
+
+  @override
+  Future<Result<Uint8List>> encodeContactControl(
+    ContactControlPayload payload,
+  ) => _identityUnsupported();
+
+  @override
+  Future<Result<ContactControlPayload>> decodeContactControl(Uint8List bytes) =>
       _identityUnsupported();
 
   @override

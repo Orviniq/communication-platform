@@ -547,13 +547,15 @@ second copy of every message body ([ADR-057](../architecture/decisions/057-measu
 - **Search field** filters by username, and by display name once a contact is verified —
   the contact rule of the search page ([Search](#search-client-side-only)).
 
-**States.** *Loading*, *empty* (no local contacts), *offline* (local contacts).
+**States.** *Loading*, *empty* (no local contacts).
 
-The required add-contact flow accepts a contact code or makes one explicit
-`POST /api/v1/users/lookup` for an exact username. Use the same no-match message
-for missing, inactive and hidden accounts. A lookup result still requires
-identity verification. The implemented screen filters a local directory cache
-and still tries the retired `GET /api/v1/users`. See
+The exact-username lookup section makes one explicit `POST /api/v1/users/lookup`
+on submit (never on screen open or typing), validates `^[a-z0-9_]{3,32}$`
+locally first, shows one uniform no-match message for missing, inactive, and
+hidden accounts, rounds `429 Retry-After` waits up, surfaces transient errors
+with retry, and notes that a matched account still requires out-of-band safety
+number verification. `GET /api/v1/users` is retired and never called. The §4 QR
+contact-code flow remains outstanding; see
 [discovery and contact status](../STATUS.md#platform-identity-and-content).
 
 ### Compose behavior recap
@@ -1330,11 +1332,15 @@ Security notice, and About with Diagnostics behind it.
    Off suppresses sends to the peer and hides peer seen state across the account's
    devices. Own-device read sync, delivered receipts and group reader lists keep their
    existing roles. This setting is outstanding.
-5e. **Let people find me by my username** — required default-on account setting.
-   Turning it off hides the account from exact-username lookup. Contacts who already
-   hold its user ID can still reach it, and registration still reports the username
-   as taken. The server provides `GET`/`PUT /api/v1/me/discoverability`. Client
-   integration is outstanding.
+5e. **Let people find me by my username** — implemented default-on account setting
+   directly below Show my online status, backed by `GET`/`PUT /api/v1/me/discoverability`
+   (`{"discoverable": bool}`). Turning it off hides the account from exact-username
+   lookup. Contacts and shared group or voice-room members who already hold its
+   user ID can still reach it, and registration still reports the username as
+   taken. Before `GET` settles the row shows a loading state without faking a
+   switch position, failed reads offer Retry, and failed saves roll back with a
+   snackbar. Omitted when Settings renders without providers or an authenticated
+   REST client.
 6. **Appearance** — client-only display preferences (the option *set* is your call; no
    styling prescribed here).
 7. **Security notice** — re-open the honest boundary screen ([Security Notice](#security-notice-honest-safety-boundary)).

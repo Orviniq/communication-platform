@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
@@ -48,6 +49,17 @@ final class PairwiseCryptoNativeSession {
       );
     }
     if (bytes[8] != operation.wireValue || bytes[9] > 1) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.malformedServerResponse),
+      );
+    }
+    if (operation == PairwiseCryptoOperation.inspectUnverifiedInitialNotice &&
+        (bytes[9] != 0 ||
+            bytes.length < 11 ||
+            !(bytes[10] == 0 && bytes.length == 11 ||
+                bytes[10] == 1 &&
+                    bytes.length ==
+                        11 + ContactControlProtocolV1.kind3NoticeLength))) {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.malformedServerResponse),
       );
