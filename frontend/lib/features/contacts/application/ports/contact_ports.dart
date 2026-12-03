@@ -198,6 +198,17 @@ abstract interface class ContactLocalPort implements Port {
     required int version,
   });
 
+  Future<DirectConversationTrustState> readDirectConversationTrustState(
+    String peerUserId,
+  );
+
+  Future<List<String>> readAwaitingPeerUserIds();
+
+  Future<void> clearVerificationClaimReplyRequested({
+    required String peerUserId,
+    required Uint8List rawNoticeBytes,
+  });
+
   Future<List<ContactTrustRecord>> readAllTrustRecords();
 
   Future<void> applyOwnDeviceVerificationInsideTransaction({
@@ -234,7 +245,22 @@ abstract interface class PeerAuthenticationService implements Port {
     required Uint8List exactMasterPublic,
   });
 
+  Future<Result<void>> sendManualVerificationNotice(String userId);
+
   Future<Result<SafetyFingerprint>> safetyFingerprint(String userId);
+}
+
+/// Dispatches an encoded `CPCTV001` kind-3 verification notice to the peer's
+/// live devices and optionally this account's own other live devices in one
+/// outbox batch (§5.3, §5.7).
+abstract interface class VerificationNoticeDispatchPort implements Port {
+  Future<Result<void>> sendNotice({
+    required String operationId,
+    required String eventId,
+    required String peerUserId,
+    required Uint8List noticeBytes,
+    required bool includeOwnDevices,
+  });
 }
 
 /// Told when this account has just verified a peer out of band, after the

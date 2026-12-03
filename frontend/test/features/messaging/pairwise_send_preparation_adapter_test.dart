@@ -169,6 +169,67 @@ void main() {
     expect(result, isA<FailureResult<void>>());
     expect(gossiped, isEmpty);
   });
+
+  test(
+    'non-mutual direct preparation refuses with policyBlocked while groups still prepare',
+    () async {
+      final gossiped = <String>[];
+      final ledger = ledgerOver(gossiped);
+      final adapter = PairwiseSendPreparationAdapter(
+        PairwiseFanoutCoordinator(
+          store: _ExistingOperationStore(
+            DurablePairwiseOperation(
+              operationId: 'application:$eventIdHex',
+              eventId: eventIdHex,
+              currentDeviceId: _currentDeviceId,
+              openedLocalPayload: payload,
+              targets: [
+                DurablePairwiseTarget(
+                  recipientUserId: _peerUserId,
+                  recipientDeviceId: _peerDeviceId,
+                  exactCiphertext: Uint8List(1024),
+                ),
+              ],
+            ),
+          ),
+          liveDevices: _UnusedLiveDevices(),
+          claims: _UnusedClaims(),
+          crypto: _UnusedCrypto(),
+          clock: const _Clock(),
+        ),
+        isDirectMutual: (_) async => false,
+        audience: _GroupOrDirectAudience(),
+        onPreparedForPeer: ledger.owe,
+      );
+
+      final direct = await adapter.prepare(owed());
+      expect(
+        (direct as FailureResult<void>).failure,
+        const SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
+      expect(ledger.owed, isEmpty);
+
+      final group = await adapter.prepare(
+        PendingSendPreparation(
+          operationId: 'application:$eventIdHex',
+          eventId: 'group',
+          localUserId: _currentUserId,
+          localDeviceId: _currentDeviceId,
+          peerUserId: _peerUserId,
+          attempt: 1,
+        ),
+      );
+      expect(group, isA<Success<void>>());
+    },
+  );
+}
+
+final class _GroupOrDirectAudience implements PairwiseSendAudiencePort {
+  @override
+  Future<Result<Set<String>?>> resolveAudience({
+    required String eventId,
+    required String currentUserId,
+  }) async => Result.success(eventId == 'group' ? {_peerUserId} : null);
 }
 
 final class _ExistingOperationStore implements PairwiseTransportStore {

@@ -753,6 +753,10 @@ final class _SafetyAuthentication implements PeerAuthenticationService {
     trust = trust.copyWith(state: ContactTrustState.verified);
     return Result.success(trust);
   }
+
+  @override
+  Future<Result<void>> sendManualVerificationNotice(String userId) async =>
+      const Result.success(null);
 }
 
 class _UnusedLocal implements ContactLocalPort {

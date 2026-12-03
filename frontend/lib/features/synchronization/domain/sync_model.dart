@@ -156,6 +156,26 @@ final class OpaqueEnvelopeInspection extends OpaqueEnvelopeOutcome {
   final RoomSyncReceiveCommit? roomCommit;
 }
 
+/// The envelope opened, so its cryptographic ratchet, replay marker, and
+/// prekey bookkeeping must commit, while its peer-authored application payload
+/// is dropped unread under §5.6 because the direct conversation is not `MUTUAL`.
+final class DroppedEnvelopeOutcome extends OpaqueEnvelopeOutcome {
+  DroppedEnvelopeOutcome({
+    required this.opaqueEventId,
+    required this.pairwiseCommit,
+  }) {
+    if (opaqueEventId.isEmpty ||
+        !pairwiseCommit.discardOpenedPayload ||
+        pairwiseCommit.applicationEvent != null ||
+        pairwiseCommit.unsupportedApplicationEvent != null) {
+      throw const FormatException('invalid dropped envelope outcome');
+    }
+  }
+
+  final String opaqueEventId;
+  final PairwiseSyncReceiveCommit pairwiseCommit;
+}
+
 /// The envelope is a first message, or a follow-up of one, from a sender
 /// this account has not verified (ADR-093 D12, D13).
 ///
@@ -167,6 +187,7 @@ final class HeldEnvelopeInspection extends OpaqueEnvelopeOutcome {
     required String claimedSenderUserId,
     required Uint8List sessionId,
     required this.initial,
+    this.unverifiedNoticeClaim,
   }) : claimedSenderUserId = claimedSenderUserId.toLowerCase(),
        sessionId = Uint8List.fromList(sessionId) {
     if (claimedSenderUserId.isEmpty || this.sessionId.length != 16) {
@@ -181,6 +202,10 @@ final class HeldEnvelopeInspection extends OpaqueEnvelopeOutcome {
 
   /// True for the session's initial envelope, false for a follow-up.
   final bool initial;
+
+  /// Unauthenticated kind-3 verification claim surfaced from the §5.3
+  /// non-committing probe of an unverified initial envelope, when valid.
+  final StoreVerificationClaimPlan? unverifiedNoticeClaim;
 
   @override
   String toString() => 'HeldEnvelopeInspection(<redacted>)';

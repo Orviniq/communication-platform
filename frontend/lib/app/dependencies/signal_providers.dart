@@ -8,6 +8,7 @@ import 'package:communication_platform/app/dependencies/messaging_providers.dart
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
 import 'package:communication_platform/app/dependencies/voice_providers.dart';
 import 'package:communication_platform/core/application/signal_router.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/messaging/presentation/visible_conversation.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_volatile_opener.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_volatile_sealer.dart';
@@ -185,6 +186,9 @@ final presenceChannelProvider =
         peers: peers,
         isBlocked: (userId) async =>
             (await contacts.readBlockedPeer(userId))?.blocked ?? false,
+        isDirectMutual: (userId) async =>
+            (await contacts.readDirectConversationTrustState(userId)) ==
+            DirectConversationTrustState.mutual,
         ledger: DriftPresenceDevices(database),
         typingSink: VolatileStateTypingSink(
           ref.watch(volatileConversationStateProvider),

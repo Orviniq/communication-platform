@@ -838,5 +838,31 @@ void main() {
         expect(PresenceChannel.pacerRefillPerSecond, 12);
       },
     );
+
+    test(
+      'non-mutual direct peer drops inbound and suppresses outbound presence while group presence keeps working',
+      () async {
+        rig.nonMutualDirectPeers.add(bob);
+        await rig.show(direct);
+        await watchFrom(direct, user: bob, device: b1);
+        await typingFrom(direct, active: true, user: bob, device: b1);
+        await rig.edit(direct);
+        expect(rig.sink.shown, isEmpty);
+        expect(rig.socket.sent, isEmpty);
+        expect(rig.status.isOnline(b1), isFalse);
+
+        // Verified group member presence stays unaffected for the same peer.
+        await rig.show(groupChat);
+        await watchFrom(groupChat, user: bob, device: b1);
+        await typingFrom(groupChat, active: true, user: bob, device: b1);
+        await rig.edit(groupChat);
+        expect(rig.status.isOnline(b1), isTrue);
+        expect(rig.sink.shown, isNotEmpty);
+        expect(
+          rig.socket.sent.where((frame) => frame.toDeviceId == b1),
+          isNotEmpty,
+        );
+      },
+    );
   });
 }

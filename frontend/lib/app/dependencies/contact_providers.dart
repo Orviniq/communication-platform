@@ -16,6 +16,7 @@ import 'package:communication_platform/features/contacts/infrastructure/drift_co
 import 'package:communication_platform/features/contacts/infrastructure/fake_profile_ports.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
+import 'package:communication_platform/features/pairwise/infrastructure/pairwise_verification_notice_dispatcher.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
 import 'package:flutter/foundation.dart';
@@ -156,27 +157,49 @@ final directoryServiceProvider = FutureProvider<DirectoryService>((ref) async {
   );
 });
 
-final peerAuthenticationServiceProvider =
-    FutureProvider<ClientAuthenticationService>((ref) async {
-      final local = await ref.watch(contactLocalProvider.future);
-      // Read through the container when a verification happens, not watched
-      // here: a database this provider never needed is not opened for it.
-      final container = ref.container;
-      return ClientAuthenticationService(
-        remote: ref.watch(contactRemoteProvider),
-        local: local,
-        crypto: ref.watch(identityCryptoProvider),
-        // A verification returns the peer's held first messages to
-        // inspection (ADR-093 D16).
-        verificationObserver: SyncHeldEnvelopeRelease(
-          store: () async => DriftSyncStore(
-            await container.read(localDatabaseProvider.future),
-            config: container.read(serverConfigSnapshotProvider),
-          ),
-          clock: ref.watch(timeSourceProvider),
+final FutureProvider<ClientAuthenticationService>
+peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
+  (ref) async {
+    final local = await ref.watch(contactLocalProvider.future);
+    // Read through the container when a verification happens, not watched
+    // here: a database this provider never needed is not opened for it.
+    final container = ref.container;
+    return ClientAuthenticationService(
+      remote: ref.watch(contactRemoteProvider),
+      local: local,
+      crypto: ref.watch(identityCryptoProvider),
+      // A verification returns the peer's held first messages to
+      // inspection (ADR-093 D16).
+      verificationObserver: SyncHeldEnvelopeRelease(
+        store: () async => DriftSyncStore(
+          await container.read(localDatabaseProvider.future),
+          config: container.read(serverConfigSnapshotProvider),
         ),
-      );
-    });
+        clock: ref.watch(timeSourceProvider),
+      ),
+      controlCrypto: ref.watch(contactControlCryptoProvider),
+      applicationProtocol: ref.watch(applicationProtocolProvider),
+      noticeDispatch: PairwiseVerificationNoticeDispatcher(
+        coordinator: () async {
+          final identity = await local.readLocalIdentity();
+          return switch (identity) {
+            Success(:final value) => await container.read(
+              pairwiseFanoutCoordinatorProvider((
+                userId: value.userId,
+                deviceId: value.deviceId,
+              )).future,
+            ),
+            FailureResult(:final failure) => throw StateError(
+              'Verification identity unavailable: ${failure.runtimeType}',
+            ),
+          };
+        },
+        local: local,
+      ),
+      clock: ref.watch(timeSourceProvider),
+    );
+  },
+);
 
 final profileServiceProvider = FutureProvider<ProfileService>((ref) async {
   final local = await ref.watch(contactLocalProvider.future);

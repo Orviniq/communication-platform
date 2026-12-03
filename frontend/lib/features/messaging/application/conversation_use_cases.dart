@@ -20,6 +20,7 @@ final class SendConversationEvents {
     required this.attachments,
     this.groupModeration,
     this.isBlocked,
+    this.isDirectMutual,
   });
 
   final ConversationRepositoryPort repository;
@@ -34,6 +35,7 @@ final class SendConversationEvents {
   /// the roles of the roster (ADR-096 D5, D6). Null refuses both.
   final GroupMessageModerationPort? groupModeration;
   final Future<bool> Function(String userId)? isBlocked;
+  final Future<bool> Function(String userId)? isDirectMutual;
 
   Future<Result<SendMessageOutcome>> sendText({
     required String currentUserId,
@@ -108,7 +110,8 @@ final class SendConversationEvents {
     bool imageMessage = false,
   }) async {
     if (target is DirectConversationTarget &&
-        await _peerBlocked(target.peerUserId)) {
+        (await _peerBlocked(target.peerUserId) ||
+            !await _peerDirectMutual(target.peerUserId))) {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.policyBlocked),
       );
@@ -605,7 +608,8 @@ final class SendConversationEvents {
     final peerUserId = conversation.peerUserId;
     if (conversation.kind == ConversationKind.direct &&
         peerUserId != null &&
-        await _peerBlocked(peerUserId)) {
+        (await _peerBlocked(peerUserId) ||
+            !await _peerDirectMutual(peerUserId))) {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.policyBlocked),
       );
@@ -641,6 +645,14 @@ final class SendConversationEvents {
       return await isBlocked?.call(userId) ?? false;
     } on Object {
       return true;
+    }
+  }
+
+  Future<bool> _peerDirectMutual(String userId) async {
+    try {
+      return await isDirectMutual?.call(userId) ?? true;
+    } on Object {
+      return false;
     }
   }
 

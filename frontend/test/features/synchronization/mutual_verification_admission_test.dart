@@ -1,0 +1,1612 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
+import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/pairwise_session_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/time_source.dart';
+import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
+import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
+import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
+import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart'
+    hide PairwiseSessionDisposition;
+import 'package:communication_platform/core/result/failure.dart';
+import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/application/client_authentication_service.dart';
+import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
+import 'package:communication_platform/features/groups/application/group_inbound_coordinator.dart';
+import 'package:communication_platform/features/groups/application/ports/group_ports.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
+    hide
+        BlockedPeers,
+        CarriedOverConfirmations,
+        ContactEntries,
+        UnsupportedApplicationEvent;
+import 'package:communication_platform/features/messaging/application/ports/conversation_ports.dart';
+import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
+import 'package:communication_platform/features/messaging/infrastructure/drift_application_conversation_resolver.dart';
+import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
+import 'package:communication_platform/features/pairwise/application/ports/pairwise_orchestration_ports.dart';
+import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
+import 'package:communication_platform/features/pairwise/infrastructure/contact_selective_pairwise_claim_adapter.dart';
+import 'package:communication_platform/features/pairwise/infrastructure/native_pairwise_outbound_preparation.dart';
+import 'package:communication_platform/features/pairwise/infrastructure/pairwise_verification_notice_dispatcher.dart';
+import 'package:communication_platform/features/synchronization/application/durable_sync_engine.dart';
+import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
+import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
+import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
+import 'package:communication_platform/features/synchronization/infrastructure/pairwise_opaque_envelope_inspector.dart';
+import 'package:communication_platform/features/voice/application/ports/room_ports.dart';
+import 'package:communication_platform/features/voice/application/room_inbound_coordinator.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/application_event_harness.dart';
+import '../../support/local_send_harness.dart';
+import '../../support/volatile_pairwise_harness.dart';
+
+void main() {
+  group('Mutual verification inbound probe, allowlist, drops & gates', () {
+    late VolatileDevice device;
+    late DriftSyncStore sync;
+    late DriftContactRepository contacts;
+    late _ControlCodec controlCrypto;
+    late _ApplicationProtocol protocol;
+    late _DeviceControlCodec deviceControl;
+    late _PeerRemote remote;
+    late _MutableClock clock;
+    late _InitiatingFakeCrypto crypto;
+    late _InboxRemote syncRemote;
+    late _InboundResolver senders;
+    late ClientAuthenticationService authService;
+    late PairwiseOpaqueEnvelopeInspector inspector;
+    late DurableSyncEngine engine;
+    late Set<String> authorizedGroups;
+
+    final ownMaster = _fill(0xa1, 32);
+    final ownSigning = _fill(0xa2, 32);
+    final peerMaster = _fill(0xb1, 32);
+    final peerSigning = _fill(0xb2, 32);
+    final groupConvBytes = _fill(0x77, 32);
+    final groupConvHex = protocolBytesToHex(groupConvBytes);
+
+    late Uint8List peerDirectConvBytes;
+    var nextSequence = 1;
+    var nextMsgNumber = 1;
+
+    setUp(() async {
+      nextSequence = 1;
+      nextMsgNumber = 1;
+      authorizedGroups = {groupConvHex};
+      device = await VolatileDevice.open(
+        userId: localUserId,
+        deviceId: localDeviceId,
+      );
+      clock = _MutableClock(DateTime.utc(2026, 6, 10, 12));
+      contacts = DriftContactRepository(
+        device.database,
+        crypto: const _IdentityCrypto(),
+        clock: clock.now,
+      );
+      sync = DriftSyncStore(
+        device.database,
+        identityCrypto: const _IdentityCrypto(),
+        clock: clock,
+      );
+      controlCrypto = _ControlCodec();
+      protocol = _ApplicationProtocol();
+      deviceControl = _DeviceControlCodec();
+      crypto = _InitiatingFakeCrypto();
+      syncRemote = _InboxRemote();
+      await _seedIdentity(
+        device.database,
+        master: ownMaster,
+        signing: ownSigning,
+      );
+      peerDirectConvBytes =
+          (await protocol.deriveDirectConversationId(
+                    firstUserId: protocolUuidBytes(localUserId),
+                    secondUserId: protocolUuidBytes(peerUserId),
+                  )
+                  as Success<Uint8List>)
+              .value;
+
+      remote = _PeerRemote(
+        identities: {
+          peerUserId: PeerIdentityPublic(
+            masterPublic: peerMaster,
+            selfSigningPublic: _fill(0x21, 32),
+            userSigningPublic: peerSigning,
+            masterSignature: _fill(0x22, 64),
+            version: 1,
+          ),
+          localUserId: PeerIdentityPublic(
+            masterPublic: ownMaster,
+            selfSigningPublic: _fill(0xa3, 32),
+            userSigningPublic: ownSigning,
+            masterSignature: _fill(0xa4, 64),
+            version: 1,
+          ),
+        },
+        devicesByUser: {
+          peerUserId: [
+            _signedDevice(peerDeviceId, identity: 0x25),
+            _signedDevice(secondPeerDeviceId, identity: 0x26),
+          ],
+          localUserId: [
+            _signedDevice(localDeviceId, identity: 0x15),
+            _signedDevice(secondLocalDeviceId, identity: 0x16),
+          ],
+        },
+      );
+
+      late final PairwiseFanoutCoordinator fanout;
+      authService = ClientAuthenticationService(
+        remote: remote,
+        local: contacts,
+        crypto: const _IdentityCrypto(),
+        controlCrypto: controlCrypto,
+        applicationProtocol: protocol,
+        noticeDispatch: PairwiseVerificationNoticeDispatcher(
+          coordinator: () async => fanout,
+          local: contacts,
+        ),
+        clock: clock,
+      );
+      fanout = PairwiseFanoutCoordinator(
+        store: device.store,
+        liveDevices: ContactPairwiseLiveDeviceResolverAdapter(
+          delegate: authService,
+          currentUserId: localUserId,
+        ),
+        claims: ContactSelectivePairwiseClaimAdapter(
+          delegate: authService,
+          currentUserId: localUserId,
+        ),
+        crypto: NativePairwiseOutboundPreparation(crypto),
+        clock: clock,
+        isDirectMutual: (id) async =>
+            (await contacts.readDirectConversationTrustState(id)) ==
+            DirectConversationTrustState.mutual,
+      );
+      senders = _InboundResolver(
+        localDeviceId: localDeviceId,
+        ownMaster: ownMaster,
+        ownSigning: ownSigning,
+        peerMaster: peerMaster,
+        peerSigning: peerSigning,
+      );
+      inspector = PairwiseOpaqueEnvelopeInspector(
+        localDeviceId: localDeviceId,
+        store: device.store,
+        liveDevices: senders,
+        crypto: crypto,
+        applicationProtocol: protocol,
+        deviceControlCrypto: deviceControl,
+        contactControlCrypto: controlCrypto,
+        isBlocked: (id) async =>
+            (await contacts.readBlockedPeer(id))?.blocked ?? false,
+        contacts: contacts,
+        identityCrypto: const _IdentityCrypto(),
+        peerIdentityRemote: remote,
+        ownDeviceVerification: authService,
+        isAuthorizedGroupContext:
+            ({
+              required String conversationId,
+              required String senderUserId,
+            }) async => authorizedGroups.contains(conversationId),
+        conversationResolver: DriftApplicationConversationResolver(
+          database: device.database,
+          protocol: protocol,
+          groupMembership: _GroupMembership(authorizedGroups),
+        ),
+        currentUserId: localUserId,
+        clock: clock,
+        groupInbound: GroupInboundCoordinator(
+          repository: const _UnusedGroups(),
+          crypto: const _UnusedGroups(),
+          liveDevices: const _UnusedGroups(),
+          clock: clock,
+          localUserId: localUserId,
+        ),
+        roomInbound: RoomInboundCoordinator(
+          repository: const _UnusedRooms(),
+          crypto: const _UnusedRooms(),
+          liveDevices: const _UnusedRooms(),
+          clock: clock,
+          localUserId: localUserId,
+        ),
+        heldSessions: sync,
+      );
+      engine = DurableSyncEngine(
+        store: sync,
+        remote: syncRemote,
+        inspector: inspector,
+        staleDeviceRefresh: const _NoopStaleRefresh(),
+        clock: clock,
+        jitter: const _ZeroJitter(),
+        postInboxCommitWork: _PostWork(authService, sync),
+      );
+    });
+
+    tearDown(() => device.close());
+
+    Future<Uint8List> encodeKind3Notice({
+      required String signerId,
+      required Uint8List signerSigning,
+      required String subjectId,
+      required Uint8List subjectMaster,
+      required bool replyRequested,
+      bool badSignature = false,
+    }) async {
+      final sig = _sig(
+        protocolUuidBytes(signerId),
+        signerSigning,
+        protocolUuidBytes(subjectId),
+        subjectMaster,
+      );
+      if (badSignature) {
+        sig[0] ^= 0xff;
+      }
+      final res = await controlCrypto.encodeContactControl(
+        MasterVerificationNoticeRecord(
+          signerUserId: protocolUuidBytes(signerId),
+          subjectUserId: protocolUuidBytes(subjectId),
+          subjectMasterPublic: subjectMaster,
+          signature: sig,
+          replyRequested: replyRequested,
+        ),
+      );
+      return (res as Success<Uint8List>).value;
+    }
+
+    Uint8List initialFromPeer(
+      Uint8List inner, {
+      String senderUser = peerUserId,
+      String senderDevice = peerDeviceId,
+      int identityFill = 0x25,
+      int otp = 41,
+      Uint8List? sessionId,
+    }) => FakeRatchetCrypto.initialEnvelope(
+      sessionId: sessionId ?? _fill(0x5a, 16),
+      senderUserId: senderUser,
+      senderDeviceId: senderDevice,
+      senderIdentityPublic: _fill(identityFill, 64),
+      recipientDeviceId: localDeviceId,
+      inner: inner,
+      oneTimePrekeyId: otp,
+    );
+
+    Future<Uint8List> encodeDmMessage(
+      int index, {
+      String senderUser = peerUserId,
+      String senderDevice = peerDeviceId,
+    }) async {
+      final eventId = sequentialId(index);
+      final record = ApplicationEventRecord(
+        version: ApplicationMessageProtocolV1.version,
+        eventId: eventId,
+        conversationId: peerDirectConvBytes,
+        kindValue: ApplicationEventKind.messageCreate.wireValue,
+        senderUserId: protocolUuidBytes(senderUser),
+        senderDeviceId: protocolUuidBytes(senderDevice),
+        senderCounter: index,
+        createdMs: 1000 + index,
+        references: const [],
+        body: MessageCreateBody(messageId: eventId, text: 'hello $index'),
+      );
+      return (await protocol.encode(record) as Success<Uint8List>).value;
+    }
+
+    Future<void> seedVerifiedPeer({
+      ContactTrustState state = ContactTrustState.verified,
+    }) async {
+      final trust = ContactTrustRecord(
+        userId: peerUserId,
+        state: state,
+        identity: remote.identities[peerUserId]!,
+        confirmedMasterPublic: peerMaster,
+        attestation: UserSigningAttestation(
+          _sig(
+            protocolUuidBytes(localUserId),
+            ownSigning,
+            protocolUuidBytes(peerUserId),
+            peerMaster,
+          ),
+        ),
+        etag: '"etag-peer"',
+        logHeadSequence: 0,
+        logHeadHash: _fill(0x23, 32),
+      );
+      await contacts.writeTrust(trust);
+      await contacts.replaceDevices(
+        peerUserId,
+        remote.devicesByUser[peerUserId]!,
+      );
+      senders.verifiedUsers.add(peerUserId);
+    }
+
+    test(
+      '§5.3 non-committing probe on unverified initial stores non-snapshot claim cleanly with zero state mutation',
+      () async {
+        final notice = await encodeKind3Notice(
+          signerId: peerUserId,
+          signerSigning: peerSigning,
+          subjectId: localUserId,
+          subjectMaster: ownMaster,
+          replyRequested: true,
+        );
+        final envId = sequentialId(1);
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(envId),
+            sequence: nextSequence++,
+            exactCiphertext: initialFromPeer(notice, otp: 99),
+          ),
+        );
+
+        final deviceBefore =
+            await (device.database.select(device.database.secureSecrets)..where(
+                  (r) => r.secretId.equals('current-device-key-state-v1'),
+                ))
+                .getSingle();
+
+        final run = await engine.synchronize();
+        expect(run, isA<Success<SyncRunReport>>());
+
+        // Held row present, unauthenticated claim recorded with fromSnapshot=false.
+        final heldRows = await device.database
+            .select(device.database.inboxEnvelopes)
+            .get();
+        expect(heldRows, hasLength(1));
+        expect(
+          heldRows.single.processingState,
+          InboxProcessingState.held.index,
+        );
+
+        final claim = await contacts.readVerificationClaim(peerUserId);
+        expect(claim, isNotNull);
+        expect(claim!.fromSnapshot, isFalse);
+        expect(claim.replyRequested, isTrue);
+
+        // Zero OTPKs consumed, zero sessions, zero replay markers, device state untouched, zero verified trust, zero outbox.
+        expect(
+          await device.database.select(device.database.pairwiseSessions).get(),
+          isEmpty,
+        );
+        expect(
+          await device.database
+              .select(device.database.pairwiseConsumedPrekeys)
+              .get(),
+          isEmpty,
+        );
+        expect(
+          await device.database
+              .select(device.database.pairwiseReplayMarkers)
+              .get(),
+          isEmpty,
+        );
+        final deviceAfter =
+            await (device.database.select(device.database.secureSecrets)..where(
+                  (r) => r.secretId.equals('current-device-key-state-v1'),
+                ))
+                .getSingle();
+        expect(deviceAfter.stateRevision, deviceBefore.stateRevision);
+        expect(
+          (await contacts.readTrust(peerUserId) as Success<ContactTrustRecord?>)
+              .value,
+          isNull,
+        );
+        expect(
+          await device.database.select(device.database.outboxOperations).get(),
+          isEmpty,
+        );
+        expect(crypto.unverifiedNoticeProbeCalls, 1);
+      },
+    );
+
+    test(
+      '§5.3 blocked unverified sender skips op-22 probe; stale master drops silently',
+      () async {
+        await contacts.setLocalBlock(
+          userId: peerUserId,
+          blocked: true,
+          localDeviceId: localDeviceId,
+          ownUserId: localUserId,
+        );
+        final validNotice = await encodeKind3Notice(
+          signerId: peerUserId,
+          signerSigning: peerSigning,
+          subjectId: localUserId,
+          subjectMaster: ownMaster,
+          replyRequested: true,
+        );
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(1)),
+            sequence: nextSequence++,
+            exactCiphertext: initialFromPeer(
+              validNotice,
+              sessionId: _fill(0x5b, 16),
+            ),
+          ),
+        );
+        await engine.synchronize();
+        expect(crypto.unverifiedNoticeProbeCalls, 0);
+        expect(await contacts.readVerificationClaim(peerUserId), isNull);
+
+        await contacts.setLocalBlock(
+          userId: peerUserId,
+          blocked: false,
+          localDeviceId: localDeviceId,
+          ownUserId: localUserId,
+        );
+        final staleNotice = await encodeKind3Notice(
+          signerId: peerUserId,
+          signerSigning: peerSigning,
+          subjectId: localUserId,
+          subjectMaster: _fill(0xee, 32),
+          replyRequested: true,
+        );
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(2)),
+            sequence: nextSequence++,
+            exactCiphertext: initialFromPeer(
+              staleNotice,
+              sessionId: _fill(0x5c, 16),
+            ),
+          ),
+        );
+        await engine.synchronize();
+        expect(crypto.unverifiedNoticeProbeCalls, 1);
+        expect(await contacts.readVerificationClaim(peerUserId), isNull);
+      },
+    );
+
+    test(
+      '§5.6 non-MUTUAL initial and regular DM events drop via DroppedEnvelopeOutcome while committing ratchet and admitting kind-3 to MUTUAL',
+      () async {
+        await seedVerifiedPeer(state: ContactTrustState.verified);
+        expect(
+          await contacts.readDirectConversationTrustState(peerUserId),
+          DirectConversationTrustState.awaitingPeer,
+        );
+
+        // 1) Initial DM message arrives while AWAITING_PEER -> dropped cleanly, session established!
+        final sessionId = _fill(0x61, 16);
+        final env1Id = protocolUuidString(sequentialId(1));
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: env1Id,
+            sequence: nextSequence++,
+            exactCiphertext: initialFromPeer(
+              await encodeDmMessage(1),
+              sessionId: sessionId,
+              otp: 12,
+            ),
+          ),
+        );
+        final run1 = await engine.synchronize();
+        final report1 = (run1 as Success<SyncRunReport>).value;
+        expect(report1.inspectedEnvelopes, 1);
+        expect(report1.quarantinedEnvelopes, 0);
+        expect(report1.acknowledgedEnvelopes, 1);
+        expect(syncRemote.acked, contains(env1Id));
+        expect(
+          await device.database.select(device.database.messages).get(),
+          isEmpty,
+        );
+        expect(
+          await device.database.select(device.database.pairwiseSessions).get(),
+          hasLength(1),
+        );
+        expect(
+          await device.database
+              .select(device.database.pairwiseConsumedPrekeys)
+              .get(),
+          hasLength(1),
+        );
+
+        // 2) Regular UnsupportedApplicationEvent (DM, no group context) -> dropped on same session!
+        final unsupported = protocol.registerUnsupported(
+          senderUserId: protocolUuidBytes(peerUserId),
+          senderDeviceId: protocolUuidBytes(peerDeviceId),
+          eventId: sequentialId(2),
+          conversationId: peerDirectConvBytes,
+          senderCounter: 2,
+        );
+        final env2Id = protocolUuidString(sequentialId(2));
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: env2Id,
+            sequence: nextSequence++,
+            exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+              sessionId: sessionId,
+              messageNumber: nextMsgNumber++,
+              recipientDeviceId: localDeviceId,
+              inner: unsupported,
+            ),
+          ),
+        );
+        final run2 = await engine.synchronize();
+        expect((run2 as Success<SyncRunReport>).value.quarantinedEnvelopes, 0);
+        expect(syncRemote.acked, contains(env2Id));
+        expect(
+          await device.database
+              .select(device.database.unsupportedApplicationEvents)
+              .get(),
+          isEmpty,
+        );
+
+        // 3) Peer sends CPCTV001 kind 3 -> admitted, promotes AWAITING_PEER -> MUTUAL, auto-replies once!
+        final notice = await encodeKind3Notice(
+          signerId: peerUserId,
+          signerSigning: peerSigning,
+          subjectId: localUserId,
+          subjectMaster: ownMaster,
+          replyRequested: true,
+        );
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(3)),
+            sequence: nextSequence++,
+            exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+              sessionId: sessionId,
+              messageNumber: nextMsgNumber++,
+              recipientDeviceId: localDeviceId,
+              inner: notice,
+            ),
+          ),
+        );
+        await engine.synchronize();
+        expect(
+          await contacts.readDirectConversationTrustState(peerUserId),
+          DirectConversationTrustState.mutual,
+        );
+        expect(syncRemote.sentBatches, hasLength(1));
+        expect(
+          syncRemote.sentBatches.single.targets.map((t) => t.recipientDeviceId),
+          unorderedEquals([peerDeviceId, secondPeerDeviceId]),
+        );
+
+        // 4) Subsequent DM message on the already-advanced ratchet decrypts and projects cleanly!
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(4)),
+            sequence: nextSequence++,
+            exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+              sessionId: sessionId,
+              messageNumber: nextMsgNumber++,
+              recipientDeviceId: localDeviceId,
+              inner: await encodeDmMessage(4),
+            ),
+          ),
+        );
+        await engine.synchronize();
+        final msgs = await device.database
+            .select(device.database.messages)
+            .get();
+        expect(msgs, hasLength(1));
+        expect(msgs.single.messageId, protocolBytesToHex(sequentialId(4)));
+      },
+    );
+
+    test(
+      '§5.6 quarantines peer kind 7, accepts own kind 7 no-op, and admits authorized group unsupported & own DM copies before MUTUAL',
+      () async {
+        await seedVerifiedPeer(state: ContactTrustState.verified);
+        final peerSession = _fill(0x71, 16);
+        final ownSession = _fill(0x72, 16);
+        await device.holdSession(
+          peerUserId: peerUserId,
+          peerDeviceId: peerDeviceId,
+          sessionId: peerSession,
+        );
+        await device.holdSession(
+          peerUserId: localUserId,
+          peerDeviceId: secondLocalDeviceId,
+          sessionId: ownSession,
+        );
+
+        final privacyBytes =
+            (await controlCrypto.encodeContactControl(
+                      PrivacySettingsRecord(
+                        revision: 1,
+                        authorDeviceId: protocolUuidBytes(secondLocalDeviceId),
+                        presenceAudience: 1,
+                        readReceipts: true,
+                      ),
+                    )
+                    as Success<Uint8List>)
+                .value;
+
+        // Peer-sent kind 7 is refused & quarantined.
+        final peerPrivacyOutcome = await inspector.inspect(
+          envelopeId: protocolUuidString(sequentialId(1)),
+          exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+            sessionId: peerSession,
+            messageNumber: 1,
+            recipientDeviceId: localDeviceId,
+            inner: privacyBytes,
+          ),
+        );
+        expect(
+          (peerPrivacyOutcome as FailureResult<OpaqueEnvelopeOutcome>).failure,
+          const SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+        );
+
+        // Own-device kind 7 is accepted as a silent no-op and committed cleanly.
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(2)),
+            sequence: nextSequence++,
+            exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+              sessionId: ownSession,
+              messageNumber: 1,
+              recipientDeviceId: localDeviceId,
+              inner: privacyBytes,
+            ),
+          ),
+        );
+        final ownRun = await engine.synchronize();
+        expect(
+          (ownRun as Success<SyncRunReport>).value.quarantinedEnvelopes,
+          0,
+        );
+        expect(ownRun.value.inspectedEnvelopes, 1);
+
+        // Authorized group UnsupportedApplicationEvent before MUTUAL is retained.
+        final groupUnsupported = protocol.registerUnsupported(
+          senderUserId: protocolUuidBytes(peerUserId),
+          senderDeviceId: protocolUuidBytes(peerDeviceId),
+          eventId: sequentialId(3),
+          conversationId: groupConvBytes,
+          senderCounter: 1,
+        );
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(3)),
+            sequence: nextSequence++,
+            exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+              sessionId: peerSession,
+              messageNumber: 1,
+              recipientDeviceId: localDeviceId,
+              inner: groupUnsupported,
+            ),
+          ),
+        );
+        // Own-device DM copy before MUTUAL is still admitted when the peer is in contacts.
+        await contacts.saveLocalContact(
+          userId: peerUserId,
+          username: 'bob',
+          localDeviceId: localDeviceId,
+          ownUserId: localUserId,
+        );
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(4)),
+            sequence: nextSequence++,
+            exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+              sessionId: ownSession,
+              messageNumber: 2,
+              recipientDeviceId: localDeviceId,
+              inner: await encodeDmMessage(
+                4,
+                senderUser: localUserId,
+                senderDevice: secondLocalDeviceId,
+              ),
+            ),
+          ),
+        );
+        await engine.synchronize();
+        expect(
+          await device.database
+              .select(device.database.unsupportedApplicationEvents)
+              .get(),
+          hasLength(1),
+        );
+        expect(
+          await device.database.select(device.database.messages).get(),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'confirmOutOfBand sends notice to peer + own other devices in one OutboxBatch, queued DM settles failed on fallback, and queue gap resends respecting quota',
+      () async {
+        // confirmOutOfBand fans out to both peer devices AND own second device in ONE HTTP OutboxBatch.
+        final confirmed = await authService.confirmOutOfBand(
+          userId: peerUserId,
+          exactMasterPublic: peerMaster,
+        );
+        expect(confirmed, isA<Success<ContactTrustRecord>>());
+        await engine.synchronize();
+        expect(syncRemote.sentBatches, hasLength(1));
+        expect(
+          syncRemote.sentBatches.single.targets.map((t) => t.recipientDeviceId),
+          unorderedEquals([
+            peerDeviceId,
+            secondPeerDeviceId,
+            secondLocalDeviceId,
+          ]),
+        );
+
+        // Queue gap triggers AWAITING_PEER resend once per UTC day.
+        syncRemote.prunedThrough = 5;
+        await engine.synchronize();
+        expect(syncRemote.sentBatches, hasLength(2));
+        expect(
+          syncRemote.sentBatches.last.targets.map((t) => t.recipientDeviceId),
+          unorderedEquals([peerDeviceId, secondPeerDeviceId]),
+        );
+
+        // Second queue gap on same UTC day respects §5.8 quota.
+        syncRemote.prunedThrough = 8;
+        await engine.synchronize();
+        expect(syncRemote.sentBatches, hasLength(2));
+
+        // Next UTC day allows another gap recovery resend.
+        clock.current = DateTime.utc(2026, 6, 11, 1);
+        syncRemote.prunedThrough = 10;
+        await engine.synchronize();
+        expect(syncRemote.sentBatches, hasLength(3));
+
+        // Reach MUTUAL, queue a DM, then drop to KEY_CHANGED before send -> settles permanentlyFailed & unsent!
+        final existingSession = (await device.sessionWith(peerDeviceId))!;
+        final deviceSecret =
+            await (device.database.select(device.database.secureSecrets)..where(
+                  (r) => r.secretId.equals('current-device-key-state-v1'),
+                ))
+                .getSingle();
+        final claimSig = _sig(
+          protocolUuidBytes(peerUserId),
+          peerSigning,
+          protocolUuidBytes(localUserId),
+          ownMaster,
+        );
+        await contacts.storeVerificationClaim(
+          PeerVerificationClaim(
+            peerUserId: peerUserId,
+            signerUserId: peerUserId,
+            subjectMasterPublic: ownMaster,
+            signature: claimSig,
+            rawNoticeBytes: await encodeKind3Notice(
+              signerId: peerUserId,
+              signerSigning: peerSigning,
+              subjectId: localUserId,
+              subjectMaster: ownMaster,
+              replyRequested: false,
+            ),
+            replyRequested: false,
+            receivedAtMs: 1000,
+            fromSnapshot: false,
+          ),
+        );
+        final evId = sequentialId(55);
+        final evHex = protocolBytesToHex(evId);
+        final dmBytes = await encodeDmMessage(
+          55,
+          senderUser: localUserId,
+          senderDevice: localDeviceId,
+        );
+        expect(
+          await device.store.commitLocalEcho(
+            operationId: 'application:$evHex',
+            eventId: evHex,
+            currentUserId: localUserId,
+            currentDeviceId: localDeviceId,
+            peerUserId: peerUserId,
+            openedLocalPayload: dmBytes,
+            applicationEvent: applicationCommit(
+              eventId: evId,
+              conversationId: peerDirectConvBytes,
+              kind: ApplicationEventKind.messageCreate,
+              senderUser: localUserId,
+              senderDevice: localDeviceId,
+              counter: 1,
+              createdMs: 5000,
+              body: MessageCreateBody(
+                messageId: evId,
+                text: 'queued while mutual',
+              ),
+              currentUser: localUserId,
+              currentDevice: localDeviceId,
+              conversationKind: ConversationKind.direct,
+              peer: peerUserId,
+              localOrigin: true,
+            ),
+          ),
+          isA<Success<void>>(),
+        );
+        expect(
+          await device.store.commitPreparedSend(
+            PairwiseSendCommit(
+              operationId: 'application:$evHex',
+              eventId: evHex,
+              currentDeviceId: localDeviceId,
+              expectedDeviceStateVersion: deviceSecret.stateRevision,
+              openedLocalPayload: dmBytes,
+              targets: [
+                PreparedPairwiseSendTarget(
+                  recipientUserId: peerUserId,
+                  recipientDeviceId: peerDeviceId,
+                  exactCiphertext: Uint8List(1024),
+                  sessionTransition: PairwiseSessionTransition(
+                    localDeviceId: localDeviceId,
+                    remoteUserId: peerUserId,
+                    remoteDeviceId: peerDeviceId,
+                    sessionId: existingSession.sessionId!,
+                    nextOpaqueState: FakeRatchetCrypto.sessionState(
+                      remoteDeviceId: peerDeviceId,
+                      sendCount: 2,
+                    ),
+                    expectedStateVersion: existingSession.stateVersion,
+                    nextStateVersion: existingSession.stateVersion + 1,
+                    nextSkippedKeyCount: 0,
+                    disposition:
+                        PairwiseSessionDisposition.primaryBidirectional,
+                    repairState: PairwiseRepairState.ready,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          isA<Success<void>>(),
+        );
+
+        // Peer key changes -> KEY_CHANGED before send!
+        await contacts.writeTrust(
+          ContactTrustRecord(
+            userId: peerUserId,
+            state: ContactTrustState.masterKeyChanged,
+            identity: remote.identities[peerUserId]!,
+            confirmedMasterPublic: peerMaster,
+          ),
+        );
+
+        final sentCountBefore = syncRemote.sentBatches.length;
+        await engine.synchronize();
+        expect(syncRemote.sentBatches.length, sentCountBefore);
+        final row = await (device.database.select(
+          device.database.messages,
+        )..where((m) => m.messageId.equals(evHex))).getSingle();
+        expect(row.status, MessageTransportState.permanentlyFailed.index);
+      },
+    );
+  });
+}
+
+PeerPublicDevice _signedDevice(String deviceId, {required int identity}) =>
+    PeerPublicDevice(
+      deviceId: deviceId,
+      identityPublic: _fill(identity, 64),
+      registrationId: 7,
+      crossSignature: _fill(0x44, 64),
+      bundleVersion: 1,
+    );
+
+Uint8List _fill(int byte, int length) =>
+    Uint8List.fromList(List<int>.filled(length, byte));
+
+Uint8List _sig(
+  Uint8List signerId,
+  Uint8List signingPub,
+  Uint8List subjectId,
+  Uint8List masterPub,
+) {
+  final out = Uint8List(64);
+  for (var i = 0; i < 16; i++) {
+    out[i] = signerId[i] ^ subjectId[i];
+  }
+  for (var i = 0; i < 32; i++) {
+    out[16 + i] = signingPub[i] ^ masterPub[i];
+  }
+  return out;
+}
+
+Future<void> _seedIdentity(
+  LocalDatabase db, {
+  required Uint8List master,
+  required Uint8List signing,
+}) async {
+  await db
+      .into(db.accountSessions)
+      .insertOnConflictUpdate(
+        AccountSessionsCompanion.insert(
+          singletonId: const Value(1),
+          userIdCiphertext: Uint8List.fromList(utf8.encode(localUserId)),
+          deviceIdCiphertext: Value(
+            Uint8List.fromList(utf8.encode(localDeviceId)),
+          ),
+          scope: 1,
+          tokenMetadataCiphertext: Uint8List(0),
+          serverProfileCiphertext: Uint8List.fromList(utf8.encode('alice')),
+        ),
+      );
+  final pkg = BytesBuilder(copy: false)
+    ..add('CPIDV001'.codeUnits)
+    ..addByte(0)
+    ..add(protocolUuidBytes(localUserId))
+    ..add(master)
+    ..add(_fill(0xa3, 32))
+    ..add(signing)
+    ..add(_fill(0xa4, 64))
+    ..add([0, 0, 0, 0, 0, 0])
+    ..add(_fill(0xa5, 96));
+  await db
+      .into(db.secureSecrets)
+      .insertOnConflictUpdate(
+        SecureSecretsCompanion.insert(
+          secretId: 'account-cross-signing-state-v1',
+          kind: 1,
+          wrappedCiphertextOrOpaqueHandle: pkg.toBytes(),
+          formatVersion: 1,
+        ),
+      );
+}
+
+final class _MutableClock implements TimeSource {
+  _MutableClock(this.current);
+  DateTime current;
+
+  @override
+  DateTime now() => current;
+}
+
+final class _ZeroJitter implements JitterSource {
+  const _ZeroJitter();
+
+  @override
+  int nextInt(int upperBoundExclusive) => 0;
+}
+
+final class _NoopStaleRefresh implements StaleDeviceRefreshPort {
+  const _NoopStaleRefresh();
+
+  @override
+  Future<Result<void>> refreshUserDevices(String userId) async =>
+      const Result.success(null);
+}
+
+final class _PostWork implements PostInboxCommitWorkPort {
+  const _PostWork(this.auth, this.sync);
+  final ClientAuthenticationService auth;
+  final DriftSyncStore sync;
+
+  @override
+  Future<void> run() async {
+    final pending = await sync.hasPendingQueueGapNotice();
+    final handled = await auth.processPostInboxNotices(
+      queueGapPending: pending,
+    );
+    if (pending && handled) {
+      await sync.clearPendingQueueGapNotice();
+    }
+  }
+}
+
+final class _InboxRemote implements SyncRemotePort {
+  final drainQueue = <SyncEnvelope>[];
+  final acked = <String>[];
+  final sentBatches = <OutboxBatch>[];
+  var prunedThrough = 0;
+
+  @override
+  Future<Result<DrainPage>> drain({required int limit}) async {
+    final envelopes = List<SyncEnvelope>.of(drainQueue);
+    drainQueue.clear();
+    return Result.success(
+      DrainPage(
+        envelopes: envelopes,
+        hasMore: false,
+        prunedThrough: prunedThrough,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<int>> acknowledge(List<String> envelopeIds) async {
+    acked.addAll(envelopeIds);
+    return Result.success(envelopeIds.length);
+  }
+
+  @override
+  Future<Result<OutboxAcceptance>> send(OutboxBatch batch) async {
+    sentBatches.add(batch);
+    return Result.success(
+      OutboxAcceptance(
+        accepted: batch.targets.length,
+        staleDeviceIds: const <String>{},
+        fullDeviceIds: const <String>{},
+      ),
+    );
+  }
+}
+
+final class _IdentityCrypto implements IdentityCryptoPort {
+  const _IdentityCrypto();
+
+  @override
+  Future<Result<void>> verifyIdentity({
+    required Uint8List userId,
+    required PeerIdentityPublic identity,
+  }) async => const Result.success(null);
+
+  @override
+  Future<Result<void>> verifyClaimedBundle({
+    required Uint8List userId,
+    required Uint8List deviceId,
+    required Uint8List selfSigningPublic,
+    required ClaimedPrekeyBundle bundle,
+  }) async => const Result.success(null);
+
+  @override
+  Future<Result<PeerDeviceLogInspection>> inspectPeerDeviceLog({
+    required Uint8List userId,
+    required Uint8List selfSigningPublic,
+    required List<PeerPublicDevice> liveDevices,
+    required bool requireCurrentLiveSet,
+    required Uint8List record,
+  }) async => Result.success(
+    PeerDeviceLogInspection(
+      sequence: record[0],
+      previousHash: Uint8List(32),
+      recordHash: _fill(0x23, 32),
+      liveDeviceSetHash: _fill(0x24, 32),
+      identityVersion: record[1],
+    ),
+  );
+
+  @override
+  Future<Result<UserSigningAttestation>> attestPeerMaster({
+    required IdentityKeyPackage localIdentity,
+    required Uint8List peerUserId,
+    required Uint8List peerMasterPublic,
+  }) async => Result.success(
+    UserSigningAttestation(
+      _sig(
+        protocolUuidBytes(localUserId),
+        localIdentity.userSigningPub,
+        peerUserId,
+        peerMasterPublic,
+      ),
+    ),
+  );
+
+  @override
+  Future<Result<void>> verifyUserAttestation({
+    required Uint8List signerUserId,
+    required Uint8List signerUserSigningPublic,
+    required Uint8List peerUserId,
+    required Uint8List peerMasterPublic,
+    required UserSigningAttestation attestation,
+  }) async {
+    final expected = _sig(
+      signerUserId,
+      signerUserSigningPublic,
+      peerUserId,
+      peerMasterPublic,
+    );
+    for (var i = 0; i < 64; i++) {
+      if (attestation.signature[i] != expected[i]) {
+        return const Result.failure(
+          SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+        );
+      }
+    }
+    return const Result.success(null);
+  }
+
+  @override
+  Never noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+final class _ControlCodec implements ContactControlCryptoPort {
+  final encodedMap = <String, ContactControlPayload>{};
+
+  @override
+  Future<Result<Uint8List>> encodeContactControl(
+    ContactControlPayload payload,
+  ) async {
+    final bytes = switch (payload) {
+      MasterVerificationNoticeRecord() => Uint8List.fromList([
+        ...'CPCTV001'.codeUnits,
+        3,
+        0,
+        1,
+        ...payload.signerUserId,
+        ...payload.subjectUserId,
+        ...payload.subjectMasterPublic,
+        ...payload.signature,
+        payload.replyRequested ? 1 : 0,
+      ]),
+      PrivacySettingsRecord() => Uint8List.fromList([
+        ...'CPCTV001'.codeUnits,
+        7,
+        0,
+        1,
+        ...payload.authorDeviceId,
+        encodedMap.length & 0xff,
+      ]),
+      _ => throw UnimplementedError(),
+    };
+    encodedMap[protocolBytesToHex(bytes)] = payload;
+    return Result.success(bytes);
+  }
+
+  @override
+  Future<Result<ContactControlPayload>> decodeContactControl(
+    Uint8List bytes,
+  ) async {
+    final decoded = encodedMap[protocolBytesToHex(bytes)];
+    if (decoded == null) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+      );
+    }
+    return Result.success(decoded);
+  }
+}
+
+final class _ApplicationProtocol implements ApplicationProtocolPort {
+  final events = <String, DecodedApplicationEvent>{};
+  var _nextId = 100;
+
+  @override
+  Future<Result<Uint8List>> generateEventId() async =>
+      Result.success(sequentialId(_nextId++));
+
+  @override
+  Future<Result<Uint8List>> deriveDirectConversationId({
+    required Uint8List firstUserId,
+    required Uint8List secondUserId,
+  }) async {
+    final out = Uint8List(32);
+    for (var i = 0; i < 16; i++) {
+      out[i] = firstUserId[i] ^ secondUserId[i];
+      out[16 + i] = out[i];
+    }
+    return Result.success(out);
+  }
+
+  @override
+  Future<Result<Uint8List>> deriveSavedConversationId(Uint8List userId) async =>
+      Result.success(Uint8List.fromList([...userId, ...userId]));
+
+  @override
+  Future<Result<Uint8List>> encode(ApplicationEventRecord event) async {
+    final bytes = Uint8List.fromList([
+      ...'APEV'.codeUnits,
+      ...event.eventId,
+      ...event.conversationId,
+      event.kindValue,
+    ]);
+    events[protocolBytesToHex(bytes)] = SupportedApplicationEvent(
+      event: event,
+      canonicalBytes: bytes,
+    );
+    return Result.success(bytes);
+  }
+
+  Uint8List registerUnsupported({
+    required Uint8List senderUserId,
+    required Uint8List senderDeviceId,
+    required Uint8List eventId,
+    required Uint8List conversationId,
+    required int senderCounter,
+  }) {
+    final bytes = Uint8List.fromList([
+      ...'UNSP'.codeUnits,
+      ...eventId,
+      ...conversationId,
+    ]);
+    events[protocolBytesToHex(bytes)] = UnsupportedApplicationEvent(
+      version: 99,
+      kindValue: 999,
+      header: ApplicationEventRecord(
+        version: ApplicationMessageProtocolV1.version,
+        eventId: eventId,
+        conversationId: conversationId,
+        kindValue: ApplicationEventKind.messageCreate.wireValue,
+        senderUserId: senderUserId,
+        senderDeviceId: senderDeviceId,
+        senderCounter: senderCounter,
+        createdMs: 2000,
+        references: const [],
+        body: MessageCreateBody(messageId: eventId, text: ''),
+      ),
+      retainedBytes: bytes,
+    );
+    return bytes;
+  }
+
+  @override
+  Future<Result<DecodedApplicationEvent>> decode(Uint8List bytes) async {
+    final decoded = events[protocolBytesToHex(bytes)];
+    if (decoded == null) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+      );
+    }
+    return Result.success(decoded);
+  }
+}
+
+final class _DeviceControlCodec implements DeviceControlCryptoPort {
+  @override
+  Never noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+final class _GroupMembership implements GroupConversationMembershipPort {
+  const _GroupMembership(this.groups);
+  final Set<String> groups;
+
+  @override
+  Future<Result<void>> authorizeGroupEvent({
+    required String groupId,
+    required String senderUserId,
+    required String currentUserId,
+  }) async => groups.contains(groupId)
+      ? const Result.success(null)
+      : const Result.failure(
+          SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+        );
+}
+
+final class _PeerRemote implements PeerIdentityRemotePort {
+  _PeerRemote({required this.identities, required this.devicesByUser});
+
+  final Map<String, PeerIdentityPublic> identities;
+  final Map<String, List<PeerPublicDevice>> devicesByUser;
+
+  @override
+  Future<Result<PeerIdentityRefresh>> fetchIdentity({
+    required String userId,
+    String? etag,
+  }) async => Result.success(
+    PeerIdentityUpdated(identity: identities[userId]!, etag: '"id-1"'),
+  );
+
+  @override
+  Future<Result<PeerDeviceRefresh>> fetchDevices({
+    required String userId,
+    String? etag,
+  }) async => Result.success(
+    PeerDevicesUpdated(
+      devices: devicesByUser[userId]!,
+      logHeadSequence: 0,
+      etag: '"dev-1"',
+    ),
+  );
+
+  @override
+  Future<Result<PeerDeviceLogPage>> fetchDeviceLog({
+    required String userId,
+    int? after,
+  }) async => Result.success(
+    PeerDeviceLogPage(
+      records: after == null
+          ? [
+              PeerDeviceLogRecord(
+                sequence: 0,
+                blob: Uint8List.fromList([0, identities[userId]!.version]),
+              ),
+            ]
+          : const [],
+      hasMore: false,
+      headSequence: 0,
+    ),
+  );
+
+  @override
+  Future<Result<Map<String, PeerStateRead>>> fetchPeerStates(
+    List<PeerStateQuery> peers,
+  ) async => Result.success({
+    for (final q in peers)
+      q.userId: PeerStateUpdated(
+        identity: identities[q.userId],
+        identityEtag: '"id-1"',
+        devices: devicesByUser[q.userId]!,
+        logHeadSequence: 0,
+        etag: '"state-1"',
+      ),
+  });
+
+  @override
+  Future<Result<List<ClaimedPrekeyBundle>>> claimPrekeyBundles({
+    required String userId,
+    required List<String> deviceIds,
+  }) async => Result.success([
+    for (final id in deviceIds)
+      ClaimedPrekeyBundle(
+        deviceId: id,
+        registrationId: 7,
+        identityPublic: devicesByUser[userId]!
+            .firstWhere((d) => d.deviceId == id)
+            .identityPublic,
+        signedPrekeyId: 1,
+        signedPrekeyPublic: _fill(0x27, 32),
+        signedPrekeySignature: _fill(0x28, 64),
+        crossSignature: _fill(0x44, 64),
+        bundleVersion: 1,
+        pqSignedPrekeyId: 2,
+        pqSignedPrekeyPublic: _fill(0x29, 1184),
+        pqSignedPrekeySignature: _fill(0x2a, 64),
+      ),
+  ]);
+}
+
+final class _InboundResolver implements PairwiseLiveDeviceResolverPort {
+  _InboundResolver({
+    required this.localDeviceId,
+    required this.ownMaster,
+    required this.ownSigning,
+    required this.peerMaster,
+    required this.peerSigning,
+  });
+
+  final String localDeviceId;
+  final Uint8List ownMaster;
+  final Uint8List ownSigning;
+  final Uint8List peerMaster;
+  final Uint8List peerSigning;
+  final verifiedUsers = <String>{};
+
+  @override
+  Future<Result<InboundSenderResolution>> resolveInboundSender(
+    String userId,
+  ) async {
+    final normalized = userId.toLowerCase();
+    if (normalized == localUserId.toLowerCase() ||
+        verifiedUsers.contains(normalized)) {
+      return Result.success(
+        VerifiedInboundSender([
+          liveDevice(
+            normalized,
+            normalized == localUserId.toLowerCase()
+                ? secondLocalDeviceId
+                : peerDeviceId,
+            identity: normalized == localUserId.toLowerCase() ? 0x16 : 0x25,
+          ),
+        ]),
+      );
+    }
+    return Result.success(
+      UnverifiedInboundSender(
+        userId: normalized,
+        devices: [_signedDevice(peerDeviceId, identity: 0x25)],
+        userSigningPublic: peerSigning,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<List<VerifiedPairwiseLiveDevice>>> resolveVerifiedLiveDevices(
+    String userId,
+  ) async {
+    final normalized = userId.toLowerCase();
+    if (normalized != localUserId.toLowerCase() &&
+        !verifiedUsers.contains(normalized)) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
+    }
+    return Result.success([
+      liveDevice(
+        normalized,
+        normalized == localUserId.toLowerCase()
+            ? secondLocalDeviceId
+            : peerDeviceId,
+        identity: normalized == localUserId.toLowerCase() ? 0x16 : 0x25,
+      ),
+    ]);
+  }
+
+  @override
+  Future<Result<Map<String, List<VerifiedPairwiseLiveDevice>>>>
+  resolveVerifiedLiveDevicesForUsers(List<String> userIds) =>
+      throw UnimplementedError();
+}
+
+final class _InitiatingFakeCrypto implements PairwiseSessionCryptoPort {
+  final FakeRatchetCrypto _delegate = FakeRatchetCrypto();
+  var _nextSessionByte = 0x90;
+
+  int get unverifiedNoticeProbeCalls => _delegate.unverifiedNoticeProbeCalls;
+
+  @override
+  Future<Result<PairwisePublicHeaderInspection>> inspectPublicHeader({
+    required Uint8List envelope,
+  }) => _delegate.inspectPublicHeader(envelope: envelope);
+
+  @override
+  Future<Result<PairwiseInitiationResult>> initiate({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List senderDeviceId,
+    required Uint8List recipientUserId,
+    required Uint8List recipientDeviceId,
+    required Uint8List recipientSelfSigningPublic,
+    required ClaimedPrekeyBundle verifiedBundle,
+    required Uint8List innerPayload,
+    required int otherSessionsSkippedKeys,
+    Uint8List? repairAuthorization,
+  }) async {
+    final sessionId = _fill(_nextSessionByte++, 16);
+    final recipientId = protocolUuidString(recipientDeviceId);
+    final envelope = FakeRatchetCrypto.initialEnvelope(
+      sessionId: sessionId,
+      senderUserId: localUserId,
+      senderDeviceId: protocolUuidString(senderDeviceId),
+      senderIdentityPublic: _fill(0x15, 64),
+      recipientDeviceId: recipientId,
+      inner: innerPayload,
+    );
+    return Result.success(
+      PairwiseInitiationResult(
+        prepared: PreparedPairwiseEnvelope(
+          ciphertext: envelope,
+          nextSession: PairwiseSessionState(
+            sessionId: sessionId,
+            opaqueState: FakeRatchetCrypto.sessionState(
+              remoteDeviceId: recipientId,
+              sendCount: 1,
+            ),
+            skippedKeyCount: 0,
+          ),
+        ),
+        priority: SimultaneousInitiationPriority.smallerInitiator,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<PairwiseInitialSenderProjection>> probeInitial({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required Uint8List envelope,
+  }) => _delegate.probeInitial(
+    deviceState: deviceState,
+    unixDay: unixDay,
+    recipientDeviceId: recipientDeviceId,
+    envelope: envelope,
+  );
+
+  @override
+  Future<Result<UnverifiedInitialNoticeInspection>>
+  inspectUnverifiedInitialNotice({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required Uint8List recipientUserId,
+    required Uint8List envelope,
+    required PairwiseInitialSenderProjection probe,
+    required Uint8List senderUserId,
+    required PeerPublicDevice senderDevice,
+    required Uint8List senderUserSigningPublic,
+  }) => _delegate.inspectUnverifiedInitialNotice(
+    deviceState: deviceState,
+    unixDay: unixDay,
+    recipientDeviceId: recipientDeviceId,
+    recipientUserId: recipientUserId,
+    envelope: envelope,
+    probe: probe,
+    senderUserId: senderUserId,
+    senderDevice: senderDevice,
+    senderUserSigningPublic: senderUserSigningPublic,
+  );
+
+  @override
+  Future<Result<AcceptedPairwiseInitial>> acceptVerifiedInitial({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required Uint8List envelope,
+    required PairwiseInitialSenderProjection probe,
+    required PeerPublicDevice authenticatedSenderDevice,
+    required int otherSessionsSkippedKeys,
+    PairwiseSessionState? existingPrimarySession,
+    PairwiseSessionState? replacedSession,
+  }) => _delegate.acceptVerifiedInitial(
+    deviceState: deviceState,
+    unixDay: unixDay,
+    recipientDeviceId: recipientDeviceId,
+    envelope: envelope,
+    probe: probe,
+    authenticatedSenderDevice: authenticatedSenderDevice,
+    otherSessionsSkippedKeys: otherSessionsSkippedKeys,
+    existingPrimarySession: existingPrimarySession,
+    replacedSession: replacedSession,
+  );
+
+  @override
+  Future<Result<PreparedPairwiseEnvelope>> encrypt({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required PairwiseSessionState session,
+    required Uint8List innerPayload,
+    required int otherSessionsSkippedKeys,
+  }) => _delegate.encrypt(
+    deviceState: deviceState,
+    unixDay: unixDay,
+    recipientDeviceId: recipientDeviceId,
+    session: session,
+    innerPayload: innerPayload,
+    otherSessionsSkippedKeys: otherSessionsSkippedKeys,
+  );
+
+  @override
+  Future<Result<PairwiseRatchetDecryptResult>> decrypt({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required PairwiseSessionState session,
+    required Uint8List envelope,
+    required int otherSessionsSkippedKeys,
+  }) => _delegate.decrypt(
+    deviceState: deviceState,
+    unixDay: unixDay,
+    recipientDeviceId: recipientDeviceId,
+    session: session,
+    envelope: envelope,
+    otherSessionsSkippedKeys: otherSessionsSkippedKeys,
+  );
+
+  @override
+  Future<Result<PreparedPairwiseEnvelope>> createAuthenticatedRepairRequest({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required PairwiseSessionState session,
+    required int otherSessionsSkippedKeys,
+  }) => _delegate.createAuthenticatedRepairRequest(
+    deviceState: deviceState,
+    unixDay: unixDay,
+    recipientDeviceId: recipientDeviceId,
+    session: session,
+    otherSessionsSkippedKeys: otherSessionsSkippedKeys,
+  );
+
+  @override
+  Future<Result<AuthenticatedRepairAuthorization>>
+  consumeAuthenticatedRepairRequest({
+    required Uint8List deviceState,
+    required int unixDay,
+    required PairwiseSessionState session,
+  }) => _delegate.consumeAuthenticatedRepairRequest(
+    deviceState: deviceState,
+    unixDay: unixDay,
+    session: session,
+  );
+}
+
+final class _UnusedGroups
+    implements
+        GroupRepositoryPort,
+        GroupControlCryptoPort,
+        GroupLiveDeviceResolverPort {
+  const _UnusedGroups();
+
+  @override
+  Never noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+final class _UnusedRooms
+    implements
+        RoomRepositoryPort,
+        RoomControlCryptoPort,
+        RoomLiveDeviceResolverPort {
+  const _UnusedRooms();
+
+  @override
+  Never noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}

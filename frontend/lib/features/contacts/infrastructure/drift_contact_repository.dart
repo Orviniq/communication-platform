@@ -137,35 +137,17 @@ ORDER BY username, peer.user_id
       final noticeLastDay = row.readNullable<int>('notice_last_utc_day');
       final protocolVersion = row.readNullable<int>('notice_protocol_version');
 
-      var ownAttestationValid = true;
-      var effectiveTrustState =
-          storedTrust?.state ?? ContactTrustState.unverified;
-      if (storedTrust != null &&
-          storedTrust.state == ContactTrustState.verified) {
-        ownAttestationValid = await _verifyOwnAttestation(
-          localIdentity,
-          storedTrust,
-        );
-        if (!ownAttestationValid) {
-          effectiveTrustState = ContactTrustState.unverified;
-        }
-      }
-      final claimSignatureValid = await _verifyClaimSignature(
-        localIdentity,
-        claim,
-        storedTrust,
-      );
-      final directTrustState = evaluateDirectConversationTrustState(
+      final evaluated = await _evaluatePeerDirectTrust(
+        localIdentity: localIdentity,
         isBlocked: isBlocked,
-        trust: storedTrust,
-        hasAnyDeviceLogFork: hasGlobalFork,
+        storedTrust: storedTrust,
+        hasGlobalFork: hasGlobalFork,
         claim: claim,
-        carriedOverConfirmation: carriedOver,
-        ownMasterPublic: ownMasterPublic,
-        ownAttestationValid: ownAttestationValid,
-        claimSignatureValid: claimSignatureValid,
+        carriedOver: carriedOver,
         nowMs: nowMs,
       );
+      final effectiveTrustState = evaluated.effectiveTrustState;
+      final directTrustState = evaluated.directTrustState;
       final hasUnauthenticatedClaim =
           directTrustState == DirectConversationTrustState.peerSaysVerified ||
           (directTrustState == DirectConversationTrustState.keyChanged &&
@@ -173,7 +155,7 @@ ORDER BY username, peer.user_id
               !claim.isExpiredAt(nowMs) &&
               ownMasterPublic != null &&
               _same(claim.subjectMasterPublic, ownMasterPublic) &&
-              claimSignatureValid);
+              evaluated.claimSignatureValid);
 
       final profileBytes = row.readNullable<Uint8List>('profile_ciphertext');
       final profileState = row.readNullable<int>('verification_state');
@@ -1069,6 +1051,143 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
             ),
           ),
         );
+  }
+
+  @override
+  Future<DirectConversationTrustState> readDirectConversationTrustState(
+    String peerUserId,
+  ) async {
+    final peerId = peerUserId.toLowerCase();
+    final isBlocked = (await readBlockedPeer(peerId))?.blocked ?? false;
+    final trustResult = await readTrust(peerId);
+    final storedTrust = trustResult is Success<ContactTrustRecord?>
+        ? trustResult.value
+        : null;
+    final forkResult = await hasAnyDeviceLogFork();
+    final hasGlobalFork = forkResult is! Success<bool> || forkResult.value;
+    final claim = await readVerificationClaim(peerId);
+    final carriedOver = await readCarriedOverConfirmation(peerId);
+    final localIdentity = await _readLocalIdentityOrNull();
+    final nowMs = (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch;
+    final evaluated = await _evaluatePeerDirectTrust(
+      localIdentity: localIdentity,
+      isBlocked: isBlocked,
+      storedTrust: storedTrust,
+      hasGlobalFork: hasGlobalFork,
+      claim: claim,
+      carriedOver: carriedOver,
+      nowMs: nowMs,
+    );
+    return evaluated.directTrustState;
+  }
+
+  @override
+  Future<List<String>> readAwaitingPeerUserIds() async {
+    final forkResult = await hasAnyDeviceLogFork();
+    if (forkResult is! Success<bool> || forkResult.value) {
+      return const [];
+    }
+    final trusts = await readAllTrustRecords();
+    if (trusts.isEmpty) {
+      return const [];
+    }
+    final localIdentity = await _readLocalIdentityOrNull();
+    final nowMs = (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch;
+    final awaiting = <String>[];
+    for (final trust in trusts) {
+      if (trust.state != ContactTrustState.verified) {
+        continue;
+      }
+      final peerId = trust.userId.toLowerCase();
+      final blocked = (await readBlockedPeer(peerId))?.blocked ?? false;
+      final claim = await readVerificationClaim(peerId);
+      final carriedOver = await readCarriedOverConfirmation(peerId);
+      final evaluated = await _evaluatePeerDirectTrust(
+        localIdentity: localIdentity,
+        isBlocked: blocked,
+        storedTrust: trust,
+        hasGlobalFork: false,
+        claim: claim,
+        carriedOver: carriedOver,
+        nowMs: nowMs,
+      );
+      if (evaluated.directTrustState ==
+          DirectConversationTrustState.awaitingPeer) {
+        awaiting.add(peerId);
+      }
+    }
+    return List<String>.unmodifiable(awaiting);
+  }
+
+  @override
+  Future<void> clearVerificationClaimReplyRequested({
+    required String peerUserId,
+    required Uint8List rawNoticeBytes,
+  }) async {
+    final peerId = peerUserId.toLowerCase();
+    final existing = await readVerificationClaim(peerId);
+    if (existing == null ||
+        !existing.replyRequested ||
+        !_same(existing.rawNoticeBytes, rawNoticeBytes)) {
+      return;
+    }
+    await (database.update(
+      database.peerVerificationClaims,
+    )..where((entry) => entry.peerUserId.equals(peerId))).write(
+      const PeerVerificationClaimsCompanion(replyRequested: Value(false)),
+    );
+  }
+
+  Future<
+    ({
+      ContactTrustState effectiveTrustState,
+      DirectConversationTrustState directTrustState,
+      bool claimSignatureValid,
+    })
+  >
+  _evaluatePeerDirectTrust({
+    required LocalAccountIdentity? localIdentity,
+    required bool isBlocked,
+    required ContactTrustRecord? storedTrust,
+    required bool hasGlobalFork,
+    required PeerVerificationClaim? claim,
+    required CarriedOverConfirmation? carriedOver,
+    required int nowMs,
+  }) async {
+    var ownAttestationValid = true;
+    var effectiveTrustState =
+        storedTrust?.state ?? ContactTrustState.unverified;
+    if (storedTrust != null &&
+        storedTrust.state == ContactTrustState.verified) {
+      ownAttestationValid = await _verifyOwnAttestation(
+        localIdentity,
+        storedTrust,
+      );
+      if (!ownAttestationValid) {
+        effectiveTrustState = ContactTrustState.unverified;
+      }
+    }
+    final claimSignatureValid = await _verifyClaimSignature(
+      localIdentity,
+      claim,
+      storedTrust,
+    );
+    final directTrustState = evaluateDirectConversationTrustState(
+      isBlocked: isBlocked,
+      trust: storedTrust,
+      hasAnyDeviceLogFork: hasGlobalFork,
+      claim: claim,
+      carriedOverConfirmation: carriedOver,
+      ownMasterPublic: localIdentity?.identityPackage.masterPub,
+      ownAttestationValid: ownAttestationValid,
+      claimSignatureValid: claimSignatureValid,
+      nowMs: nowMs,
+    );
+    return (
+      effectiveTrustState: effectiveTrustState,
+      directTrustState: directTrustState,
+      claimSignatureValid: claimSignatureValid,
+    );
   }
 
   @override

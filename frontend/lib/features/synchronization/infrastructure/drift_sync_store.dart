@@ -6,6 +6,8 @@ import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/groups/domain/group_model.dart';
 import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
@@ -29,6 +31,7 @@ const int _preparationFailed = 1;
 /// it could join it: the security reason today's code gives an envelope with
 /// no session.
 const int _heldFollowUpOrphanReason = 2;
+const String _queueGapNoticePendingKey = 'contact.queue_gap_notice_pending';
 
 final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
   const DriftSyncStore(
@@ -502,6 +505,15 @@ WHERE c.singleton_id = 1
           // member's answer before it joins a call, invites or renames. Each
           // room waits on its own answer and holds no part of the gap open.
           await DriftRoomRepository(database).recordQueueGapInsideTransaction();
+          await database
+              .into(database.localPreferences)
+              .insertOnConflictUpdate(
+                LocalPreferencesCompanion.insert(
+                  preferenceKey: _queueGapNoticePendingKey,
+                  valueVersion: 1,
+                  valueCiphertext: Uint8List.fromList([1]),
+                ),
+              );
         }
       });
       return const Result.success(null);
@@ -1042,6 +1054,24 @@ WHERE c.singleton_id = 1
             heldAt: Value(now),
           ),
         );
+        if (hold.unverifiedNoticeClaim case final plan?) {
+          await DriftContactRepository(
+            database,
+            crypto: identityCrypto,
+            clock: clock?.now,
+          ).storeVerificationClaimInsideTransaction(
+            PeerVerificationClaim(
+              peerUserId: plan.peerUserId,
+              signerUserId: plan.signerUserId,
+              subjectMasterPublic: plan.subjectMasterPublic,
+              signature: plan.signature,
+              rawNoticeBytes: plan.rawNoticeBytes,
+              replyRequested: plan.replyRequested,
+              receivedAtMs: plan.receivedAtMs,
+              fromSnapshot: plan.fromSnapshot,
+            ),
+          );
+        }
       });
       return const Result.success(null);
     } on _SyncConflict {
@@ -1505,7 +1535,26 @@ CASE
 END
 ''');
 
+  Future<bool> hasPendingQueueGapNotice() async {
+    final row =
+        await (database.select(database.localPreferences)..where(
+              (item) => item.preferenceKey.equals(_queueGapNoticePendingKey),
+            ))
+            .getSingleOrNull();
+    return row != null;
+  }
+
+  Future<void> clearPendingQueueGapNotice() =>
+      (database.delete(database.localPreferences)..where(
+            (item) => item.preferenceKey.equals(_queueGapNoticePendingKey),
+          ))
+          .go();
+
   Future<void> _stopBlockedDirectOutbox(DateTime now) async {
+    if (identityCrypto != null) {
+      await _stopNonMutualDirectOutbox(now);
+      return;
+    }
     final blocked = await database
         .customSelect(
           '''
@@ -1528,9 +1577,61 @@ WHERE chat.kind = ${ConversationKind.direct.index}
           },
         )
         .get();
-    if (blocked.isEmpty) return;
+    await _failDirectOutboxRowsInsideTransaction(blocked, now);
+  }
+
+  Future<void> _stopNonMutualDirectOutbox(DateTime now) async {
+    final pending = await database
+        .customSelect(
+          '''
+SELECT ob.operation_id, ob.event_id, ob.recipient_device_id, chat.peer_user_id
+FROM outbox_operations ob
+JOIN ${database.storedApplicationEvents.actualTableName} event ON event.event_id = ob.event_id
+JOIN conversations chat ON chat.conversation_id = event.conversation_id
+WHERE chat.kind = ${ConversationKind.direct.index}
+  AND chat.peer_user_id IS NOT NULL
+  AND event.local_origin = 1
+  AND ob.attempt_state IN (${OutboxAttemptState.queued.index},
+    ${OutboxAttemptState.sending.index}, ${OutboxAttemptState.retryWait.index})
+''',
+          readsFrom: {
+            database.outboxOperations,
+            database.storedApplicationEvents,
+            database.conversations,
+          },
+        )
+        .get();
+    if (pending.isEmpty) return;
+    final contacts = DriftContactRepository(
+      database,
+      crypto: identityCrypto,
+      clock: clock?.now,
+    );
+    final mutualByPeer = <String, bool>{};
+    final disallowed = <QueryRow>[];
+    for (final row in pending) {
+      final peerUserId = row.read<String>('peer_user_id').toLowerCase();
+      var isMutual = mutualByPeer[peerUserId];
+      if (isMutual == null) {
+        isMutual =
+            (await contacts.readDirectConversationTrustState(peerUserId)) ==
+            DirectConversationTrustState.mutual;
+        mutualByPeer[peerUserId] = isMutual;
+      }
+      if (!isMutual) {
+        disallowed.add(row);
+      }
+    }
+    await _failDirectOutboxRowsInsideTransaction(disallowed, now);
+  }
+
+  Future<void> _failDirectOutboxRowsInsideTransaction(
+    List<QueryRow> rows,
+    DateTime now,
+  ) async {
+    if (rows.isEmpty) return;
     final events = <String>{};
-    for (final row in blocked) {
+    for (final row in rows) {
       await (database.update(database.outboxOperations)..where(
             (item) =>
                 item.operationId.equals(row.read<String>('operation_id')) &

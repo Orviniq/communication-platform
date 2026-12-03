@@ -22,6 +22,7 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
     this.coordinator, {
     this.audience,
     this.isBlocked,
+    this.isDirectMutual,
     this.onPreparedForPeer,
   });
 
@@ -31,6 +32,7 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
   /// saved conversation resolves to nobody beyond its own peer.
   final PairwiseSendAudiencePort? audience;
   final Future<bool> Function(String userId)? isBlocked;
+  final Future<bool> Function(String userId)? isDirectMutual;
 
   /// Records that this peer is now owed device-log gossip.
   ///
@@ -63,7 +65,8 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
     }
     if (audienceUserIds == null &&
         preparation.peerUserId != preparation.localUserId &&
-        (await isBlocked?.call(preparation.peerUserId) ?? false)) {
+        ((await isBlocked?.call(preparation.peerUserId) ?? false) ||
+            !(await isDirectMutual?.call(preparation.peerUserId) ?? true))) {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.policyBlocked),
       );

@@ -444,11 +444,19 @@ final class DriftPairwiseTransportStore
       await database.writeTransaction(() async {
         if (applicationEvent.conversationKind ==
                 ConversationKind.direct.index &&
-            (await DriftContactRepository(
-                  database,
-                ).readBlockedPeer(peerUserId))?.blocked ==
-                true) {
-          throw const _PairwiseBlocked();
+            peerUserId.toLowerCase() != currentUserId.toLowerCase()) {
+          final contacts = DriftContactRepository(
+            database,
+            crypto: identityCrypto,
+            clock: clock?.now,
+          );
+          final blocked = identityCrypto != null
+              ? (await contacts.readDirectConversationTrustState(peerUserId)) !=
+                    DirectConversationTrustState.mutual
+              : (await contacts.readBlockedPeer(peerUserId))?.blocked == true;
+          if (blocked) {
+            throw const _PairwiseBlocked();
+          }
         }
         final existing =
             await (database.select(database.pairwiseLocalApplications)
@@ -866,10 +874,12 @@ final class DriftPairwiseTransportStore
             } else if (!commit.discardOpenedPayload) {
               throw const _PairwiseIntegrity();
             }
+          case PrivacySettingsRecord():
+            if (!commit.discardOpenedPayload) {
+              throw const _PairwiseIntegrity();
+            }
           case null:
             break;
-          default:
-            throw const _PairwiseIntegrity();
         }
         await _commitDeviceControl(commit);
         await additionalCommit?.call();

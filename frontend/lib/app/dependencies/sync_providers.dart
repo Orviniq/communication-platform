@@ -6,8 +6,11 @@ import 'package:communication_platform/app/dependencies/local_storage_providers.
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
 import 'package:communication_platform/app/dependencies/voice_room_providers.dart';
+import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/application/client_authentication_service.dart';
 import 'package:communication_platform/features/contacts/application/legacy_directory_migration_service.dart';
 import 'package:communication_platform/features/contacts/application/mutual_trust_migration_service.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_sync.dart';
 import 'package:communication_platform/features/devices/application/owed_device_log_gossip.dart';
@@ -178,6 +181,19 @@ final durableSyncEngineProvider =
         identityCrypto: ref.watch(identityCryptoProvider),
         peerIdentityRemote: ref.watch(contactRemoteProvider),
         ownDeviceVerification: authentication,
+        isAuthorizedGroupContext:
+            ({
+              required String conversationId,
+              required String senderUserId,
+            }) async {
+              final membership = DriftGroupConversationMembership(groups);
+              final authorized = await membership.authorizeGroupEvent(
+                groupId: conversationId,
+                senderUserId: senderUserId,
+                currentUserId: scope.userId,
+              );
+              return authorized is Success<void>;
+            },
         conversationResolver: DriftApplicationConversationResolver(
           database: database,
           protocol: ref.watch(applicationProtocolProvider),
@@ -240,6 +256,9 @@ final durableSyncEngineProvider =
           ),
           isBlocked: (userId) async =>
               (await contacts.readBlockedPeer(userId))?.blocked ?? false,
+          isDirectMutual: (userId) async =>
+              (await contacts.readDirectConversationTrustState(userId)) ==
+              DirectConversationTrustState.mutual,
           audience: DriftGroupSendAudienceResolver(
             database: database,
             groups: groups,
@@ -283,6 +302,7 @@ final durableSyncEngineProvider =
           ),
           _LegacyDirectoryMigrationWork(migration),
           _MutualTrustMigrationWork(mutualMigration),
+          _ContactNoticePostInboxWork(authentication, store),
           HistoryTransferPostInboxWork(historyTransfer),
           // Last, so that nothing this device owes somebody else can stand in
           // front of work it owes itself.
@@ -313,6 +333,24 @@ final class _MutualTrustMigrationWork implements PostInboxCommitWorkPort {
   Future<void> run() async {
     // When startup could not stage the migration, retry after the queue drains.
     await migration.run();
+  }
+}
+
+final class _ContactNoticePostInboxWork implements PostInboxCommitWorkPort {
+  const _ContactNoticePostInboxWork(this.authentication, this.store);
+
+  final ClientAuthenticationService authentication;
+  final DriftSyncStore store;
+
+  @override
+  Future<void> run() async {
+    final gapPending = await store.hasPendingQueueGapNotice();
+    final handled = await authentication.processPostInboxNotices(
+      queueGapPending: gapPending,
+    );
+    if (gapPending && handled) {
+      await store.clearPendingQueueGapNotice();
+    }
   }
 }
 
