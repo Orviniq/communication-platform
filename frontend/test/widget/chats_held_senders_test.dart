@@ -134,6 +134,36 @@ void main() {
   });
 
   group('the Chats list', () {
+    testWidgets(
+      'a blocked non-contact has no held alert and a blocked preview',
+      (tester) async {
+        final app = await _pumpApp(
+          tester,
+          blocked: {_stranger},
+          summaries: [
+            ConversationSummary(
+              conversationId: 'blocked-chat',
+              kind: ConversationKind.direct,
+              peerUserId: _stranger,
+              lastMessage: 'Previous message',
+              lastActivityMs: _base.millisecondsSinceEpoch,
+              unreadCount: 0,
+              mutedUntil: null,
+              draft: null,
+              pinnedMessageIds: const {},
+            ),
+          ],
+        );
+        app.held.add([
+          HeldSender(userId: _stranger, count: 1, latestHeldAt: _base),
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.byType(ChatHeldSenderRow), findsNothing);
+        expect(find.text('Previous message'), findsNothing);
+        expect(find.text('Blocked'), findsOneWidget);
+      },
+    );
+
     testWidgets('with no held envelope there is no row', (tester) async {
       await _pumpApp(tester, summaries: _summaries());
       expect(find.text('Weekend plans'), findsOneWidget);
@@ -461,6 +491,7 @@ Future<_App> _pumpApp(
   WidgetTester tester, {
   List<ConversationSummary> summaries = const [],
   List<ContactProjection> contacts = const [],
+  Set<String> blocked = const {},
   Locale locale = const Locale('en'),
   double textScale = 1,
 }) async {
@@ -494,6 +525,7 @@ Future<_App> _pumpApp(
         ),
       ),
       heldSendersProvider.overrideWith((ref) => held.stream),
+      blockedPeerIdsProvider.overrideWith((ref) => Stream.value(blocked)),
       voiceRoomsProvider.overrideWith((ref) => Stream.value(const [])),
     ],
   );

@@ -1,17 +1,21 @@
 import 'package:communication_platform/app/config/app_environment.dart';
 import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
+import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/application/client_authentication_service.dart';
 import 'package:communication_platform/features/contacts/application/contact_services.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/dio_contact_repository.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_sync.dart';
 import 'package:communication_platform/features/contacts/infrastructure/fake_profile_ports.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
+import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
 import 'package:flutter/foundation.dart';
@@ -31,6 +35,62 @@ final contactRemoteProvider = Provider<DioContactRepository>(
 final contactLocalProvider = FutureProvider<ContactLocalPort>((ref) async {
   final database = await ref.watch(localDatabaseProvider.future);
   return DriftContactRepository(database);
+});
+
+typedef ContactAccountScope = ({String userId, String deviceId});
+
+final contactSyncProvider =
+    FutureProvider.family<DriftContactSync, ContactAccountScope>((
+      ref,
+      scope,
+    ) async {
+      final database = await ref.watch(localDatabaseProvider.future);
+      return DriftContactSync(
+        database: database,
+        transport: DriftPairwiseTransportStore(
+          database,
+          config: ref.watch(serverConfigSnapshotProvider),
+        ),
+        crypto: ref.watch(contactControlCryptoProvider),
+        protocol: ref.watch(applicationProtocolProvider),
+        userId: scope.userId,
+        deviceId: scope.deviceId,
+      );
+    });
+
+final contactManagementProvider =
+    FutureProvider.family<ContactManagementService, ContactAccountScope>((
+      ref,
+      scope,
+    ) async {
+      final local = await ref.watch(contactLocalProvider.future);
+      return ContactManagementService(
+        local: local,
+        sync: await ref.watch(contactSyncProvider(scope).future),
+        userId: scope.userId,
+        deviceId: scope.deviceId,
+      );
+    });
+
+final sessionContactManagementProvider =
+    FutureProvider<ContactManagementService>((ref) async {
+      final userId = ref.watch(authenticationControllerProvider).userId;
+      if (userId == null) throw StateError('Contact session unavailable.');
+      final deviceId = await ref.watch(currentMessagingDeviceIdProvider.future);
+      return ref.watch(
+        contactManagementProvider((userId: userId, deviceId: deviceId)).future,
+      );
+    });
+
+final blockedPeerIdsProvider = StreamProvider.autoDispose<Set<String>>((
+  ref,
+) async* {
+  final database = await ref.watch(localDatabaseProvider.future);
+  yield* (database.select(database.blockedPeers)
+        ..where((row) => row.blocked.equals(true)))
+      .watch()
+      .map((rows) => {for (final row in rows) row.userId})
+      .distinct(setEquals);
 });
 
 final profileProtectionProvider = Provider<ProfileProtectionPort>((ref) {

@@ -221,7 +221,7 @@ ORDER BY username, peer.user_id
           username: username,
         );
         await _writeContactEntry(record);
-        if (present) await _deleteCoMemberName(protocolUuidString(target));
+        if (!present) await pruneCoMemberNames(ownUserId: ownUserId);
         return Result.success(record);
       });
 
@@ -289,6 +289,7 @@ ORDER BY username, peer.user_id
     required String ownUserId,
   }) => database.writeTransaction(() async {
     _rejectSelf(records.map((record) => record.targetUserId), ownUserId);
+    var removed = false;
     for (final record in records) {
       final userId = protocolUuidString(record.targetUserId);
       final stored = await readContactEntry(userId);
@@ -302,8 +303,9 @@ ORDER BY username, peer.user_id
         continue;
       }
       await _writeContactEntry(record);
-      if (record.present) await _deleteCoMemberName(userId);
+      removed = removed || !record.present;
     }
+    if (removed) await pruneCoMemberNames(ownUserId: ownUserId);
   });
 
   @override
@@ -377,17 +379,11 @@ ORDER BY username, peer.user_id
         );
   }
 
-  Future<void> _deleteCoMemberName(String userId) async {
-    await (database.delete(
-      database.coMemberNames,
-    )..where((row) => row.userId.equals(userId))).go();
-  }
-
   @override
   Future<void> pruneCoMemberNames({String? ownUserId}) =>
       database.pruneCoMemberNames(ownUserId);
 
-  static const _directoryMigrationKey = 'contact.directory-migrated.v1';
+  static const _directoryMigrationKey = 'contacts.directory_migrated.v1';
 
   /// Converts the legacy cache once. The session bootstrap can join this
   /// transaction with its durable enqueue of the returned kind-1 records.
@@ -404,9 +400,7 @@ ORDER BY username, peer.user_id
             .getSingleOrNull();
     if (marker != null) return const [];
 
-    final legacy = await (database.select(
-      database.users,
-    )..where((row) => row.activated.equals(true))).get();
+    final legacy = await database.select(database.users).get();
     final names = <String, String>{};
     for (final user in legacy) {
       final name = utf8.decode(
@@ -415,7 +409,7 @@ ORDER BY username, peer.user_id
       );
       if (ContactUsernamePolicy.isValid(name) &&
           name == ContactUsernamePolicy.normalize(name)) {
-        names[user.userId] = name;
+        names[user.userId.toLowerCase()] = name;
       }
     }
 
@@ -429,12 +423,14 @@ ORDER BY username, peer.user_id
     final trust = await (database.select(
       database.localPreferences,
     )..where((row) => row.preferenceKey.like('$_trustPrefix%'))).get();
-    final peers = {for (final conversation in direct) conversation.peerUserId!};
+    final peers = {
+      for (final conversation in direct) conversation.peerUserId!.toLowerCase(),
+    };
     for (final row in trust) {
       final userId = row.preferenceKey.substring(_trustPrefix.length);
       if (_storedTrustState(userId, row.valueCiphertext) ==
           ContactTrustState.verified) {
-        peers.add(userId);
+        peers.add(userId.toLowerCase());
       }
     }
     peers.remove(own);
@@ -471,12 +467,10 @@ ORDER BY username, peer.user_id
     await database.customUpdate(
       '''
 DELETE FROM users
-WHERE user_id <> ?
-  AND NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
+WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   AND NOT EXISTS (SELECT 1 FROM devices WHERE user_id = users.user_id)
   AND NOT EXISTS (SELECT 1 FROM ${database.deviceLogRecords.actualTableName} WHERE user_id = users.user_id)
 ''',
-      variables: [Variable(own)],
       updates: {database.users},
       updateKind: UpdateKind.delete,
     );

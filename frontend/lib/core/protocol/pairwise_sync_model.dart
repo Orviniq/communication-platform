@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
 
 /// Primitive-only prepared transition crossing from pairwise crypto into sync.
@@ -78,6 +79,8 @@ final class PairwiseSyncReceiveCommit {
     this.applicationEvent,
     this.unsupportedApplicationEvent,
     this.deviceControlEvent,
+    this.contactControl,
+    this.discardOpenedPayload = false,
     List<ApplicationEventCommit> historyApplicationEvents = const [],
   }) : replayMarker = Uint8List.fromList(replayMarker),
        openedOpaquePayload = Uint8List.fromList(openedOpaquePayload),
@@ -103,5 +106,7 @@ final class PairwiseSyncReceiveCommit {
   final ApplicationEventCommit? applicationEvent;
   final UnsupportedApplicationCommit? unsupportedApplicationEvent;
   final DeviceControlEvent? deviceControlEvent;
+  final ContactControlPayload? contactControl;
+  final bool discardOpenedPayload;
   final List<ApplicationEventCommit> historyApplicationEvents;
 }

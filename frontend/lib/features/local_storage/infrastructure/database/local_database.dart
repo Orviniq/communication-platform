@@ -2223,8 +2223,8 @@ WHERE state.lifecycle = ${RoomLifecycle.active.index}
       '''
 DELETE FROM co_member_names
 WHERE user_id = ?1
-   OR user_id IN (SELECT user_id FROM contact_entries WHERE state = 1)
-   OR user_id NOT IN ($_activeCoMemberIdsSql)
+   OR (user_id NOT IN (SELECT user_id FROM contact_entries WHERE state = 1)
+       AND user_id NOT IN ($_activeCoMemberIdsSql))
 ''',
       variables: [Variable<String>(ownUserId)],
       updates: {coMemberNames},

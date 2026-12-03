@@ -4,7 +4,9 @@ import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
+import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_actions.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
@@ -13,16 +15,62 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 class ContactProfilePage extends ConsumerStatefulWidget {
-  const ContactProfilePage({required this.userId, this.contact, super.key});
+  const ContactProfilePage({
+    required this.userId,
+    this.contact,
+    this.lookup,
+    super.key,
+  });
 
   final String userId;
   final ContactProjection? contact;
+  final DirectoryUser? lookup;
 
   @override
   ConsumerState<ContactProfilePage> createState() => _ContactProfilePageState();
 }
 
 class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
+  var _busy = false;
+
+  Future<void> _changeContact(ContactProjection contact, String name) async {
+    final saved = contact.isSavedContact;
+    final lookup = widget.lookup;
+    if (!saved && lookup?.userId != contact.userId) {
+      await context.push('/chats/new');
+      return;
+    }
+    if (saved && !await confirmRemoveContact(context, name)) return;
+    if (!mounted || _busy) return;
+    setState(() => _busy = true);
+    await runContactAction(
+      context,
+      () => ref.read(sessionContactManagementProvider.future),
+      (service) => saved
+          ? service.removeContact(userId: contact.userId)
+          : service.addContact(
+              userId: contact.userId,
+              username: lookup!.username,
+            ),
+    );
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _toggleBlock(ContactProjection contact) async {
+    if (!contact.isBlocked && !await confirmBlockContact(context)) return;
+    if (!mounted || _busy) return;
+    setState(() => _busy = true);
+    await runContactAction(
+      context,
+      () => ref.read(sessionContactManagementProvider.future),
+      (service) => service.setBlocked(
+        userId: contact.userId,
+        blocked: !contact.isBlocked,
+      ),
+    );
+    if (mounted) setState(() => _busy = false);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -53,7 +101,13 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
 
   Widget _body(BuildContext context, ContactProjection? contact) {
     final strings = AppLocalizations.of(context);
-    final name = contact?.presentationNameOr(strings.userUnknown);
+    final name = contact?.presentationNameOr(
+      widget.lookup?.username ?? strings.userUnknown,
+    );
+    final ownUserId = widget.contact == null
+        ? ref.watch(authenticationControllerProvider).userId
+        : null;
+    final isOwn = ownUserId?.toLowerCase() == widget.userId.toLowerCase();
     return Scaffold(
       appBar: AppBar(
         leading: AppIconButton(
@@ -109,7 +163,12 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
                 ActionRow(
                   label: strings.contactMessageAction,
                   icon: AppIcons.chats,
-                  onTap: contact.sensitiveActionsBlocked ? null : () {},
+                  onTap:
+                      contact.sensitiveActionsBlocked ||
+                          contact.isBlocked ||
+                          isOwn
+                      ? null
+                      : () => context.push('/chats/direct/${contact.userId}'),
                 ),
                 ActionRow(
                   label: strings.contactMuteAction,
@@ -133,11 +192,35 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
                   icon: AppIcons.warning,
                   onTap: null,
                 ),
-                ActionRow(
-                  label: strings.contactBlockAction,
-                  icon: AppIcons.error,
-                  onTap: null,
-                ),
+                if (!isOwn) ...[
+                  ActionRow(
+                    label: contact.isSavedContact
+                        ? strings.contactRemoveAction
+                        : strings.contactAddAction,
+                    icon: contact.isSavedContact
+                        ? AppIcons.delete
+                        : AppIcons.add,
+                    onTap: _busy
+                        ? null
+                        : () => unawaited(
+                            _changeContact(
+                              contact,
+                              contact.username.isEmpty
+                                  ? name
+                                  : '@${contact.username}',
+                            ),
+                          ),
+                  ),
+                  ActionRow(
+                    label: contact.isBlocked
+                        ? strings.contactUnblockAction
+                        : strings.contactBlockAction,
+                    icon: AppIcons.error,
+                    onTap: _busy
+                        ? null
+                        : () => unawaited(_toggleBlock(contact)),
+                  ),
+                ],
               ],
             ),
     );

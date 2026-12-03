@@ -79,7 +79,8 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 | `room.signal` | Reserved. A call's join, leave, offer, answer, candidates, participant query and ephemeral text are `CPVSV001` payloads in volatile `signal` frames, never application events (see Voice rooms) | — |
 | `session.repair` | Authenticated request/response for pairwise repair | yes |
 | `protocol.notice` | Supported-version/capability announcement | yes |
-| `contact.block_set` | Required private block-state synchronization, pending | yes, own devices only |
+| `contact.entry_set` | `CPCTV001` kind 1, contact entry or tombstone | yes, own devices only |
+| `contact.block_set` | `CPCTV001` kind 2, private block or unblock register | yes, own devices only |
 | `privacy.settings_set` | Required account presence and read-receipt preferences, pending `CPCTV001` kind 7 | yes, own devices only |
 
 Unknown kinds are stored as unsupported encrypted events, bounded in size, and never
@@ -259,18 +260,15 @@ present because a connection to them is open, which is observed rather than asse
 
 ## Blocking
 
-The following is required behavior. Client-side blocking and its presence
-enforcement remain gaps. See [contacts and trust](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#33-blocking).
-
-Blocking is private account state held by the client's own devices. `contact.block_set` contains the
-target user ID, blocked boolean, monotonic revision, and event ID and is encrypted only
-to the user's other live devices. It remains in each device's local history and is never
-sent to the blocked contact.
+Blocking is private account state held by the client's own devices. A
+`contact.block_set` record carries the target user ID, blocked boolean, revision, and
+author device ID. The sender encrypts it only to other live devices on the same
+account. See [contacts and trust](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#33-blocking).
 
 For a blocked DM sender, the client still authenticates/decrypts enough to prevent queue
-abuse, records the envelope as processed, and acknowledges it, but does not persist or
-display message content, send receipts, subscribe/share presence, show typing, or create
-notifications. Blocking does not claim to stop the sender from submitting ciphertext.
+abuse, commits the ratchet and replay marker, and acknowledges it. The client drops its
+direct content and suppresses receipts, presence, typing, and notifications. A blocked
+unverified initial stays held unopened with its alert hidden. Blocking does not claim to stop the sender from submitting ciphertext.
 In shared groups, a blocked author's control events are still verified and applied; their
 ordinary content may be locally collapsed without corrupting group state.
 
@@ -428,9 +426,10 @@ A revision of zero carries an all-zero hash, and a payload is at most 200,000 by
 ### Own-device history
 
 Own-device history transfer uses a cross-signing-authorized manifest followed by bounded
-`history.transfer_batch` events over ordinary per-device envelopes. It transfers content
-only, preserves original event IDs for deduplication, states source completeness, and
-never contains Double Ratchet state or a group's control state. A mailbox `pruned_through`
+`history.transfer_batch` events over ordinary per-device envelopes. It preserves original event IDs for
+deduplication and states source completeness. Separate `CPCTV001` envelopes carry the
+contact and block registers before transfer completion. Double Ratchet state and group
+control state stay on the source. A mailbox `pruned_through`
 gap is repaired through the authenticated session-repair path and a member's answer to a
 state request (Group payloads), not by replaying history batches.
 

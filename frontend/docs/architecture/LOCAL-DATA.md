@@ -454,8 +454,11 @@ the three tables has its own peer-ID primary key and is independent of `users`.
 The session migration creates revision-one entries for direct peers and verified
 peers, keeps names for eligible co-members, and clears the old directory. Parent
 rows with foreign-key children remain as unlabelled anchors. The repository
-returns the new kind-1 records so startup can enqueue own-device copies in the
-same transaction. Group and room changes prune names as shared memberships end.
+returns the new kind-1 records so authenticated startup can stage bounded own-device
+sends in the same transaction as the marker `contacts.directory_migrated.v1` (value
+version 1). The delivery cycle resumes owed sends from the existing pairwise preparation
+queue. Group and room changes and contact removals prune names that are no longer
+needed by a saved contact or shared active membership.
 
 
 ## Retention and deletion

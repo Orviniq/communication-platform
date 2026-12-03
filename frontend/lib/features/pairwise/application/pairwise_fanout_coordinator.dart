@@ -152,6 +152,7 @@ final class PairwiseFanoutCoordinator {
             existing,
             currentUserId: currentUserId,
             peerUserId: peerUserId,
+            onlyRecipientDeviceId: onlyRecipientDeviceId,
           )) {
         return const Result.failure(
           ValidationFailure(ValidationFailureKind.conflict),
@@ -410,7 +411,14 @@ final class PairwiseFanoutCoordinator {
     DurablePairwiseOperation operation, {
     required String currentUserId,
     required String peerUserId,
+    required String? onlyRecipientDeviceId,
   }) {
+    if (onlyRecipientDeviceId != null) {
+      return operation.targets.length == 1 &&
+          operation.targets.single.recipientUserId == peerUserId &&
+          operation.targets.single.recipientDeviceId.toLowerCase() ==
+              onlyRecipientDeviceId.toLowerCase();
+    }
     var hasPeer = false;
     final deviceIds = <String>{};
     for (final target in operation.targets) {

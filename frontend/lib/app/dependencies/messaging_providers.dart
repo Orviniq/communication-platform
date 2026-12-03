@@ -5,6 +5,7 @@ import 'package:communication_platform/app/dependencies/local_storage_providers.
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/devices/infrastructure/device_log_gossip_coordinator.dart';
 import 'package:communication_platform/features/devices/infrastructure/drift_linked_device_repository.dart';
 import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
@@ -229,6 +230,11 @@ final sendConversationEventsProvider =
         attachments: ref.watch(attachmentSweepProvider),
         // A group's delete of another member's message, and its pin, go out
         // only when the roster's roles allow them (ADR-096 D5, D6).
+        isBlocked: (userId) async =>
+            (await DriftContactRepository(
+              database,
+            ).readBlockedPeer(userId))?.blocked ??
+            false,
         groupModeration: GroupRosterMessageModeration(
           DriftGroupRepository(database),
         ),

@@ -92,7 +92,7 @@ void main() {
   });
 
   test(
-    'exact username lookup rejects invalid names locally and upserts peers',
+    'exact username lookup validates labels and leaves contacts unchanged',
     () async {
       final remote = _RecordingLookupRemote();
       final local = _RecordingContactLocal();
@@ -106,26 +106,18 @@ void main() {
       expect(remote.lookups, isEmpty);
       expect(local.upserted, isEmpty);
 
-      final found = await service.lookupByUsername(
-        '  Alice_1 ',
-        ownUserId: 'self-id',
-        localDeviceId: 'self-device',
-      );
+      final found = await service.lookupByUsername('  Alice_1 ');
       expect((found as Success<DirectoryUser>).value.username, 'alice_1');
       expect(remote.lookups, ['alice_1']);
-      expect(local.upserted.single.userId, 'peer-id');
+      expect(local.upserted, isEmpty);
 
       remote.nextUser = const DirectoryUser(
         userId: 'self-id',
         username: 'self_user',
       );
-      final own = await service.lookupByUsername(
-        'self_user',
-        ownUserId: 'self-id',
-        localDeviceId: 'self-device',
-      );
+      final own = await service.lookupByUsername('self_user');
       expect((own as Success<DirectoryUser>).value.userId, 'self-id');
-      expect(local.upserted, hasLength(1));
+      expect(local.upserted, isEmpty);
     },
   );
 }

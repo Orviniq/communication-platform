@@ -24,6 +24,58 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 void main() {
+  testWidgets('profile confirms remove and private block in Persian RTL', (
+    tester,
+  ) async {
+    final local = _RecordingContactLocal();
+    await _pump(
+      tester,
+      const ContactProfilePage(
+        userId: _peerId,
+        contact: ContactProjection(
+          userId: _peerId,
+          username: 'peer_name',
+          trustState: ContactTrustState.verified,
+        ),
+      ),
+      locale: const Locale('fa'),
+      contactManagement: ContactManagementService(
+        local: local,
+        sync: const _TestContactSync(),
+        userId: 'self',
+        deviceId: 'self-device',
+      ),
+    );
+    final strings = AppLocalizations.of(
+      tester.element(find.byType(ContactProfilePage)),
+    );
+    expect(
+      Directionality.of(tester.element(find.byType(ContactProfilePage))),
+      TextDirection.rtl,
+    );
+    final remove = find.text(strings.contactRemoveAction);
+    await tester.scrollUntilVisible(remove, 150);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(
+      find.text(strings.contactRemoveConfirmation('@peer_name')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('contact-action-confirm')));
+    await tester.pumpAndSettle();
+    expect(local.removed, [_peerId]);
+
+    final block = find.text(strings.contactBlockAction);
+    await tester.scrollUntilVisible(block, 120);
+    await tester.tap(block);
+    await tester.pumpAndSettle();
+    expect(find.text(strings.contactBlockConfirmation), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('contact-action-confirm')));
+    await tester.pumpAndSettle();
+    expect(local.blocked, [(_peerId, true)]);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Contacts/New pages cached rows, searches, and loads more', (
     tester,
   ) async {
@@ -141,6 +193,12 @@ void main() {
           contacts: Stream.value(const []),
           directoryService: DirectoryService(remote: remote, local: local),
         ),
+        contactManagement: ContactManagementService(
+          local: local,
+          sync: const _TestContactSync(),
+          userId: 'self',
+          deviceId: 'self-device',
+        ),
       );
 
       final lookupField = find.byKey(const ValueKey('contacts-lookup-field'));
@@ -166,7 +224,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(remote.calls, ['alice_01']);
-      expect(local.upserted.single.username, 'alice_01');
+      expect(local.upserted, isEmpty);
       expect(
         find.byKey(const ValueKey('contacts-lookup-match')),
         findsOneWidget,
@@ -184,6 +242,11 @@ void main() {
         find.byKey(const ValueKey('contacts-lookup-open-profile')),
         findsOneWidget,
       );
+      final add = find.byKey(const ValueKey('contacts-lookup-add'));
+      await tester.ensureVisible(add);
+      await tester.tap(add);
+      await tester.pumpAndSettle();
+      expect(local.upserted.single.username, 'alice_01');
     },
   );
 
@@ -219,6 +282,12 @@ void main() {
           localDeviceId: 'self-device',
           contacts: Stream.value(const []),
           directoryService: DirectoryService(remote: remote, local: local),
+        ),
+        contactManagement: ContactManagementService(
+          local: local,
+          sync: const _TestContactSync(),
+          userId: 'self',
+          deviceId: 'self-device',
         ),
       );
 
@@ -510,11 +579,23 @@ Future<void> _pump(
   Widget child, {
   Locale locale = const Locale('en'),
   double textScale = 1,
+  ContactManagementService? contactManagement,
   AppEnvironment environment = AppEnvironment.development,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [appEnvironmentProvider.overrideWithValue(environment)],
+      overrides: [
+        appEnvironmentProvider.overrideWithValue(environment),
+        if (contactManagement != null) ...[
+          sessionContactManagementProvider.overrideWith(
+            (ref) => contactManagement,
+          ),
+          contactManagementProvider((
+            userId: 'self',
+            deviceId: 'self-device',
+          )).overrideWith((ref) => contactManagement),
+        ],
+      ],
       child: MaterialApp(
         locale: locale,
         theme: AppTheme.light(),
@@ -564,8 +645,57 @@ final class _FakeLookupRemote implements UserLookupRemotePort {
   }
 }
 
+final class _TestContactSync implements ContactSyncWritePort {
+  const _TestContactSync();
+
+  @override
+  Future<Result<void>> write(
+    Future<Result<ContactControlPayload>> Function() mutation,
+  ) async => (await mutation()).fold(
+    onSuccess: (_) => const Result.success(null),
+    onFailure: Result.failure,
+  );
+}
+
 final class _RecordingContactLocal extends _UnusedLocal {
   final upserted = <DirectoryUser>[];
+  final removed = <String>[];
+  final blocked = <(String, bool)>[];
+
+  @override
+  Future<Result<ContactEntryRecord>> removeLocalContact({
+    required String userId,
+    required String localDeviceId,
+    required String ownUserId,
+  }) async {
+    removed.add(userId);
+    return Result.success(
+      ContactEntryRecord(
+        targetUserId: Uint8List(16)..[15] = 1,
+        authorDeviceId: Uint8List(16)..[15] = 2,
+        revision: 2,
+        present: false,
+      ),
+    );
+  }
+
+  @override
+  Future<Result<BlockedPeerRecord>> setLocalBlock({
+    required String userId,
+    required bool blocked,
+    required String localDeviceId,
+    required String ownUserId,
+  }) async {
+    this.blocked.add((userId, blocked));
+    return Result.success(
+      BlockedPeerRecord(
+        targetUserId: Uint8List(16)..[15] = 1,
+        authorDeviceId: Uint8List(16)..[15] = 2,
+        revision: 1,
+        blocked: blocked,
+      ),
+    );
+  }
 
   @override
   Future<Result<ContactEntryRecord>> saveLocalContact({

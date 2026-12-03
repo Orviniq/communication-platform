@@ -271,6 +271,22 @@
   "contactSharedMediaAction": "Shared media and files",
   "contactClearHistoryAction": "Clear history",
   "contactBlockAction": "Block",
+  "contactUnblockAction": "Unblock",
+  "contactActionFailed": "Could not update this contact. Try again.",
+  "chatBlockedBanner": "You blocked this person. Unblock them to send messages.",
+  "contactBlocked": "Blocked",
+  "contactAddAction": "Add to contacts",
+  "contactAlreadySaved": "In contacts",
+  "contactRemoveAction": "Remove from contacts",
+  "contactRemoveConfirmation": "Remove {name} from contacts? Your chat history and verification stay on this phone, and {name} leaves your contact list.",
+  "@contactRemoveConfirmation": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
+  "contactBlockConfirmation": "Blocking hides their direct messages, receipts, alerts, and online status on all your devices. They are not told and can still send encrypted messages to the server. Shared groups remain unaffected.",
+  "contactActionFailed": "Could not update this contact. Try again.",
+  "chatBlockedBanner": "You blocked this person. Unblock them to send messages.",
   "contactSensitiveBlocked": "Messaging is withheld until this identity and every device pass verification.",
   "profileEditTitle": "Edit profile",
   "profileDisplayNameLabel": "Display name",
@@ -761,7 +777,7 @@
   "settingsOnlineStatusSummary": "Off on this phone: nobody sees when you are online or typing, and you do not see anyone's.",
   "settingsOnlineStatusSaveFailed": "This choice could not be saved on this phone.",
   "settingsDiscoverabilityTitle": "Let people find me by my username",
-  "settingsDiscoverabilitySummary": "On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration.",
+  "settingsDiscoverabilitySummary": "On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration. Once contact codes are available, anyone you show your code to can still add you.",
   "settingsDiscoverabilityLoading": "Checking account setting…",
   "settingsDiscoverabilityLoadFailed": "Could not load this setting from the server.",
   "settingsDiscoverabilitySaveFailed": "Could not update this setting on the server.",

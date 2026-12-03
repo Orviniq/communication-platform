@@ -19,6 +19,7 @@ final class SendConversationEvents {
     required this.clock,
     required this.attachments,
     this.groupModeration,
+    this.isBlocked,
   });
 
   final ConversationRepositoryPort repository;
@@ -32,6 +33,7 @@ final class SendConversationEvents {
   /// Decides a group delete of another member's message and a group pin by
   /// the roles of the roster (ADR-096 D5, D6). Null refuses both.
   final GroupMessageModerationPort? groupModeration;
+  final Future<bool> Function(String userId)? isBlocked;
 
   Future<Result<SendMessageOutcome>> sendText({
     required String currentUserId,
@@ -105,6 +107,12 @@ final class SendConversationEvents {
     List<EncryptedAttachmentDescriptor> attachments = const [],
     bool imageMessage = false,
   }) async {
+    if (target is DirectConversationTarget &&
+        await _peerBlocked(target.peerUserId)) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
+    }
     final rearmed = await fanout.retryFailedSend('application:$messageId');
     if (rearmed case FailureResult(failure: final failure)) {
       return Result.failure(failure);
@@ -594,6 +602,14 @@ final class SendConversationEvents {
     String currentUserId,
     String currentDeviceId,
   ) async {
+    final peerUserId = conversation.peerUserId;
+    if (conversation.kind == ConversationKind.direct &&
+        peerUserId != null &&
+        await _peerBlocked(peerUserId)) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
+    }
     final encodedResult = await protocol.encode(event);
     if (encodedResult case FailureResult(failure: final failure)) {
       return Result.failure(failure);
@@ -618,6 +634,14 @@ final class SendConversationEvents {
         authenticatedAt: clock.now().toUtc(),
       ),
     );
+  }
+
+  Future<bool> _peerBlocked(String userId) async {
+    try {
+      return await isBlocked?.call(userId) ?? false;
+    } on Object {
+      return true;
+    }
   }
 
   ApplicationEventRecord _event({

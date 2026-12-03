@@ -18,6 +18,7 @@ import 'package:communication_platform/features/attachments/presentation/attachm
 import 'package:communication_platform/features/attachments/presentation/attachment_upload_tray.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_actions.dart';
 import 'package:communication_platform/features/groups/presentation/group_components.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_arrivals.dart';
@@ -170,6 +171,21 @@ class _ProjectedConversationPage extends ConsumerStatefulWidget {
 
 class _ProjectedConversationPageState
     extends ConsumerState<_ProjectedConversationPage> {
+  var _changingBlock = false;
+
+  Future<void> _toggleBlock(String peerUserId, bool blocked) async {
+    if (_changingBlock) return;
+    if (!blocked && !await confirmBlockContact(context)) return;
+    if (!mounted || _changingBlock) return;
+    setState(() => _changingBlock = true);
+    await runContactAction(
+      context,
+      () => ref.read(sessionContactManagementProvider.future),
+      (service) => service.setBlocked(userId: peerUserId, blocked: !blocked),
+    );
+    if (mounted) setState(() => _changingBlock = false);
+  }
+
   /// The two projections this page draws through, one per list.
   ///
   /// They live for as long as the conversation is open, which is what makes
@@ -319,6 +335,7 @@ class _ProjectedConversationPageState
     final contactResolved =
         peerUserId == null || contact.hasValue || contact.hasError;
     final resolvedContact = contact.hasError ? null : contact.value;
+    final isBlocked = resolvedContact?.isBlocked ?? false;
     final peerName = peerUserId == null
         ? strings.savedMessagesTitle
         : !contactResolved
@@ -365,7 +382,7 @@ class _ProjectedConversationPageState
         hasMoreBefore: timeline.page.hasMoreBefore,
         loadingBefore: timeline.loadingBefore,
         olderLoadFailed: timeline.olderLoadFailed,
-        typing: typing,
+        typing: !isBlocked && typing,
         pinnedMessages: _pinnedProjection.map(
           timeline.page.pinned,
           currentUserId: widget.currentUserId,
@@ -434,7 +451,11 @@ class _ProjectedConversationPageState
         model: model,
         peerUserId: peerUserId,
         peerAvatarSeed: peerAvatarSeed,
-        peerStatus: peerStatus,
+        peerStatus: isBlocked ? const PeerStatusNone() : peerStatus,
+        isBlocked: isBlocked,
+        onToggleBlock: peerUserId == null || !contact.hasValue || _changingBlock
+            ? null
+            : () => unawaited(_toggleBlock(peerUserId, isBlocked)),
         initialDraft: draft,
         forwardTargets: () => _forwardTargets(strings),
         // Attachments need the private cache to keep their files in, and

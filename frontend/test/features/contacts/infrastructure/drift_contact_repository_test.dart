@@ -7,18 +7,25 @@ import 'package:communication_platform/core/protocol/contact_control_model.dart'
         BlockedPeerRecord,
         ContactControlFormatException,
         ContactControlProtocolV1,
-        ContactEntryRecord;
+        ContactEntryRecord,
+        ContactEntries;
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/application/legacy_directory_migration_service.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_sync.dart';
 import 'package:communication_platform/features/devices/domain/linked_device_model.dart';
-import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
+    hide ContactEntries, BlockedPeers;
+import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/contact_control_harness.dart';
 
 void main() {
   late LocalDatabase database;
@@ -350,9 +357,10 @@ void main() {
       for (final (userId, username) in [
         (_peer, 'direct_peer'),
         (_other, 'kept_peer'),
-        (_extra, 'unrelated'),
+        (_extra, 'anchor_peer'),
+        ('00000000-0000-4000-8000-0000000000fe', 'stranger'),
         (_verified, 'verified_peer'),
-        (_gone, 'other_room'),
+        (_gone, 'room_peer'),
       ]) {
         await database
             .into(database.users)
@@ -404,7 +412,7 @@ void main() {
             RoomStatesCompanion.insert(
               roomId: 'room',
               stateVersion: 1,
-              controlProjectionCiphertext: _roster([(_own, 1), (_gone, 0)]),
+              controlProjectionCiphertext: _roster([(_own, 0), (_gone, 0)]),
               controlRevision: 1,
               controlStateHash: Uint8List(32),
               lifecycle: 0,
@@ -421,9 +429,43 @@ void main() {
         throwsStateError,
       );
       expect(await repository.readAllContactEntries(), isEmpty);
-      expect((await database.select(database.users).get()).length, 5);
+      expect((await database.select(database.users).get()).length, 6);
 
-      final records = await migrate();
+      final crypto = RecordingContactCrypto()
+        ..failure = const StorageFailure(StorageFailureKind.unavailable);
+      final coordinator = DriftContactSync(
+        database: database,
+        transport: DriftPairwiseTransportStore(database),
+        crypto: crypto,
+        protocol: SequentialEventIds(),
+        userId: _own,
+        deviceId: _device,
+      );
+      final migration = LegacyDirectoryMigrationService(
+        migrate: migrate,
+        stageAtomically: coordinator.stageBatch,
+      );
+      expect(await migration.run(), isA<FailureResult<void>>());
+      expect(await repository.readAllContactEntries(), isEmpty);
+      expect(await database.select(database.users).get(), hasLength(6));
+
+      crypto.failure = null;
+      expect(await migration.run(), isA<Success<void>>());
+      final queued = await database
+          .select(database.pendingSendPreparations)
+          .getSingle();
+      expect(queued.peerUserId, _own);
+      final payload = crypto.encoded.values.single as ContactEntries;
+      final records = await repository.readAllContactEntries();
+      expect(
+        payload.records.map((record) => record.targetUserId),
+        unorderedEquals(records.map((record) => record.targetUserId)),
+      );
+      expect(await migration.run(), isA<Success<void>>());
+      expect(
+        await database.select(database.pendingSendPreparations).get(),
+        hasLength(1),
+      );
       expect(
         {
           for (final record in records)
@@ -439,6 +481,7 @@ void main() {
       expect(await migrate(), isEmpty);
       expect(await repository.watchCoMemberNames().first, {
         _other: 'kept_peer',
+        _gone: 'room_peer',
       });
       final coMember = (await repository.watchContact(_other).first)!;
       expect(coMember.username, 'kept_peer');
@@ -514,6 +557,17 @@ void main() {
             CoMemberNamesCompanion.insert(userId: _peer, username: 'old_label'),
           );
       await _save(repository, _peer, 'saved_label');
+      expect(
+        (await repository.watchContact(_peer).first)?.username,
+        'saved_label',
+      );
+      await repository.pruneCoMemberNames(ownUserId: _own);
+      expect(await repository.watchCoMemberNames().first, {_peer: 'old_label'});
+      await repository.removeLocalContact(
+        userId: _peer,
+        localDeviceId: _device,
+        ownUserId: _own,
+      );
       expect(await repository.watchCoMemberNames().first, isEmpty);
     },
   );

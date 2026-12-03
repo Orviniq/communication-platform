@@ -613,6 +613,38 @@ class AppLocalizationsFa extends AppLocalizations {
   String get contactBlockAction => 'مسدودکردن';
 
   @override
+  String get contactUnblockAction => 'رفع مسدودی';
+
+  @override
+  String get contactActionFailed =>
+      'به‌روزرسانی این مخاطب ممکن نشد. دوباره تلاش کنید.';
+
+  @override
+  String get chatBlockedBanner =>
+      'این شخص را مسدود کرده‌اید. برای ارسال پیام، مسدودی را بردارید.';
+
+  @override
+  String get contactBlocked => 'مسدود شده';
+
+  @override
+  String get contactAddAction => 'افزودن به مخاطبان';
+
+  @override
+  String get contactAlreadySaved => 'در فهرست مخاطبان';
+
+  @override
+  String get contactRemoveAction => 'حذف از مخاطبان';
+
+  @override
+  String contactRemoveConfirmation(String name) {
+    return '‏$name از مخاطبان حذف شود؟ سابقهٔ گفتگو و تأیید هویت در این گوشی می‌ماند و ‏$name از فهرست مخاطبان شما حذف می‌شود.';
+  }
+
+  @override
+  String get contactBlockConfirmation =>
+      'مسدود کردن، پیام‌های مستقیم، رسیدها، اعلان‌ها و وضعیت آنلاین این شخص را در همهٔ دستگاه‌هایتان پنهان می‌کند. او از این کار باخبر نمی‌شود و همچنان می‌تواند پیام‌های رمزنگاری‌شده را به سرور بفرستد. گروه‌های مشترک بدون تغییر می‌مانند.';
+
+  @override
   String get contactSensitiveBlocked =>
       'پیام‌رسانی تا تأیید هویت و همه دستگاه‌ها متوقف است.';
 
@@ -1744,7 +1776,7 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get settingsDiscoverabilitySummary =>
-      'به‌طور پیش‌فرض روشن است. وقتی خاموش باشد، جست‌وجوی نام کاربری دقیق شما هیچ حسابی پیدا نمی‌کند. مخاطبان و اعضای گروه‌ها یا اتاق‌های صوتی مشترک که شناسهٔ حساب شما را دارند همچنان می‌توانند با شما ارتباط بگیرند، و نام کاربری‌تان هنگام ثبت‌نام همچنان اشغال‌شده می‌ماند.';
+      'به‌طور پیش‌فرض روشن است. وقتی خاموش باشد، جست‌وجوی نام کاربری دقیق شما هیچ حسابی پیدا نمی‌کند. مخاطبان و اعضای گروه‌ها یا اتاق‌های صوتی مشترک که شناسهٔ حساب شما را دارند همچنان می‌توانند با شما ارتباط بگیرند، و نام کاربری‌تان هنگام ثبت‌نام همچنان اشغال‌شده می‌ماند. پس از فعال شدن کد مخاطب، هر کسی که کدتان را به او نشان دهید همچنان می‌تواند شما را اضافه کند.';
 
   @override
   String get settingsDiscoverabilityLoading => 'در حال بررسی تنظیم حساب…';

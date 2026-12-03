@@ -1,8 +1,74 @@
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/domain/contact_search.dart';
+
+/// Stages the control record in the same transaction as its local mutation.
+abstract interface class ContactSyncWritePort {
+  Future<Result<void>> write(
+    Future<Result<ContactControlPayload>> Function() mutation,
+  );
+}
+
+final class ContactManagementService {
+  const ContactManagementService({
+    required this.local,
+    required this.sync,
+    required this.userId,
+    required this.deviceId,
+  });
+
+  final ContactLocalPort local;
+  final ContactSyncWritePort sync;
+  final String userId;
+  final String deviceId;
+
+  Future<Result<void>> addContact({
+    required String userId,
+    required String? username,
+  }) => sync.write(
+    () async =>
+        (await local.saveLocalContact(
+          userId: userId,
+          username: username,
+          ownUserId: this.userId,
+          localDeviceId: deviceId,
+        )).fold(
+          onSuccess: (record) => Result.success(ContactEntries([record])),
+          onFailure: Result.failure,
+        ),
+  );
+
+  Future<Result<void>> removeContact({required String userId}) => sync.write(
+    () async =>
+        (await local.removeLocalContact(
+          userId: userId,
+          ownUserId: this.userId,
+          localDeviceId: deviceId,
+        )).fold(
+          onSuccess: (record) => Result.success(ContactEntries([record])),
+          onFailure: Result.failure,
+        ),
+  );
+
+  Future<Result<void>> setBlocked({
+    required String userId,
+    required bool blocked,
+  }) => sync.write(
+    () async =>
+        (await local.setLocalBlock(
+          userId: userId,
+          blocked: blocked,
+          ownUserId: this.userId,
+          localDeviceId: deviceId,
+        )).fold(
+          onSuccess: (record) => Result.success(BlockedPeers([record])),
+          onFailure: Result.failure,
+        ),
+  );
+}
 
 final class DirectoryService {
   const DirectoryService({required this.remote, required this.local});
@@ -12,51 +78,18 @@ final class DirectoryService {
   final UserLookupRemotePort remote;
   final ContactLocalPort local;
 
-  /// Looks up one exact username on explicit user request and stores it as a
-  /// local contact entry.
+  /// Looks up one exact username on explicit user request.
   ///
   /// A lookup result is only a claim of the server until the user verifies
   /// the peer's safety number out of band (`CLIENT_CONTRACT.md` §P).
-  Future<Result<DirectoryUser>> lookupByUsername(
-    String username, {
-    String? ownUserId,
-    String? localDeviceId,
-  }) async {
+  Future<Result<DirectoryUser>> lookupByUsername(String username) async {
     final normalized = ContactUsernamePolicy.normalize(username);
     if (!ContactUsernamePolicy.isValid(normalized)) {
       return const Result.failure(
         ValidationFailure(ValidationFailureKind.invalidInput),
       );
     }
-    final fetched = await remote.lookupUsername(normalized);
-    if (fetched case FailureResult(failure: final failure)) {
-      return Result.failure(failure);
-    }
-    final user = (fetched as Success<DirectoryUser>).value;
-    if (user.userId.toLowerCase() == ownUserId?.toLowerCase()) {
-      return Result.success(user);
-    }
-    if (ownUserId == null || localDeviceId == null) {
-      final identity = await local.readLocalIdentity();
-      if (identity case FailureResult(failure: final failure)) {
-        return Result.failure(failure);
-      }
-      final account = (identity as Success<LocalAccountIdentity>).value;
-      ownUserId = account.userId;
-      localDeviceId = account.deviceId;
-    }
-    if (user.userId.toLowerCase() != ownUserId.toLowerCase()) {
-      final stored = await local.saveLocalContact(
-        userId: user.userId,
-        username: user.username,
-        localDeviceId: localDeviceId,
-        ownUserId: ownUserId,
-      );
-      if (stored case FailureResult(failure: final failure)) {
-        return Result.failure(failure);
-      }
-    }
-    return Result.success(user);
+    return remote.lookupUsername(normalized);
   }
 
   Stream<DirectoryPage> watch({

@@ -88,6 +88,7 @@ final class PresenceChannel {
     required this.timers,
     required SignalTimerPort pacerTimer,
     Random? random,
+    this.isBlocked,
   }) : _ledger = PresenceProbeLedger(ledger),
        _random = random ?? Random.secure(),
        _pacer = SignalFramePacer(
@@ -159,6 +160,7 @@ final class PresenceChannel {
   final PresenceConversationsPort conversations;
   final PresencePeersPort peers;
   final PresenceTypingSinkPort typingSink;
+  final Future<bool> Function(String userId)? isBlocked;
   final PresenceVisibilityPort visibility;
   final Stream<ChatActivity> activity;
   final PresenceStatusBook status;
@@ -355,7 +357,8 @@ final class PresenceChannel {
       deviceId: signal.senderDeviceId.toLowerCase(),
     );
     if (!_isFromSender(message.header, sender) ||
-        sender.userId == currentUserId.toLowerCase()) {
+        sender.userId == currentUserId.toLowerCase() ||
+        await _peerBlocked(sender.userId)) {
       return;
     }
     final instance = protocolBytesToHex(message.header.instanceId);
@@ -1042,7 +1045,10 @@ final class PresenceChannel {
         allowedProbes.add(device);
       }
     }
-    final candidates = [...allowedLive, ...allowedProbes];
+    final candidates = [
+      for (final device in [...allowedLive, ...allowedProbes])
+        if (!await _peerBlocked(device.userId)) device,
+    ];
     if (candidates.isEmpty) {
       return const [];
     }
@@ -1071,15 +1077,22 @@ final class PresenceChannel {
       if (!socket.isOpen || (_departing && !goodbye)) {
         return const <(PresenceDevice, String, Future<void>)>[];
       }
+      final admitted = [
+        for (final target in targets)
+          if (!await _peerBlocked(target.userId)) target,
+      ];
+      if (admitted.isEmpty) {
+        return const <(PresenceDevice, String, Future<void>)>[];
+      }
       var sealed = await seal.seal(
         payload: payload,
-        targets: targets,
+        targets: admitted,
         allowedLengths: published,
       );
       if (_isConflict(sealed)) {
         sealed = await seal.seal(
           payload: payload,
-          targets: targets,
+          targets: admitted,
           allowedLengths: published,
         );
       }
@@ -1109,10 +1122,19 @@ final class PresenceChannel {
     _track(() async {
       for (final (device, blob, slot) in queued) {
         await slot;
+        if (await _peerBlocked(device.userId)) continue;
         await socket.sendSignal(toDeviceId: device.deviceId, blob: blob);
       }
     });
     return sent;
+  }
+
+  Future<bool> _peerBlocked(String userId) async {
+    try {
+      return await isBlocked?.call(userId) ?? false;
+    } on Object {
+      return true;
+    }
   }
 
   Uint8List? _encode(PresenceSignalBody body) {
