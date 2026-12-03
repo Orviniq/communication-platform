@@ -17,7 +17,6 @@ HTTP_CALL = re.compile(
 CONTACTS = Path(
     "frontend/lib/features/contacts/infrastructure/dio_contact_repository.dart"
 )
-KNOWN_GAP = (CONTACTS, "GET", "/api/v1/users")
 
 
 def literal(node):
@@ -118,9 +117,5 @@ if __name__ == "__main__":
     print(f"Checked {count} Android REST call sites against OpenAPI.")
     for file, method, path in sorted(missing):
         print(f"{file}: {method} {path} is absent from OpenAPI")
-    if KNOWN_GAP in missing:
-        print("Known contact discovery gap tracked in frontend/docs/STATUS.md.")
-    else:
-        raise SystemExit("Contact discovery baseline is stale. Remove its exception.")
-    if missing - {KNOWN_GAP}:
-        raise SystemExit("New Android/server contract mismatch")
+    if missing:
+        raise SystemExit("Android/server contract mismatch")
