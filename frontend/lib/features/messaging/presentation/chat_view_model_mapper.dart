@@ -29,12 +29,37 @@ abstract final class ChatViewModelMapper {
         }
       : ChatSecurityGate.checking;
 
+  /// Maps a direct conversation's §5.5 trust state onto the composer's gate.
+  static ChatSecurityGate directSecurityGate(
+    DirectConversationTrustState? state, {
+    ContactTrustState? trustState,
+    bool resolved = true,
+  }) {
+    if (!resolved) return ChatSecurityGate.checking;
+    return switch (state) {
+      DirectConversationTrustState.mutual => ChatSecurityGate.ready,
+      DirectConversationTrustState.blocked ||
+      DirectConversationTrustState.unverified ||
+      DirectConversationTrustState.peerSaysVerified ||
+      DirectConversationTrustState.awaitingPeer ||
+      null => ChatSecurityGate.unverifiedIdentity,
+      DirectConversationTrustState.keyChanged =>
+        ChatSecurityGate.masterKeyChanged,
+      DirectConversationTrustState.deviceProblem => switch (trustState) {
+        ContactTrustState.deviceLogFork => ChatSecurityGate.deviceLogFork,
+        ContactTrustState.invalidDevice => ChatSecurityGate.unverifiedDevice,
+        _ => ChatSecurityGate.unverifiedIdentity,
+      },
+    };
+  }
+
   static List<ChatListItemViewModel> summaries(
     List<ConversationSummary> summaries, {
     required DateTime now,
     required String savedMessagesTitle,
     required String Function(String peerUserId) peerTitle,
     int? Function(String peerUserId)? peerAvatarSeed,
+    String? Function(String peerUserId)? directPreview,
   }) {
     final items = [
       for (final summary in summaries)
@@ -47,7 +72,13 @@ abstract final class ChatViewModelMapper {
               : summary.peerUserId == null
               ? summary.conversationId
               : peerTitle(summary.peerUserId!),
-          preview: summary.lastMessage ?? '',
+          preview:
+              (summary.kind == ConversationKind.direct &&
+                      summary.peerUserId != null
+                  ? directPreview?.call(summary.peerUserId!)
+                  : null) ??
+              summary.lastMessage ??
+              '',
           timestamp: DateTime.fromMillisecondsSinceEpoch(
             summary.lastActivityMs,
             isUtc: true,

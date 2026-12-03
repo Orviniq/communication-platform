@@ -88,6 +88,8 @@ final class PresenceChannel {
     required this.timers,
     required SignalTimerPort pacerTimer,
     Random? random,
+    this.isBlocked,
+    this.isDirectMutual,
   }) : _ledger = PresenceProbeLedger(ledger),
        _random = random ?? Random.secure(),
        _pacer = SignalFramePacer(
@@ -159,6 +161,8 @@ final class PresenceChannel {
   final PresenceConversationsPort conversations;
   final PresencePeersPort peers;
   final PresenceTypingSinkPort typingSink;
+  final Future<bool> Function(String userId)? isBlocked;
+  final Future<bool> Function(String peerUserId)? isDirectMutual;
   final PresenceVisibilityPort visibility;
   final Stream<ChatActivity> activity;
   final PresenceStatusBook status;
@@ -199,6 +203,10 @@ final class PresenceChannel {
 
   /// Devices that said `gone`, until they are heard again.
   final _gone = <String>{};
+
+  /// Conversation ids known from [conversations.read] to be groups, updated
+  /// synchronously so departure knows group vs direct targets without awaiting.
+  final _groupConversations = <String>{};
 
   /// The newest `(instance_id, counter)` of each sender.
   final _newest = <String, (String, int)>{};
@@ -355,7 +363,8 @@ final class PresenceChannel {
       deviceId: signal.senderDeviceId.toLowerCase(),
     );
     if (!_isFromSender(message.header, sender) ||
-        sender.userId == currentUserId.toLowerCase()) {
+        sender.userId == currentUserId.toLowerCase() ||
+        await _peerBlocked(sender.userId)) {
       return;
     }
     final instance = protocolBytesToHex(message.header.instanceId);
@@ -422,6 +431,11 @@ final class PresenceChannel {
         if (!_holdsLeaseOrWatches(sender.key) && !status.isOnline(sender.key)) {
           return;
         }
+        if (isDirectMutual != null &&
+            !await _hasGroupLeaseOrWatch(sender.key) &&
+            !await _directPeerMutual(sender.userId)) {
+          return;
+        }
         _gone.add(sender.key);
         _heardAt.remove(sender.key);
         for (final watchers in _leases.values) {
@@ -482,9 +496,15 @@ final class PresenceChannel {
   /// account this user has verified (D2).
   Future<bool> _accepts(String conversation, PresenceDevice sender) async {
     final held = await conversations.read(conversation);
+    if (held is PresenceGroupConversation) {
+      _groupConversations.add(conversation);
+    } else {
+      _groupConversations.remove(conversation);
+    }
     final shared = switch (held) {
       PresenceDirectConversation(:final peerUserId) =>
-        peerUserId.toLowerCase() == sender.userId,
+        peerUserId.toLowerCase() == sender.userId &&
+            await _directPeerMutual(peerUserId),
       PresenceGroupConversation(:final activeMemberUserIds) =>
         activeMemberUserIds.length <= maximumGroupMembers &&
             activeMemberUserIds.contains(sender.userId) &&
@@ -583,7 +603,11 @@ final class PresenceChannel {
       return Future<void>.value();
     }
     _departing = true;
-    final goodbye = _goodbye = _sayGoodbye(_liveLeaseHolders(clock.now()));
+    final now = clock.now();
+    final goodbye = _goodbye = _sayGoodbye(
+      _liveLeaseHolders(now),
+      groupKeys: _groupLeaseKeysNow(),
+    );
     _serially(() async {
       if (_foreground) {
         _leaveForeground();
@@ -598,12 +622,16 @@ final class PresenceChannel {
   /// waits until it, and every frame sealed before it, has gone to the
   /// socket. It sends no typing stop: the `gone` ends the line at its
   /// receiver (G3). Best effort: the online window is its fallback.
-  Future<void> _sayGoodbye(List<PresenceDevice> holders) async {
+  Future<void> _sayGoodbye(
+    List<PresenceDevice> holders, {
+    Set<String> groupKeys = const {},
+  }) async {
     if (_sharing && holders.isNotEmpty) {
       await _send(
         const PresenceGone(PresenceGoneReason.leftForeground),
         live: holders,
         goodbye: true,
+        goodbyeGroupKeys: groupKeys,
       ).then<void>((_) {}, onError: (Object _) {});
     }
     await Future.wait(List.of(_inFlight));
@@ -701,7 +729,9 @@ final class PresenceChannel {
       await _followVisibility();
       return;
     }
-    final farewell = _liveLeaseHolders(clock.now());
+    final now = clock.now();
+    final farewell = _liveLeaseHolders(now);
+    final farewellGroupKeys = _groupLeaseKeysNow();
     _sharing = false;
     for (final typing in _typingOut.values) {
       typing.cancelTimers();
@@ -711,6 +741,7 @@ final class PresenceChannel {
       await _send(
         const PresenceGone(PresenceGoneReason.statusTurnedOff),
         live: farewell,
+        goodbyeGroupKeys: farewellGroupKeys,
       );
     }
     _closeWatch();
@@ -770,11 +801,18 @@ final class PresenceChannel {
   /// user has verified.
   Future<List<PresenceDevice>> _watchTargets(String conversation) async {
     final held = await conversations.read(conversation);
+    if (held is PresenceGroupConversation) {
+      _groupConversations.add(conversation);
+    } else {
+      _groupConversations.remove(conversation);
+    }
     final me = currentUserId.toLowerCase();
     final (Set<String> users, int perUser) = switch (held) {
       PresenceDirectConversation(:final peerUserId)
           when peerUserId.toLowerCase() != me =>
-        ({peerUserId.toLowerCase()}, maximumPeerDevices),
+        await _directPeerMutual(peerUserId)
+            ? ({peerUserId.toLowerCase()}, maximumPeerDevices)
+            : (const <String>{}, 0),
       PresenceGroupConversation(:final activeMemberUserIds)
           when activeMemberUserIds.length <= maximumGroupMembers &&
               activeMemberUserIds.contains(me) =>
@@ -1016,6 +1054,7 @@ final class PresenceChannel {
     List<PresenceDevice> live = const [],
     List<PresenceDevice> probes = const [],
     bool goodbye = false,
+    Set<String> goodbyeGroupKeys = const {},
   }) async {
     if (!socket.isOpen || (_departing && !goodbye)) {
       return const [];
@@ -1042,7 +1081,37 @@ final class PresenceChannel {
         allowedProbes.add(device);
       }
     }
-    final candidates = [...allowedLive, ...allowedProbes];
+    final conversationHex = switch (body) {
+      PresenceWatch(:final conversationId) => protocolBytesToHex(
+        conversationId,
+      ),
+      PresenceHere(:final conversationId) => protocolBytesToHex(conversationId),
+      PresenceTyping(:final conversationId) => protocolBytesToHex(
+        conversationId,
+      ),
+      PresenceGone() => null,
+    };
+    if (conversationHex != null &&
+        !await _conversationMutualAllowed(conversationHex)) {
+      return const [];
+    }
+    final directMutualCache = <String, bool>{};
+    Future<bool> deviceAllowedForDirectGate(PresenceDevice device) async {
+      if (conversationHex != null ||
+          isDirectMutual == null ||
+          goodbyeGroupKeys.contains(device.key)) {
+        return true;
+      }
+      final user = device.userId.toLowerCase();
+      return directMutualCache[user] ??= await _directPeerMutual(user);
+    }
+
+    final candidates = [
+      for (final device in [...allowedLive, ...allowedProbes])
+        if (!await _peerBlocked(device.userId) &&
+            await deviceAllowedForDirectGate(device))
+          device,
+    ];
     if (candidates.isEmpty) {
       return const [];
     }
@@ -1071,15 +1140,28 @@ final class PresenceChannel {
       if (!socket.isOpen || (_departing && !goodbye)) {
         return const <(PresenceDevice, String, Future<void>)>[];
       }
+      if (conversationHex != null &&
+          !await _conversationMutualAllowed(conversationHex)) {
+        return const <(PresenceDevice, String, Future<void>)>[];
+      }
+      final admitted = [
+        for (final target in targets)
+          if (!await _peerBlocked(target.userId) &&
+              await deviceAllowedForDirectGate(target))
+            target,
+      ];
+      if (admitted.isEmpty) {
+        return const <(PresenceDevice, String, Future<void>)>[];
+      }
       var sealed = await seal.seal(
         payload: payload,
-        targets: targets,
+        targets: admitted,
         allowedLengths: published,
       );
       if (_isConflict(sealed)) {
         sealed = await seal.seal(
           payload: payload,
-          targets: targets,
+          targets: admitted,
           allowedLengths: published,
         );
       }
@@ -1109,10 +1191,77 @@ final class PresenceChannel {
     _track(() async {
       for (final (device, blob, slot) in queued) {
         await slot;
+        if (await _peerBlocked(device.userId)) continue;
         await socket.sendSignal(toDeviceId: device.deviceId, blob: blob);
       }
     });
     return sent;
+  }
+
+  Future<bool> _peerBlocked(String userId) async {
+    try {
+      return await isBlocked?.call(userId) ?? false;
+    } on Object {
+      return true;
+    }
+  }
+
+  Future<bool> _directPeerMutual(String peerUserId) async {
+    if (isDirectMutual == null) {
+      return true;
+    }
+    try {
+      return await isDirectMutual!.call(peerUserId);
+    } on Object {
+      return false;
+    }
+  }
+
+  Future<bool> _conversationMutualAllowed(String conversationId) async {
+    if (isDirectMutual == null) {
+      return true;
+    }
+    final held = await conversations.read(conversationId);
+    return switch (held) {
+      PresenceDirectConversation(:final peerUserId) => await _directPeerMutual(
+        peerUserId,
+      ),
+      _ => true,
+    };
+  }
+
+  Set<String> _groupLeaseKeysNow() {
+    final keys = <String>{};
+    final watch = _watch;
+    if (watch != null && _groupConversations.contains(watch.conversationId)) {
+      for (final target in watch.targets) {
+        keys.add(target.key);
+      }
+    }
+    for (final MapEntry(key: conversationId, value: watchers)
+        in _leases.entries) {
+      if (_groupConversations.contains(conversationId)) {
+        keys.addAll(watchers.keys);
+      }
+    }
+    return keys;
+  }
+
+  Future<bool> _hasGroupLeaseOrWatch(String key) async {
+    final watch = _watch;
+    if (watch != null &&
+        watch.targets.any((target) => target.key == key) &&
+        _groupConversations.contains(watch.conversationId)) {
+      return true;
+    }
+    for (final MapEntry(key: conversationId, value: watchers)
+        in _leases.entries) {
+      if (watchers.containsKey(key) &&
+          _groupConversations.contains(conversationId)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Uint8List? _encode(PresenceSignalBody body) {

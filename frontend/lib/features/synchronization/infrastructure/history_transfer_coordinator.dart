@@ -1,13 +1,20 @@
 import 'dart:convert';
 
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
+import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
+import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/devices/application/ports/linked_device_ports.dart';
 import 'package:communication_platform/features/devices/domain/linked_device_model.dart';
-import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
+    hide BlockedPeers, CarriedOverConfirmations, ContactEntries;
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
 import 'package:communication_platform/features/synchronization/domain/history_transfer_model.dart';
@@ -24,15 +31,19 @@ final class HistoryTransferCoordinator {
     required this.database,
     required this.applicationProtocol,
     required this.controlCrypto,
+    required this.contactCrypto,
     required this.fanout,
     required this.local,
     required this.currentUserId,
     required this.currentDeviceId,
+    this.identityCrypto,
   });
 
   final LocalDatabase database;
   final ApplicationProtocolPort applicationProtocol;
   final DeviceControlCryptoPort controlCrypto;
+  final ContactControlCryptoPort contactCrypto;
+  final IdentityCryptoPort? identityCrypto;
   final PairwiseFanoutCoordinator fanout;
   final LinkedDeviceLocalPort local;
   final String currentUserId;
@@ -154,6 +165,17 @@ final class HistoryTransferCoordinator {
                 offset: row.eventProgress,
               ))
             .get();
+    if (candidates.isEmpty && row.eventProgress > 0) {
+      final complete = HistoryTransferCompleteEvent(
+        eventId: await _eventId(),
+        senderUserId: protocolUuidBytes(currentUserId),
+        senderDeviceId: protocolUuidBytes(currentDeviceId),
+        targetDeviceId: protocolUuidBytes(targetDeviceId),
+        transferId: protocolUuidBytesFromHex(transferId),
+        confirmedBatches: row.nextBatchIndex,
+      );
+      return _stageAndQueueTerminal(row, complete);
+    }
     if (candidates.isEmpty) {
       final unavailable = HistoryTransferUnavailableEvent(
         eventId: await _eventId(),
@@ -163,22 +185,7 @@ final class HistoryTransferCoordinator {
         transferId: protocolUuidBytesFromHex(transferId),
         reason: HistoryUnavailableReason.noLocalHistory,
       );
-      final encoded = await controlCrypto.encodeDeviceControl(unavailable);
-      if (encoded case FailureResult(failure: final failure)) {
-        return Result.failure(failure);
-      }
-      final exact = (encoded as Success<Uint8List>).value;
-      final saved = await _savePendingControl(row: row, exactControl: exact);
-      if (saved case FailureResult(failure: final failure)) {
-        return Result.failure(failure);
-      }
-      return _queuePendingSourceControl(
-        transferId: transferId,
-        targetDeviceId: targetDeviceId,
-        row: row,
-        control: unavailable,
-        exactControl: exact,
-      );
+      return _stageAndQueueTerminal(row, unavailable);
     }
     final canonical = <Uint8List>[];
     var total = 0;
@@ -202,22 +209,7 @@ final class HistoryTransferCoordinator {
         transferId: protocolUuidBytesFromHex(transferId),
         reason: HistoryUnavailableReason.sourcePartial,
       );
-      final encoded = await controlCrypto.encodeDeviceControl(unavailable);
-      if (encoded case FailureResult(failure: final failure)) {
-        return Result.failure(failure);
-      }
-      final exact = (encoded as Success<Uint8List>).value;
-      final saved = await _savePendingControl(row: row, exactControl: exact);
-      if (saved case FailureResult(failure: final failure)) {
-        return Result.failure(failure);
-      }
-      return _queuePendingSourceControl(
-        transferId: transferId,
-        targetDeviceId: targetDeviceId,
-        row: row,
-        control: unavailable,
-        exactControl: exact,
-      );
+      return _stageAndQueueTerminal(row, unavailable);
     }
     final batch = HistoryTransferBatchEvent(
       eventId: await _eventId(),
@@ -226,7 +218,9 @@ final class HistoryTransferCoordinator {
       targetDeviceId: protocolUuidBytes(targetDeviceId),
       transferId: protocolUuidBytesFromHex(transferId),
       batchIndex: batchIndex,
-      finalBatch: candidates.length == canonical.length,
+      // Completion follows the contact snapshot. Receivers of older transfers
+      // still accept their final-batch completion marker.
+      finalBatch: false,
       sourceCompleteness: completeness,
       canonicalEvents: canonical,
     );
@@ -239,12 +233,22 @@ final class HistoryTransferCoordinator {
     if (saved case FailureResult(failure: final failure)) {
       return Result.failure(failure);
     }
-    return _queuePendingSourceControl(
+    final queued = await _queuePendingSourceControl(
       transferId: transferId,
       targetDeviceId: targetDeviceId,
       row: row,
       control: batch,
       exactControl: exact,
+    );
+    if (queued is FailureResult<bool> ||
+        candidates.length != canonical.length) {
+      return queued;
+    }
+    return sendNextBatch(
+      transferId: transferId,
+      targetDeviceId: targetDeviceId,
+      batchIndex: batchIndex + 1,
+      completeness: completeness,
     );
   }
 
@@ -321,7 +325,8 @@ final class HistoryTransferCoordinator {
                 (transfer) =>
                     transfer.transferId.equals(row.transferId) &
                     transfer.nextBatchIndex.equals(row.nextBatchIndex) &
-                    transfer.direction.equals(1),
+                    transfer.direction.equals(1) &
+                    transfer.manifestCiphertext.equals(row.manifestCiphertext),
               ))
               .write(
                 HistoryTransfersCompanion(
@@ -339,6 +344,204 @@ final class HistoryTransferCoordinator {
         StorageFailure(StorageFailureKind.unavailable),
       );
     }
+  }
+
+  bool _sameBytes(Uint8List first, Uint8List second) {
+    if (first.length != second.length) return false;
+    for (var index = 0; index < first.length; index++) {
+      if (first[index] != second[index]) return false;
+    }
+    return true;
+  }
+
+  String _snapshotPrefix(String transferId) => 'history-snapshot:$transferId:';
+
+  Future<Result<bool>> _stageAndQueueTerminal(
+    HistoryTransfer row,
+    DeviceControlEvent control,
+  ) async {
+    final encoded = await controlCrypto.encodeDeviceControl(control);
+    if (encoded case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    final exact = (encoded as Success<Uint8List>).value;
+    final prefix = _snapshotPrefix(row.transferId);
+    final staged = await database.writeTransaction(() async {
+      final current = await (database.select(
+        database.historyTransfers,
+      )..where((t) => t.transferId.equals(row.transferId))).getSingle();
+      if (current.nextBatchIndex != row.nextBatchIndex ||
+          current.state != row.state ||
+          !_sameBytes(current.manifestCiphertext, row.manifestCiphertext)) {
+        return const Result<void>.failure(
+          ValidationFailure(ValidationFailureKind.conflict),
+        );
+      }
+      final contacts = DriftContactRepository(database, crypto: identityCrypto);
+      final payloads = <ContactControlPayload>[
+        ...contactControlBatches(
+          await contacts.readAllContactEntries(),
+          ContactEntries.new,
+        ),
+        ...contactControlBatches(
+          await contacts.readAllBlockedPeers(),
+          BlockedPeers.new,
+        ),
+      ];
+      final localIdentityResult = await contacts.readLocalIdentity();
+      final verifier = identityCrypto;
+      if (verifier != null &&
+          localIdentityResult is Success<LocalAccountIdentity>) {
+        final value = localIdentityResult.value;
+        final ownUserIdLower = value.userId.toLowerCase();
+        if (_uuid(ownUserIdLower)) {
+          final ownUuid = protocolUuidBytes(ownUserIdLower);
+          final ownMasterPublic = value.identityPackage.masterPub;
+          final ownUserSigningPublic = value.identityPackage.userSigningPub;
+          final blockedIds = {
+            for (final block in await contacts.readAllBlockedPeers())
+              if (block.blocked) protocolUuidBytesToString(block.targetUserId),
+          };
+          final verifiedByPeer = <String, ContactTrustRecord>{};
+          final trusts = await contacts.readAllTrustRecords();
+          for (final trust in trusts) {
+            final peerId = trust.userId.toLowerCase();
+            if (trust.state != ContactTrustState.verified ||
+                peerId == ownUserIdLower ||
+                blockedIds.contains(peerId) ||
+                !_uuid(peerId)) {
+              continue;
+            }
+            final identity = trust.identity;
+            final confirmedMaster = trust.confirmedMasterPublic;
+            final attestation = trust.attestation;
+            if (identity == null ||
+                confirmedMaster == null ||
+                attestation == null ||
+                !_sameBytes(identity.masterPublic, confirmedMaster)) {
+              continue;
+            }
+            final peerUuid = protocolUuidBytes(peerId);
+            final ownAtt = await verifier.verifyUserAttestation(
+              signerUserId: ownUuid,
+              signerUserSigningPublic: ownUserSigningPublic,
+              peerUserId: peerUuid,
+              peerMasterPublic: confirmedMaster,
+              attestation: attestation,
+            );
+            if (ownAtt case FailureResult()) {
+              continue;
+            }
+            verifiedByPeer[peerId] = trust;
+            payloads.add(
+              MasterVerificationNoticeRecord(
+                signerUserId: ownUuid,
+                subjectUserId: peerUuid,
+                subjectMasterPublic: confirmedMaster,
+                signature: attestation.signature,
+                replyRequested: false,
+              ),
+            );
+          }
+
+          for (final claim in await contacts.readAllVerificationClaims()) {
+            final peerId = claim.peerUserId.toLowerCase();
+            final trust = verifiedByPeer[peerId];
+            if (trust == null ||
+                claim.signerUserId.toLowerCase() != peerId ||
+                !_sameBytes(claim.subjectMasterPublic, ownMasterPublic) ||
+                !_uuid(peerId)) {
+              continue;
+            }
+            final peerUuid = protocolUuidBytes(peerId);
+            final idVerified = await verifier.verifyIdentity(
+              userId: peerUuid,
+              identity: trust.identity!,
+            );
+            if (idVerified case FailureResult()) {
+              continue;
+            }
+            final claimVerified = await verifier.verifyUserAttestation(
+              signerUserId: peerUuid,
+              signerUserSigningPublic: trust.identity!.userSigningPublic,
+              peerUserId: ownUuid,
+              peerMasterPublic: claim.subjectMasterPublic,
+              attestation: UserSigningAttestation(claim.signature),
+            );
+            if (claimVerified case FailureResult()) {
+              continue;
+            }
+            payloads.add(
+              MasterVerificationNoticeRecord(
+                signerUserId: peerUuid,
+                subjectUserId: ownUuid,
+                subjectMasterPublic: claim.subjectMasterPublic,
+                signature: claim.signature,
+                replyRequested: claim.replyRequested,
+              ),
+            );
+          }
+
+          final validCarried = <CarriedOverConfirmationRecord>[];
+          for (final carried
+              in await contacts.readAllCarriedOverConfirmations()) {
+            final peerId = carried.peerUserId.toLowerCase();
+            final trust = verifiedByPeer[peerId];
+            if (trust == null ||
+                !_uuid(peerId) ||
+                !_sameBytes(
+                  carried.peerMasterPublic,
+                  trust.confirmedMasterPublic!,
+                ) ||
+                !_sameBytes(carried.ownMasterPublic, ownMasterPublic)) {
+              continue;
+            }
+            validCarried.add(
+              CarriedOverConfirmationRecord(
+                peerUserId: protocolUuidBytes(peerId),
+                peerMasterPublic: carried.peerMasterPublic,
+                ownMasterPublic: carried.ownMasterPublic,
+              ),
+            );
+          }
+          payloads.addAll(
+            contactControlBatches(validCarried, CarriedOverConfirmations.new),
+          );
+        }
+      }
+      final batches = <Uint8List>[];
+      for (final payload in payloads) {
+        final result = await contactCrypto.encodeContactControl(payload);
+        if (result case FailureResult(:final failure)) {
+          return Result<void>.failure(failure);
+        }
+        batches.add((result as Success<Uint8List>).value);
+      }
+      final saved = await _savePendingControl(row: row, exactControl: exact);
+      if (saved case FailureResult<void>()) return saved;
+      for (final (index, bytes) in batches.indexed) {
+        await database
+            .into(database.localPreferences)
+            .insert(
+              LocalPreferencesCompanion.insert(
+                preferenceKey: '$prefix${index.toString().padLeft(10, '0')}',
+                valueCiphertext: bytes,
+                valueVersion: 1,
+              ),
+            );
+      }
+      return const Result<void>.success(null);
+    });
+    if (staged case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    return _queuePendingSourceControl(
+      transferId: row.transferId,
+      targetDeviceId: row.targetDeviceId,
+      row: row,
+      control: control,
+      exactControl: exact,
+    );
   }
 
   Future<Result<bool>> _queuePendingSourceControl({
@@ -360,6 +563,7 @@ final class HistoryTransferCoordinator {
     final op = switch (control) {
       HistoryTransferBatchEvent(:final batchIndex) =>
         'history-batch:$transferId:$batchIndex',
+      HistoryTransferCompleteEvent() => 'history-transfer-complete:$transferId',
       HistoryTransferUnavailableEvent() => 'history-unavailable:$transferId',
       _ => '',
     };
@@ -367,6 +571,26 @@ final class HistoryTransferCoordinator {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.integrityCheckFailed),
       );
+    }
+    final terminal =
+        control is HistoryTransferCompleteEvent ||
+        control is HistoryTransferUnavailableEvent;
+    final snapshotQuery = database.select(database.localPreferences)
+      ..where(
+        (row) => row.preferenceKey.like('${_snapshotPrefix(transferId)}%'),
+      )
+      ..orderBy([(row) => OrderingTerm.asc(row.preferenceKey)]);
+    if (terminal) {
+      for (final batch in await snapshotQuery.get()) {
+        final queued = await _send(
+          batch.valueCiphertext,
+          targetDeviceId,
+          batch.preferenceKey,
+        );
+        if (queued case FailureResult(:final failure)) {
+          return Result.failure(failure);
+        }
+      }
     }
     final queued = await _send(exactControl, targetDeviceId, op);
     if (queued case FailureResult(failure: final failure)) {
@@ -377,19 +601,22 @@ final class HistoryTransferCoordinator {
         HistoryTransferBatchEvent(
           :final batchIndex,
           :final canonicalEvents,
-          :final finalBatch,
           :final sourceCompleteness,
         ) =>
           (
             batchIndex + 1,
             row.eventProgress + canonicalEvents.length,
-            finalBatch
-                ? HistoryTransferState.done
-                : sourceCompleteness == HistorySourceCompleteness.partial
+            sourceCompleteness == HistorySourceCompleteness.partial
                 ? HistoryTransferState.partialTransfer
                 : HistoryTransferState.transferring,
-            finalBatch,
+            false,
           ),
+        HistoryTransferCompleteEvent() => (
+          row.nextBatchIndex,
+          row.eventProgress,
+          HistoryTransferState.done,
+          true,
+        ),
         HistoryTransferUnavailableEvent(:final reason) => (
           row.nextBatchIndex,
           row.eventProgress,
@@ -400,19 +627,31 @@ final class HistoryTransferCoordinator {
         ),
         _ => throw const _CorruptTransfer(),
       };
-      await (database.update(
-        database.historyTransfers,
-      )..where((transfer) => transfer.transferId.equals(transferId))).write(
-        HistoryTransfersCompanion(
-          manifestCiphertext: Value(
-            Uint8List.fromList(utf8.encode('opaque-transfer-v1')),
-          ),
-          nextBatchIndex: Value(nextBatch),
-          eventProgress: Value(nextProgress),
-          state: Value(nextState.index),
-          updatedAt: Value(DateTime.now().toUtc()),
-        ),
-      );
+      await database.writeTransaction(() async {
+        await (database.update(database.historyTransfers)..where(
+              (transfer) =>
+                  transfer.transferId.equals(transferId) &
+                  transfer.nextBatchIndex.equals(row.nextBatchIndex),
+            ))
+            .write(
+              HistoryTransfersCompanion(
+                manifestCiphertext: Value(
+                  Uint8List.fromList(utf8.encode('opaque-transfer-v1')),
+                ),
+                nextBatchIndex: Value(nextBatch),
+                eventProgress: Value(nextProgress),
+                state: Value(nextState.index),
+                updatedAt: Value(DateTime.now().toUtc()),
+              ),
+            );
+        if (terminal) {
+          await (database.delete(database.localPreferences)..where(
+                (item) =>
+                    item.preferenceKey.like('${_snapshotPrefix(transferId)}%'),
+              ))
+              .go();
+        }
+      });
       return Result.success(isFinal);
     } on Object {
       return const Result.failure(
@@ -440,6 +679,14 @@ final class HistoryTransferCoordinator {
     for (var i = 0; i < 32; i += 2)
       int.parse(value.substring(i, i + 2), radix: 16),
   ]);
+  String protocolUuidBytesToString(List<int> bytes) {
+    final hex = _hex(bytes);
+    return '${hex.substring(0, 8)}-'
+        '${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-'
+        '${hex.substring(16, 20)}-'
+        '${hex.substring(20, 32)}';
+  }
 }
 
 final class _CorruptTransfer implements Exception {

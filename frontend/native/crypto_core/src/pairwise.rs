@@ -55,6 +55,7 @@ pub(crate) const OP_SEAL_GROUP_CONTROL: u32 = 18;
 pub(crate) const OP_OPEN_GROUP_CONTROL: u32 = 19;
 pub(crate) const OP_SEAL_ROOM_CONTROL: u32 = 20;
 pub(crate) const OP_OPEN_ROOM_CONTROL: u32 = 21;
+pub(crate) const OP_INSPECT_UNVERIFIED_INITIAL_NOTICE: u32 = 22;
 pub(crate) const PAIRWISE_MAX_IO_BYTES: usize = 2 * 1024 * 1024;
 
 const REQUEST_MAGIC: &[u8; 8] = b"CPPWR001";
@@ -635,9 +636,9 @@ fn kdf_root(
 }
 
 fn chain_step(chain_key: &[u8; 32]) -> CryptoResult<(SecretBytes<32>, SecretBytes<32>)> {
-    let message_key = hmac_sha256(chain_key, &[0x01])?;
-    let next_chain = hmac_sha256(chain_key, &[0x02])?;
-    Ok((SecretBytes::new(message_key), SecretBytes::new(next_chain)))
+    let message_key = SecretBytes::new(hmac_sha256(chain_key, &[0x01])?);
+    let next_chain = SecretBytes::new(hmac_sha256(chain_key, &[0x02])?);
+    Ok((message_key, next_chain))
 }
 
 fn aead_material(message_key: &[u8; 32]) -> CryptoResult<(SecretBytes<32>, [u8; 24])> {
@@ -689,8 +690,8 @@ fn init_signature_input(
     recipient_device_id: &[u8; 16],
     header_prefix: &[u8],
     sender_block_prefix: &[u8],
-) -> CryptoResult<Vec<u8>> {
-    let mut output = Vec::new();
+) -> CryptoResult<Zeroizing<Vec<u8>>> {
+    let mut output = Zeroizing::new(Vec::new());
     output.extend_from_slice(INIT_AUTH_DOMAIN);
     push_frame(&mut output, &[PROTOCOL_VERSION])?;
     push_frame(&mut output, &[SUITE])?;
@@ -809,22 +810,35 @@ fn decrypt_envelope<P: CryptoProvider>(
     envelope: &Envelope<'_>,
     message_key: &[u8; 32],
 ) -> CryptoResult<Vec<u8>> {
+    let plaintext = decrypt_padded(provider, recipient_device_id, envelope, message_key)?;
+    Ok(unpad(&plaintext)?.to_vec())
+}
+
+fn decrypt_padded<P: CryptoProvider>(
+    provider: &P,
+    recipient_device_id: &[u8; 16],
+    envelope: &Envelope<'_>,
+    message_key: &[u8; 32],
+) -> CryptoResult<Zeroizing<Vec<u8>>> {
     let (key, nonce) = aead_material(message_key)?;
     let aad = envelope_aad(recipient_device_id, envelope.header_bytes)?;
-    let plaintext = provider.xchacha20poly1305_decrypt(&key, &nonce, envelope.ciphertext, &aad)?;
-    if plaintext.expose().len() < 4 {
+    Ok(provider
+        .xchacha20poly1305_decrypt(&key, &nonce, envelope.ciphertext, &aad)?
+        .into_zeroizing())
+}
+
+fn unpad(plaintext: &[u8]) -> CryptoResult<&[u8]> {
+    if plaintext.len() < 4 {
         return Err(CryptoError::AuthenticationFailed);
     }
-    let real_len = usize::try_from(u32::from_be_bytes(fixed(&plaintext.expose()[..4])?))
+    let real_len = usize::try_from(u32::from_be_bytes(fixed(&plaintext[..4])?))
         .map_err(|_| CryptoError::MalformedInput)?;
     let end = 4usize
         .checked_add(real_len)
         .ok_or(CryptoError::AuthenticationFailed)?;
-    let inner = plaintext
-        .expose()
+    plaintext
         .get(4..end)
-        .ok_or(CryptoError::AuthenticationFailed)?;
-    Ok(inner.to_vec())
+        .ok_or(CryptoError::AuthenticationFailed)
 }
 
 fn pqxdh_secret(ikm: &[u8]) -> CryptoResult<SecretBytes<32>> {
@@ -934,18 +948,18 @@ impl SenderBlock {
     }
 
     fn prefix_bytes(&self) -> Zeroizing<Vec<u8>> {
-        let mut output = Zeroizing::new(Vec::new());
+        let mut output = Zeroizing::new(Vec::with_capacity(SENDER_BLOCK_REPAIR_BYTES));
         output.push(1);
         output.extend_from_slice(&self.sender_user_id);
         output.extend_from_slice(&self.sender_device_id);
         output.extend_from_slice(&self.sender_ik_public);
         push_u32(&mut output, self.sender_registration_id);
         push_u32(&mut output, self.sender_bundle_version);
-        match self.repair {
+        match &self.repair {
             Some((old_session_id, token)) => {
                 output.push(1);
-                output.extend_from_slice(&old_session_id);
-                output.extend_from_slice(&token);
+                output.extend_from_slice(old_session_id);
+                output.extend_from_slice(token);
             }
             None => output.push(0),
         }
@@ -965,35 +979,22 @@ impl Drop for ProbeResult {
 }
 
 struct InitialSecrets {
-    dh3: [u8; 32],
-    dh4: Option<[u8; 32]>,
-    signed_pq: [u8; 32],
-    one_time_pq: Option<[u8; 32]>,
-}
-
-impl Drop for InitialSecrets {
-    fn drop(&mut self) {
-        self.dh3.zeroize();
-        if let Some(value) = self.dh4.as_mut() {
-            value.zeroize();
-        }
-        self.signed_pq.zeroize();
-        if let Some(value) = self.one_time_pq.as_mut() {
-            value.zeroize();
-        }
-    }
+    dh3: SecretBytes<32>,
+    dh4: Option<SecretBytes<32>>,
+    signed_pq: SecretBytes<32>,
+    one_time_pq: Option<SecretBytes<32>>,
 }
 
 impl InitialSecrets {
     fn anonymous_ikm(&self) -> Zeroizing<Vec<u8>> {
-        let mut output = Zeroizing::new(Vec::new());
-        output.extend_from_slice(&self.dh3);
-        if let Some(dh4) = self.dh4 {
-            output.extend_from_slice(&dh4);
+        let mut output = Zeroizing::new(Vec::with_capacity(4 * 32));
+        output.extend_from_slice(self.dh3.expose());
+        if let Some(dh4) = &self.dh4 {
+            output.extend_from_slice(dh4.expose());
         }
-        output.extend_from_slice(&self.signed_pq);
-        if let Some(one_time_pq) = self.one_time_pq {
-            output.extend_from_slice(&one_time_pq);
+        output.extend_from_slice(self.signed_pq.expose());
+        if let Some(one_time_pq) = &self.one_time_pq {
+            output.extend_from_slice(one_time_pq.expose());
         }
         output
     }
@@ -1018,11 +1019,7 @@ fn responder_initial_secrets<P: CryptoProvider>(
         let key = device
             .classical_one_time(header.one_time_prekey_id)
             .ok_or(CryptoError::AuthenticationFailed)?;
-        Some(
-            *provider
-                .x25519_shared(&SecretBytes::new(key.secret), &header.ephemeral_public)?
-                .expose(),
-        )
+        Some(provider.x25519_shared(&SecretBytes::new(key.secret), &header.ephemeral_public)?)
     } else {
         None
     };
@@ -1038,18 +1035,14 @@ fn responder_initial_secrets<P: CryptoProvider>(
             .pq_one_time_ciphertext
             .as_ref()
             .ok_or(CryptoError::MalformedInput)?;
-        Some(
-            *provider
-                .mlkem768_decapsulate(&SecretBytes::new(key.secret), ciphertext)?
-                .expose(),
-        )
+        Some(provider.mlkem768_decapsulate(&SecretBytes::new(key.secret), ciphertext)?)
     } else {
         None
     };
     Ok(InitialSecrets {
-        dh3: *dh3.expose(),
+        dh3,
         dh4,
-        signed_pq: *signed_pq_secret.expose(),
+        signed_pq: signed_pq_secret,
         one_time_pq,
     })
 }
@@ -1082,7 +1075,7 @@ fn probe_initial<P: CryptoProvider>(
         return Err(CryptoError::AuthenticationFailed);
     }
     let envelope_hash = provider.sha256(envelope_bytes)?;
-    let mut token_input = Vec::new();
+    let mut token_input = Zeroizing::new(Vec::with_capacity(56 + plaintext.expose().len()));
     token_input.extend_from_slice(PROBE_MAGIC);
     token_input.extend_from_slice(recipient_device_id);
     token_input.extend_from_slice(&envelope_hash);
@@ -1663,6 +1656,7 @@ pub(crate) fn operation_with_provider<P: CryptoProvider>(
         OP_SEAL_GROUP_CONTROL => operation_seal_group_control(provider, operation, &mut reader),
         OP_OPEN_GROUP_CONTROL => operation_open_group_control(provider, operation, &mut reader),
         OP_SEAL_ROOM_CONTROL => operation_seal_room_control(provider, operation, &mut reader),
+        OP_INSPECT_UNVERIFIED_INITIAL_NOTICE => operation_inspect_notice(provider, &mut reader),
         OP_OPEN_ROOM_CONTROL => operation_open_room_control(provider, operation, &mut reader),
         _ => Err(CryptoError::UnsupportedOperation),
     }
@@ -2208,18 +2202,17 @@ fn operation_consume_repair<P: CryptoProvider>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn accept_initial<P: CryptoProvider>(
+fn authenticate_initial<P: CryptoProvider>(
     provider: &P,
-    mut device: DeviceState,
-    recipient_device_id: [u8; 16],
+    device: &DeviceState,
+    recipient_device_id: &[u8; 16],
     envelope_bytes: &[u8],
-    supplied_probe_token: [u8; 32],
+    envelope: &Envelope<'_>,
+    supplied_probe_token: &[u8; 32],
     sender: &AuthenticatedSenderProjection,
-    existing_primary_state_bytes: &[u8],
-    replaced_state_bytes: &[u8],
-) -> CryptoResult<AcceptedInitial> {
-    let probe = probe_initial(provider, &device, &recipient_device_id, envelope_bytes)?;
-    if !bool::from(probe.probe_token.ct_eq(&supplied_probe_token))
+) -> CryptoResult<ProbeResult> {
+    let probe = probe_initial(provider, device, recipient_device_id, envelope_bytes)?;
+    if !bool::from(probe.probe_token.ct_eq(supplied_probe_token))
         || probe.sender.sender_user_id != sender.user_id
         || probe.sender.sender_device_id != sender.device_id
         || probe.sender.sender_ik_public != sender.ik_public
@@ -2229,11 +2222,10 @@ fn accept_initial<P: CryptoProvider>(
         // the authenticated live-set IK and the init signature are. Accept an
         // older nonzero sender version, but never a claimed future version.
         || probe.sender.sender_bundle_version > sender.bundle_version
-        || sender.device_id == recipient_device_id
+        || &sender.device_id == recipient_device_id
     {
         return Err(CryptoError::AuthenticationFailed);
     }
-    let envelope = Envelope::parse(envelope_bytes)?;
     let RatchetHeader::Initial(header) = &envelope.header else {
         return Err(CryptoError::StateViolation);
     };
@@ -2244,13 +2236,127 @@ fn accept_initial<P: CryptoProvider>(
         .ok_or(CryptoError::MalformedInput)?;
     let header_prefix = &envelope.header_bytes[..prefix_len];
     let sender_prefix = probe.sender.prefix_bytes();
-    let signature_input =
-        init_signature_input(&recipient_device_id, header_prefix, &sender_prefix)?;
+    let signature_input = init_signature_input(recipient_device_id, header_prefix, &sender_prefix)?;
     provider.ed25519_verify(
         &sender.device_signing_public(),
         &signature_input,
         &probe.sender.init_signature,
     )?;
+
+    Ok(probe)
+}
+
+struct FirstReceiveKeys {
+    root_key: SecretBytes<32>,
+    message_key: SecretBytes<32>,
+    next_receiving_chain: SecretBytes<32>,
+}
+
+fn first_receive_keys<P: CryptoProvider>(
+    provider: &P,
+    device: &DeviceState,
+    header: &InitialHeader,
+    sender: &AuthenticatedSenderProjection,
+) -> CryptoResult<FirstReceiveKeys> {
+    let signed_classical = device
+        .signed_classical(header.signed_prekey_id)
+        .ok_or(CryptoError::AuthenticationFailed)?;
+    let initial_secrets = responder_initial_secrets(provider, device, header)?;
+    let dh1 = provider.x25519_shared(
+        &SecretBytes::new(signed_classical.secret),
+        &sender.identity_public(),
+    )?;
+    let dh2 = provider.x25519_shared(
+        &SecretBytes::new(device.identity_secret),
+        &header.ephemeral_public,
+    )?;
+    let mut pqxdh_ikm = Zeroizing::new(Vec::with_capacity(7 * 32));
+    pqxdh_ikm.extend_from_slice(&[0xff; 32]);
+    pqxdh_ikm.extend_from_slice(dh1.expose());
+    pqxdh_ikm.extend_from_slice(dh2.expose());
+    pqxdh_ikm.extend_from_slice(initial_secrets.dh3.expose());
+    if let Some(dh4) = &initial_secrets.dh4 {
+        pqxdh_ikm.extend_from_slice(dh4.expose());
+    }
+    pqxdh_ikm.extend_from_slice(initial_secrets.signed_pq.expose());
+    if let Some(one_time_pq) = &initial_secrets.one_time_pq {
+        pqxdh_ikm.extend_from_slice(one_time_pq.expose());
+    }
+    let shared_secret = pqxdh_secret(&pqxdh_ikm)?;
+    let ratchet_dh = provider.x25519_shared(
+        &SecretBytes::new(signed_classical.secret),
+        &header.ratchet_public,
+    )?;
+    let (root_key, receiving_chain) = kdf_root(shared_secret.expose(), ratchet_dh.expose())?;
+    let (message_key, next_receiving_chain) = chain_step(receiving_chain.expose())?;
+    Ok(FirstReceiveKeys {
+        root_key,
+        message_key,
+        next_receiving_chain,
+    })
+}
+
+fn operation_inspect_notice<P: CryptoProvider>(
+    provider: &P,
+    reader: &mut Reader<'_>,
+) -> CryptoResult<Vec<u8>> {
+    let device_bytes = reader.framed()?;
+    let day = reader.u32()?;
+    let device_id = reader.array()?;
+    let recipient = reader.array()?;
+    let wire = reader.framed()?;
+    let token = reader.array()?;
+    let sender = AuthenticatedSenderProjection::parse(reader.framed()?)?;
+    let signing_public = reader.array()?;
+    finish(reader)?;
+    let device = decode_device_state(provider, device_bytes, day)?;
+    if device.user_id != recipient {
+        return Err(CryptoError::AuthenticationFailed);
+    }
+    let envelope = Envelope::parse(wire)?;
+    authenticate_initial(
+        provider, &device, &device_id, wire, &envelope, &token, &sender,
+    )?;
+    let RatchetHeader::Initial(header) = &envelope.header else {
+        return Err(CryptoError::StateViolation);
+    };
+    let keys = first_receive_keys(provider, &device, header, &sender)?;
+    let plaintext = decrypt_padded(provider, &device_id, &envelope, keys.message_key.expose())?;
+    let inner = unpad(&plaintext)?;
+    let mut output = output_prefix(OP_INSPECT_UNVERIFIED_INITIAL_NOTICE, OUTCOME_OK)?;
+    if crate::contact_control::is_signed_notice(inner, &sender.user_id, &recipient, &signing_public)
+    {
+        output.push(1);
+        output.extend_from_slice(inner);
+    } else {
+        output.push(0);
+    }
+    Ok(output)
+}
+
+fn accept_initial<P: CryptoProvider>(
+    provider: &P,
+    mut device: DeviceState,
+    recipient_device_id: [u8; 16],
+    envelope_bytes: &[u8],
+    supplied_probe_token: [u8; 32],
+    sender: &AuthenticatedSenderProjection,
+    existing_primary_state_bytes: &[u8],
+    replaced_state_bytes: &[u8],
+) -> CryptoResult<AcceptedInitial> {
+    let envelope = Envelope::parse(envelope_bytes)?;
+    let probe = authenticate_initial(
+        provider,
+        &device,
+        &recipient_device_id,
+        envelope_bytes,
+        &envelope,
+        &supplied_probe_token,
+        sender,
+    )?;
+    let RatchetHeader::Initial(header) = &envelope.header else {
+        return Err(CryptoError::StateViolation);
+    };
 
     let replaced_session_id = match probe.sender.repair.as_ref() {
         Some((old_session_id, repair_token)) => {
@@ -2296,34 +2402,11 @@ fn accept_initial<P: CryptoProvider>(
     let signed_classical = device
         .signed_classical(header.signed_prekey_id)
         .ok_or(CryptoError::AuthenticationFailed)?;
-    let initial_secrets = responder_initial_secrets(provider, &device, header)?;
-    let dh1 = provider.x25519_shared(
-        &SecretBytes::new(signed_classical.secret),
-        &sender.identity_public(),
-    )?;
-    let dh2 = provider.x25519_shared(
-        &SecretBytes::new(device.identity_secret),
-        &header.ephemeral_public,
-    )?;
-    let mut pqxdh_ikm = Zeroizing::new(Vec::new());
-    pqxdh_ikm.extend_from_slice(&[0xff; 32]);
-    pqxdh_ikm.extend_from_slice(dh1.expose());
-    pqxdh_ikm.extend_from_slice(dh2.expose());
-    pqxdh_ikm.extend_from_slice(&initial_secrets.dh3);
-    if let Some(dh4) = initial_secrets.dh4 {
-        pqxdh_ikm.extend_from_slice(&dh4);
-    }
-    pqxdh_ikm.extend_from_slice(&initial_secrets.signed_pq);
-    if let Some(one_time_pq) = initial_secrets.one_time_pq {
-        pqxdh_ikm.extend_from_slice(&one_time_pq);
-    }
-    let shared_secret = pqxdh_secret(&pqxdh_ikm)?;
-    let ratchet_dh = provider.x25519_shared(
-        &SecretBytes::new(signed_classical.secret),
-        &header.ratchet_public,
-    )?;
-    let (root_key, receiving_chain) = kdf_root(shared_secret.expose(), ratchet_dh.expose())?;
-    let (message_key, next_receiving_chain) = chain_step(receiving_chain.expose())?;
+    let FirstReceiveKeys {
+        root_key,
+        message_key,
+        next_receiving_chain,
+    } = first_receive_keys(provider, &device, header, sender)?;
     let inner = decrypt_envelope(
         provider,
         &recipient_device_id,
@@ -2548,6 +2631,118 @@ mod tests {
         let alice = decode_device_state(&provider, &alice_package, DAY).unwrap();
         let bob = decode_device_state(&provider, &bob_package, DAY).unwrap();
         (alice_package, alice, bob_package, bob)
+    }
+
+    fn signed_notice(signer: &[u8; 16], subject: &[u8; 16]) -> Vec<u8> {
+        let master = [0x45; 32];
+        let mut transcript = b"chat:v1:user-signing-attestation".to_vec();
+        for field in [signer.as_slice(), subject.as_slice(), &master] {
+            push_frame(&mut transcript, field).unwrap();
+        }
+        let signature = RustCryptoProvider::default()
+            .ed25519_sign(&SecretBytes::new([0x12; 32]), &transcript)
+            .unwrap();
+        [
+            b"CPCTV001\x03\x00\x01".as_slice(),
+            signer,
+            subject,
+            &master,
+            &signature,
+            &[1],
+        ]
+        .concat()
+    }
+
+    #[test]
+    #[allow(
+        clippy::manual_assert_eq,
+        reason = "Keep opened payloads out of failure logs."
+    )]
+    fn non_committing_notice_inspection() {
+        let (_, alice, bob_package, bob) = devices();
+        let provider = RustCryptoProvider::default();
+        let public = SigningKey::from_bytes(&[0x12; 32])
+            .verifying_key()
+            .to_bytes();
+        let bundle =
+            PeerBundle::parse(&claimed_bundle(&bob_package, BOB_DEVICE, [0x52; 32], true)).unwrap();
+        let projection = sender_projection(&alice, &ALICE_DEVICE);
+        let valid = signed_notice(&ALICE_USER, &BOB_USER);
+        let mut bad_signature = valid.clone();
+        bad_signature[75] ^= 1;
+        let mut flags = valid.clone();
+        flags[139] = 2;
+        for (plain, present) in [
+            (valid.clone(), true),
+            (signed_notice(&[0x55; 16], &BOB_USER), false),
+            (signed_notice(&ALICE_USER, &[0x55; 16]), false),
+            (bad_signature, false),
+            (flags, false),
+            ([valid.as_slice(), &[0]].concat(), false),
+            (valid[..139].to_vec(), false),
+            (b"CPAEV001 ordinary message".to_vec(), false),
+            (b"CPGSV001 group control".to_vec(), false),
+        ] {
+            let classical = &bob.classical_one_time[0];
+            let pq = &bob.pq_one_time[0];
+            let (_, envelope) = initiate(
+                &fixed_provider(13, 100_000),
+                &alice,
+                ALICE_DEVICE,
+                BOB_DEVICE,
+                &bundle,
+                Some(OptionalClassicalPrekey {
+                    id: classical.id,
+                    public: classical.public,
+                }),
+                Some(OptionalPqPrekey {
+                    id: pq.id,
+                    public: pq.public,
+                }),
+                &[],
+                &plain,
+                0,
+            )
+            .unwrap();
+            let probe = probe_initial(&provider, &bob, &BOB_DEVICE, &envelope).unwrap();
+            let mut request = Zeroizing::new(REQUEST_MAGIC.to_vec());
+            push_frame(&mut request, &bob_package).unwrap();
+            push_u32(&mut request, DAY);
+            request.extend(BOB_DEVICE);
+            request.extend(BOB_USER);
+            push_frame(&mut request, &envelope).unwrap();
+            let token_offset = request.len();
+            request.extend(probe.probe_token);
+            push_frame(&mut request, &projection).unwrap();
+            request.extend(public);
+            let op = OP_INSPECT_UNVERIFIED_INITIAL_NOTICE;
+            let mut expected = output_prefix(op, OUTCOME_OK).unwrap();
+            expected.push(u8::from(present));
+            if present {
+                expected.extend_from_slice(&plain);
+            }
+            assert!(operation(op, &request).unwrap() == expected);
+            request[token_offset] ^= 1;
+            assert!(matches!(
+                operation(op, &request),
+                Err(CryptoError::AuthenticationFailed)
+            ));
+            let accepted = accept_initial(
+                &provider,
+                decode_device_state(&provider, &bob_package, DAY).unwrap(),
+                BOB_DEVICE,
+                &envelope,
+                probe.probe_token,
+                &AuthenticatedSenderProjection::parse(&projection).unwrap(),
+                &[],
+                &[],
+            )
+            .unwrap();
+            assert!(accepted.inner == plain);
+            assert!(
+                accepted.consumed_classical_id == classical.id && accepted.consumed_pq_id == pq.id
+            );
+        }
     }
 
     #[test]

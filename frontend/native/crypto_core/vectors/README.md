@@ -14,6 +14,13 @@ regression evidence only and proves nothing about conformance or
 interoperability. Each section below states which kind it is. Never cite a
 project vector as external validation.
 
+## `contact-control-v1.json` — contact control project vectors
+
+The fixture transcribes the inputs and expected wire bytes in
+[Contacts and trust §§4.8 and 6.6](../../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#66-golden-vectors).
+The native codec and Dart binding tests use the same checked-in bytes for
+regression coverage. Both kind-3 signatures use the enrollment verifier.
+
 ## `pairwise-v1.json` — pairwise protocol vectors
 
 `pairwise-v1.json` freezes the byte-level hybrid composition and Double

@@ -5,6 +5,7 @@ import 'package:communication_platform/app/dependencies/local_storage_providers.
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/devices/infrastructure/device_log_gossip_coordinator.dart';
 import 'package:communication_platform/features/devices/infrastructure/drift_linked_device_repository.dart';
 import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
@@ -169,10 +170,13 @@ final pairwiseFanoutCoordinatorProvider =
       final authentication = await ref.watch(
         peerAuthenticationServiceProvider.future,
       );
+      final contacts = await ref.watch(contactLocalProvider.future);
       return PairwiseFanoutCoordinator(
         store: DriftPairwiseTransportStore(
           database,
           config: ref.watch(serverConfigSnapshotProvider),
+          identityCrypto: ref.watch(identityCryptoProvider),
+          clock: ref.watch(timeSourceProvider),
         ),
         liveDevices: ContactPairwiseLiveDeviceResolverAdapter(
           delegate: authentication,
@@ -186,6 +190,9 @@ final pairwiseFanoutCoordinatorProvider =
           ref.watch(pairwiseSessionCryptoProvider),
         ),
         clock: ref.watch(timeSourceProvider),
+        isDirectMutual: (userId) async =>
+            (await contacts.readDirectConversationTrustState(userId)) ==
+            DirectConversationTrustState.mutual,
       );
     });
 
@@ -219,6 +226,7 @@ final sendConversationEventsProvider =
       scope,
     ) async {
       final database = await ref.watch(localDatabaseProvider.future);
+      final contacts = await ref.watch(contactLocalProvider.future);
       return SendConversationEvents(
         repository: DriftConversationDomainRepository(database),
         protocol: ref.watch(applicationProtocolProvider),
@@ -229,6 +237,11 @@ final sendConversationEventsProvider =
         attachments: ref.watch(attachmentSweepProvider),
         // A group's delete of another member's message, and its pin, go out
         // only when the roster's roles allow them (ADR-096 D5, D6).
+        isBlocked: (userId) async =>
+            (await contacts.readBlockedPeer(userId))?.blocked ?? false,
+        isDirectMutual: (userId) async =>
+            (await contacts.readDirectConversationTrustState(userId)) ==
+            DirectConversationTrustState.mutual,
         groupModeration: GroupRosterMessageModeration(
           DriftGroupRepository(database),
         ),

@@ -14,6 +14,7 @@ import 'package:communication_platform/features/authentication/presentation/sess
 import 'package:communication_platform/features/bootstrap/application/bootstrap_flow.dart';
 import 'package:communication_platform/features/bootstrap/domain/bootstrap_model.dart';
 import 'package:communication_platform/features/bootstrap/presentation/bootstrap_page.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_profile_page.dart';
 import 'package:communication_platform/features/contacts/presentation/contacts_new_page.dart';
 import 'package:communication_platform/features/contacts/presentation/edit_profile_page.dart';
@@ -173,7 +174,12 @@ GoRouter createAppRouter({
         pageBuilder: (context, state) => fullScreen(
           context,
           state,
-          ContactProfilePage(userId: state.pathParameters['userId']!),
+          ContactProfilePage(
+            userId: state.pathParameters['userId']!,
+            lookup: state.extra is DirectoryUser
+                ? state.extra as DirectoryUser
+                : null,
+          ),
         ),
         routes: [
           GoRoute(

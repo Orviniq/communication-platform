@@ -1,8 +1,16 @@
+import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
+import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
-import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
+    hide BlockedPeers, CarriedOverConfirmations, ContactEntries;
+import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_application_event_projector.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_transport_store.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_volatile_store.dart';
@@ -17,6 +25,8 @@ final class DriftPairwiseTransportStore
   const DriftPairwiseTransportStore(
     this.database, {
     this.config = const FixedServerConfig.fallback(),
+    this.identityCrypto,
+    this.clock,
     this.maximumOutboxTargets = 50000,
     this.maximumReplayMarkers = 50000,
     this.maximumOpenedPayloads = 10000,
@@ -34,6 +44,8 @@ final class DriftPairwiseTransportStore
   /// a sealed target whose length is off-bucket is one the upload route would
   /// refuse with `400 bad_bucket`, so it must not reach the outbox.
   final ServerConfigSnapshot config;
+  final IdentityCryptoPort? identityCrypto;
+  final TimeSource? clock;
 
   static const int maximumSkippedKeysPerSession = 2000;
   static const int maximumSkippedKeysPerAccount = 20000;
@@ -335,6 +347,74 @@ final class DriftPairwiseTransportStore
     }
   }
 
+  Future<void> stageOwnControlInsideTransaction({
+    required String eventId,
+    required String currentUserId,
+    required String currentDeviceId,
+    required Uint8List bytes,
+  }) => stageControlInsideTransaction(
+    operationId: 'contact-control:$eventId',
+    eventId: eventId,
+    currentUserId: currentUserId,
+    currentDeviceId: currentDeviceId,
+    peerUserId: currentUserId,
+    bytes: bytes,
+  );
+
+  Future<void> stageControlInsideTransaction({
+    String? operationId,
+    required String eventId,
+    required String currentUserId,
+    required String currentDeviceId,
+    required String peerUserId,
+    required Uint8List bytes,
+  }) => _stageSendPreparation(
+    operationId: operationId ?? 'contact-control:$eventId',
+    eventId: eventId,
+    currentUserId: currentUserId,
+    currentDeviceId: currentDeviceId,
+    peerUserId: peerUserId,
+    openedLocalPayload: bytes,
+  );
+
+  Future<void> _stageSendPreparation({
+    required String operationId,
+    required String eventId,
+    required String currentUserId,
+    required String currentDeviceId,
+    required String peerUserId,
+    required Uint8List openedLocalPayload,
+  }) async {
+    if (await _tableCount(database.pairwiseLocalApplications) >=
+            maximumLocalApplications ||
+        await _tableCount(database.pendingSendPreparations) >=
+            maximumPendingSendPreparations) {
+      throw const _PairwiseCapacity();
+    }
+    await database
+        .into(database.pairwiseLocalApplications)
+        .insert(
+          PairwiseLocalApplicationsCompanion.insert(
+            operationId: operationId,
+            eventId: eventId,
+            localDeviceId: currentDeviceId.toLowerCase(),
+            openedOpaquePayload: openedLocalPayload,
+            applicationApplied: const Value(true),
+          ),
+        );
+    await database
+        .into(database.pendingSendPreparations)
+        .insert(
+          PendingSendPreparationsCompanion.insert(
+            operationId: operationId,
+            eventId: eventId,
+            localUserId: currentUserId.toLowerCase(),
+            localDeviceId: currentDeviceId.toLowerCase(),
+            peerUserId: peerUserId.toLowerCase(),
+          ),
+        );
+  }
+
   @override
   Future<Result<void>> commitLocalEcho({
     required String operationId,
@@ -362,6 +442,22 @@ final class DriftPairwiseTransportStore
     }
     try {
       await database.writeTransaction(() async {
+        if (applicationEvent.conversationKind ==
+                ConversationKind.direct.index &&
+            peerUserId.toLowerCase() != currentUserId.toLowerCase()) {
+          final contacts = DriftContactRepository(
+            database,
+            crypto: identityCrypto,
+            clock: clock?.now,
+          );
+          final blocked = identityCrypto != null
+              ? (await contacts.readDirectConversationTrustState(peerUserId)) !=
+                    DirectConversationTrustState.mutual
+              : (await contacts.readBlockedPeer(peerUserId))?.blocked == true;
+          if (blocked) {
+            throw const _PairwiseBlocked();
+          }
+        }
         final existing =
             await (database.select(database.pairwiseLocalApplications)
                   ..where((row) => row.operationId.equals(operationId)))
@@ -378,43 +474,23 @@ final class DriftPairwiseTransportStore
           }
           return;
         }
-        if (await _tableCount(database.pairwiseLocalApplications) >=
-                maximumLocalApplications ||
-            await _tableCount(database.pendingSendPreparations) >=
-                maximumPendingSendPreparations) {
-          throw const _PairwiseCapacity();
-        }
-        await database
-            .into(database.pairwiseLocalApplications)
-            .insert(
-              PairwiseLocalApplicationsCompanion.insert(
-                operationId: operationId,
-                eventId: eventId,
-                localDeviceId: currentDeviceId.toLowerCase(),
-                openedOpaquePayload: openedLocalPayload,
-                applicationApplied: const Value(true),
-              ),
-            );
-        // Written before the projection, because the projection reads it. A
-        // message whose recipients are still owed is not a message that stayed
-        // on this device, and the row saying so has to exist by the time the
-        // projector decides what to tell the user.
-        await database
-            .into(database.pendingSendPreparations)
-            .insert(
-              PendingSendPreparationsCompanion.insert(
-                operationId: operationId,
-                eventId: eventId,
-                localUserId: currentUserId.toLowerCase(),
-                localDeviceId: currentDeviceId.toLowerCase(),
-                peerUserId: peerUserId.toLowerCase(),
-              ),
-            );
+        await _stageSendPreparation(
+          operationId: operationId,
+          eventId: eventId,
+          currentUserId: currentUserId,
+          currentDeviceId: currentDeviceId,
+          peerUserId: peerUserId,
+          openedLocalPayload: openedLocalPayload,
+        );
         await DriftApplicationEventProjector(
           database,
         ).applyInsideTransaction(applicationEvent);
       });
       return const Result.success(null);
+    } on _PairwiseBlocked {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
     } on _PairwiseConflict {
       return const Result.failure(
         ValidationFailure(ValidationFailureKind.conflict),
@@ -660,31 +736,150 @@ final class DriftPairwiseTransportStore
               ),
               mode: InsertMode.insertOrIgnore,
             );
-        await database
-            .into(database.pairwiseOpenedPayloads)
-            .insert(
-              PairwiseOpenedPayloadsCompanion.insert(
-                envelopeId: commit.envelopeId,
-                opaqueEventId: commit.opaqueEventId,
-                senderUserId: commit.senderUserId,
-                senderDeviceId: commit.senderDeviceId.toLowerCase(),
-                sessionId: commit.sessionTransition.sessionId,
-                replayMarker: commit.replayMarker,
-                openedOpaquePayload: commit.openedOpaquePayload,
-                applicationApplied: const Value(true),
-              ),
-            );
         final applicationEvent = commit.applicationEvent;
-        if (applicationEvent != null) {
+        final unsupported = commit.unsupportedApplicationEvent;
+        final contacts = DriftContactRepository(
+          database,
+          crypto: identityCrypto,
+          clock: clock?.now,
+        );
+        final discard =
+            commit.discardOpenedPayload ||
+            ((applicationEvent?.conversationKind ==
+                        ConversationKind.direct.index ||
+                    unsupported != null) &&
+                (await contacts.readBlockedPeer(
+                      commit.senderUserId,
+                    ))?.blocked ==
+                    true);
+        if (!discard) {
+          await database
+              .into(database.pairwiseOpenedPayloads)
+              .insert(
+                PairwiseOpenedPayloadsCompanion.insert(
+                  envelopeId: commit.envelopeId,
+                  opaqueEventId: commit.opaqueEventId,
+                  senderUserId: commit.senderUserId,
+                  senderDeviceId: commit.senderDeviceId.toLowerCase(),
+                  sessionId: commit.sessionTransition.sessionId,
+                  replayMarker: commit.replayMarker,
+                  openedOpaquePayload: commit.openedOpaquePayload,
+                  applicationApplied: const Value(true),
+                ),
+              );
+        }
+        if (!discard && applicationEvent != null) {
           await DriftApplicationEventProjector(
             database,
           ).applyInsideTransaction(applicationEvent);
         }
-        final unsupported = commit.unsupportedApplicationEvent;
-        if (unsupported != null) {
+        if (!discard && unsupported != null) {
           await DriftApplicationEventProjector(
             database,
           ).retainUnsupportedInsideTransaction(unsupported);
+        }
+        switch (commit.contactControl) {
+          case ContactEntries(:final records):
+            await contacts.applyContactEntryRecordsInsideTransaction(
+              records,
+              ownUserId: commit.senderUserId,
+            );
+          case BlockedPeers(:final records):
+            await contacts.applyBlockedPeerRecordsInsideTransaction(
+              records,
+              ownUserId: commit.senderUserId,
+            );
+          case MasterVerificationNoticeRecord():
+            switch (commit.contactControlPlan) {
+              case OwnDeviceVerificationCommitPlan(
+                :final peerUserId,
+                :final isVerified,
+                :final identity,
+                :final confirmedMasterPublic,
+                :final attestation,
+                :final etag,
+                :final peerStateEtag,
+                :final identityEtag,
+                :final logHeadSequence,
+                :final logHeadHash,
+              ):
+                await contacts.applyOwnDeviceVerificationInsideTransaction(
+                  trust: ContactTrustRecord(
+                    userId: peerUserId,
+                    state: isVerified
+                        ? ContactTrustState.verified
+                        : ContactTrustState.masterKeyChanged,
+                    identity: identity,
+                    confirmedMasterPublic: confirmedMasterPublic,
+                    attestation: attestation,
+                    etag: etag,
+                    peerStateEtag: peerStateEtag,
+                    identityEtag: identityEtag,
+                    logHeadSequence: logHeadSequence,
+                    logHeadHash: logHeadHash,
+                  ),
+                );
+              case StoreVerificationClaimPlan(
+                :final peerUserId,
+                :final signerUserId,
+                :final subjectMasterPublic,
+                :final signature,
+                :final rawNoticeBytes,
+                :final replyRequested,
+                :final receivedAtMs,
+                :final fromSnapshot,
+              ):
+                await contacts.storeVerificationClaimInsideTransaction(
+                  PeerVerificationClaim(
+                    peerUserId: peerUserId,
+                    signerUserId: signerUserId,
+                    subjectMasterPublic: subjectMasterPublic,
+                    signature: signature,
+                    rawNoticeBytes: rawNoticeBytes,
+                    replyRequested: replyRequested,
+                    receivedAtMs: receivedAtMs,
+                    fromSnapshot: fromSnapshot,
+                  ),
+                );
+              default:
+                if (!commit.discardOpenedPayload) {
+                  throw const _PairwiseIntegrity();
+                }
+            }
+          case ProtocolNoticeRecord():
+            if (commit.contactControlPlan case RecordProtocolNoticePlan(
+              :final peerUserId,
+              :final version,
+            )) {
+              await contacts.recordProtocolNoticeInsideTransaction(
+                peerUserId: peerUserId,
+                version: version,
+              );
+            } else if (!commit.discardOpenedPayload) {
+              throw const _PairwiseIntegrity();
+            }
+          case CarriedOverConfirmations():
+            if (commit.contactControlPlan
+                case StoreCarriedOverConfirmationsPlan(:final records)) {
+              if (records.isNotEmpty) {
+                await contacts.storeCarriedOverConfirmationsInsideTransaction([
+                  for (final record in records)
+                    CarriedOverConfirmation(
+                      peerUserId: protocolUuidString(record.peerUserId),
+                      peerMasterPublic: record.peerMasterPublic,
+                      ownMasterPublic: record.ownMasterPublic,
+                    ),
+                ]);
+              }
+            } else if (!commit.discardOpenedPayload) {
+              throw const _PairwiseIntegrity();
+            }
+          case PrivacySettingsRecord():
+            if (!commit.discardOpenedPayload) {
+              throw const _PairwiseIntegrity();
+            }
+          case null:
+            break;
         }
         await _commitDeviceControl(commit);
         await additionalCommit?.call();
@@ -1975,6 +2170,10 @@ final class _PairwiseConflict implements Exception {
 /// volatile open, which is dropped either way; a durable receive retries it.
 final class _PairwiseDeviceStateHeld extends _PairwiseConflict {
   const _PairwiseDeviceStateHeld();
+}
+
+final class _PairwiseBlocked implements Exception {
+  const _PairwiseBlocked();
 }
 
 final class _PairwiseCapacity implements Exception {

@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
+
 /// Frozen Android v1 native pairwise-operation registry.
 ///
 /// Dart treats the operation payload and returned state as opaque. The reviewed Rust
@@ -22,7 +24,8 @@ enum PairwiseCryptoOperation {
   sealGroupControl(18),
   openGroupControl(19),
   sealRoomControl(20),
-  openRoomControl(21);
+  openRoomControl(21),
+  inspectUnverifiedInitialNotice(22);
 
   const PairwiseCryptoOperation(this.wireValue);
 
@@ -43,7 +46,9 @@ final class PairwiseCryptoResponse {
   final PairwiseCryptoOutcome outcome;
   final Uint8List body;
 
-  bool get mutatesState => outcome == PairwiseCryptoOutcome.ok;
+  bool get mutatesState =>
+      outcome == PairwiseCryptoOutcome.ok &&
+      operation != PairwiseCryptoOperation.inspectUnverifiedInitialNotice;
 
   @override
   String toString() =>
@@ -146,6 +151,18 @@ final class PairwiseInitialSenderProjection {
 
   @override
   String toString() => 'PairwiseInitialSenderProjection(<redacted>)';
+}
+
+final class UnverifiedInitialNoticeInspection {
+  UnverifiedInitialNoticeInspection(Uint8List? bytes)
+    : noticeBytes = bytes == null
+          ? null
+          : _copyExact(
+              bytes,
+              ContactControlProtocolV1.kind3NoticeLength,
+            ).asUnmodifiableView();
+
+  final Uint8List? noticeBytes;
 }
 
 sealed class PairwiseReceiveResult {

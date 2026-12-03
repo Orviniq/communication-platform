@@ -1,17 +1,25 @@
 import 'package:communication_platform/app/config/app_environment.dart';
 import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
+import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
+import 'package:communication_platform/core/result/failure.dart';
+import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/application/client_authentication_service.dart';
 import 'package:communication_platform/features/contacts/application/contact_services.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/dio_contact_repository.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_sync.dart';
 import 'package:communication_platform/features/contacts/infrastructure/fake_profile_ports.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
+import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
+import 'package:communication_platform/features/pairwise/infrastructure/pairwise_verification_notice_dispatcher.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final authenticatedRestClientProvider = Provider<DioRestClient>(
@@ -27,8 +35,89 @@ final contactRemoteProvider = Provider<DioContactRepository>(
 
 final contactLocalProvider = FutureProvider<ContactLocalPort>((ref) async {
   final database = await ref.watch(localDatabaseProvider.future);
-  return DriftContactRepository(database);
+  return DriftContactRepository(
+    database,
+    crypto: ref.watch(identityCryptoProvider),
+    clock: ref.watch(timeSourceProvider).now,
+  );
 });
+
+typedef ContactAccountScope = ({String userId, String deviceId});
+
+final contactSyncProvider =
+    FutureProvider.family<DriftContactSync, ContactAccountScope>((
+      ref,
+      scope,
+    ) async {
+      final database = await ref.watch(localDatabaseProvider.future);
+      return DriftContactSync(
+        database: database,
+        transport: DriftPairwiseTransportStore(
+          database,
+          config: ref.watch(serverConfigSnapshotProvider),
+        ),
+        crypto: ref.watch(contactControlCryptoProvider),
+        protocol: ref.watch(applicationProtocolProvider),
+        userId: scope.userId,
+        deviceId: scope.deviceId,
+      );
+    });
+
+final contactManagementProvider =
+    FutureProvider.family<ContactManagementService, ContactAccountScope>((
+      ref,
+      scope,
+    ) async {
+      final local = await ref.watch(contactLocalProvider.future);
+      return ContactManagementService(
+        local: local,
+        sync: await ref.watch(contactSyncProvider(scope).future),
+        userId: scope.userId,
+        deviceId: scope.deviceId,
+      );
+    });
+
+final sessionContactManagementProvider =
+    FutureProvider<ContactManagementService>((ref) async {
+      final userId = ref.watch(authenticationControllerProvider).userId;
+      if (userId == null) throw StateError('Contact session unavailable.');
+      final deviceId = await ref.watch(currentMessagingDeviceIdProvider.future);
+      return ref.watch(
+        contactManagementProvider((userId: userId, deviceId: deviceId)).future,
+      );
+    });
+
+final blockedPeerIdsProvider = StreamProvider.autoDispose<Set<String>>((
+  ref,
+) async* {
+  final database = await ref.watch(localDatabaseProvider.future);
+  yield* (database.select(database.blockedPeers)
+        ..where((row) => row.blocked.equals(true)))
+      .watch()
+      .map((rows) => {for (final row in rows) row.userId})
+      .distinct(setEquals);
+});
+
+final peerVerificationClaimsProvider =
+    StreamProvider.autoDispose<List<PeerVerificationClaim>>((ref) async* {
+      final database = await ref.watch(localDatabaseProvider.future);
+      yield* DriftContactRepository(
+        database,
+        crypto: ref.watch(identityCryptoProvider),
+        clock: ref.watch(timeSourceProvider).now,
+      ).watchAllVerificationClaims();
+    });
+
+final directPeerContactsProvider = StreamProvider.autoDispose
+    .family<List<ContactProjection>, String>((ref, sortedCsvIds) async* {
+      final ids = sortedCsvIds.split(',').where((id) => id.isNotEmpty).toSet();
+      if (ids.isEmpty) {
+        yield const <ContactProjection>[];
+        return;
+      }
+      final local = await ref.watch(contactLocalProvider.future);
+      yield* local.watchMemberContacts(ids);
+    });
 
 final profileProtectionProvider = Provider<ProfileProtectionPort>((ref) {
   final environment = ref.watch(appEnvironmentProvider);
@@ -89,27 +178,49 @@ final directoryServiceProvider = FutureProvider<DirectoryService>((ref) async {
   );
 });
 
-final peerAuthenticationServiceProvider =
-    FutureProvider<ClientAuthenticationService>((ref) async {
-      final local = await ref.watch(contactLocalProvider.future);
-      // Read through the container when a verification happens, not watched
-      // here: a database this provider never needed is not opened for it.
-      final container = ref.container;
-      return ClientAuthenticationService(
-        remote: ref.watch(contactRemoteProvider),
-        local: local,
-        crypto: ref.watch(identityCryptoProvider),
-        // A verification returns the peer's held first messages to
-        // inspection (ADR-093 D16).
-        verificationObserver: SyncHeldEnvelopeRelease(
-          store: () async => DriftSyncStore(
-            await container.read(localDatabaseProvider.future),
-            config: container.read(serverConfigSnapshotProvider),
-          ),
-          clock: ref.watch(timeSourceProvider),
+final FutureProvider<ClientAuthenticationService>
+peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
+  (ref) async {
+    final local = await ref.watch(contactLocalProvider.future);
+    // Read through the container when a verification happens, not watched
+    // here: a database this provider never needed is not opened for it.
+    final container = ref.container;
+    return ClientAuthenticationService(
+      remote: ref.watch(contactRemoteProvider),
+      local: local,
+      crypto: ref.watch(identityCryptoProvider),
+      // A verification returns the peer's held first messages to
+      // inspection (ADR-093 D16).
+      verificationObserver: SyncHeldEnvelopeRelease(
+        store: () async => DriftSyncStore(
+          await container.read(localDatabaseProvider.future),
+          config: container.read(serverConfigSnapshotProvider),
         ),
-      );
-    });
+        clock: ref.watch(timeSourceProvider),
+      ),
+      controlCrypto: ref.watch(contactControlCryptoProvider),
+      applicationProtocol: ref.watch(applicationProtocolProvider),
+      noticeDispatch: PairwiseVerificationNoticeDispatcher(
+        coordinator: () async {
+          final identity = await local.readLocalIdentity();
+          return switch (identity) {
+            Success(:final value) => await container.read(
+              pairwiseFanoutCoordinatorProvider((
+                userId: value.userId,
+                deviceId: value.deviceId,
+              )).future,
+            ),
+            FailureResult(:final failure) => throw StateError(
+              'Verification identity unavailable: ${failure.runtimeType}',
+            ),
+          };
+        },
+        local: local,
+      ),
+      clock: ref.watch(timeSourceProvider),
+    );
+  },
+);
 
 final profileServiceProvider = FutureProvider<ProfileService>((ref) async {
   final local = await ref.watch(contactLocalProvider.future);
@@ -136,3 +247,131 @@ final contactProvider = StreamProvider.autoDispose
       final local = await ref.watch(contactLocalProvider.future);
       yield* local.watchContact(userId);
     });
+
+final discoverabilityRemoteProvider =
+    Provider<AccountDiscoverabilityRemotePort>(
+      (ref) => ref.watch(contactRemoteProvider),
+    );
+
+final discoverabilityServiceProvider = Provider<AccountDiscoverabilityService>(
+  (ref) => AccountDiscoverabilityService(
+    remote: ref.watch(discoverabilityRemoteProvider),
+  ),
+);
+
+enum DiscoverabilityLoadStatus { unconfigured, loading, failed, ready }
+
+final class DiscoverabilityViewState {
+  const DiscoverabilityViewState._({
+    required this.status,
+    this.discoverable,
+    this.saving = false,
+    this.failure,
+  });
+
+  const DiscoverabilityViewState.unconfigured()
+    : this._(status: DiscoverabilityLoadStatus.unconfigured);
+
+  const DiscoverabilityViewState.loading()
+    : this._(status: DiscoverabilityLoadStatus.loading);
+
+  const DiscoverabilityViewState.failed(Failure failure)
+    : this._(status: DiscoverabilityLoadStatus.failed, failure: failure);
+
+  const DiscoverabilityViewState.ready({
+    required bool discoverable,
+    bool saving = false,
+  }) : this._(
+         status: DiscoverabilityLoadStatus.ready,
+         discoverable: discoverable,
+         saving: saving,
+       );
+
+  final DiscoverabilityLoadStatus status;
+  final bool? discoverable;
+  final bool saving;
+  final Failure? failure;
+}
+
+final discoverabilityControllerProvider =
+    NotifierProvider.autoDispose<
+      DiscoverabilityController,
+      DiscoverabilityViewState
+    >(DiscoverabilityController.new);
+
+base class DiscoverabilityController
+    extends Notifier<DiscoverabilityViewState> {
+  var _closed = false;
+  Future<void> _settled = Future<void>.value();
+
+  @visibleForTesting
+  Future<void> get settled => _settled;
+
+  @override
+  DiscoverabilityViewState build() {
+    _closed = false;
+    ref.onDispose(() => _closed = true);
+    AccountDiscoverabilityService service;
+    try {
+      service = ref.watch(discoverabilityServiceProvider);
+    } on Object {
+      _settled = Future<void>.value();
+      return const DiscoverabilityViewState.unconfigured();
+    }
+    _settled = _load(service);
+    return const DiscoverabilityViewState.loading();
+  }
+
+  Future<void> _load(AccountDiscoverabilityService service) async {
+    final result = await service.fetchDiscoverability();
+    if (_closed) {
+      return;
+    }
+    state = result.fold(
+      onSuccess: (discoverable) =>
+          DiscoverabilityViewState.ready(discoverable: discoverable),
+      onFailure: DiscoverabilityViewState.failed,
+    );
+  }
+
+  Future<void> retry() async {
+    if (_closed) {
+      return;
+    }
+    AccountDiscoverabilityService service;
+    try {
+      service = ref.read(discoverabilityServiceProvider);
+    } on Object {
+      state = const DiscoverabilityViewState.unconfigured();
+      return;
+    }
+    state = const DiscoverabilityViewState.loading();
+    _settled = _load(service);
+    await _settled;
+  }
+
+  Future<Result<bool>> setDiscoverable(bool next) async {
+    final current = state;
+    if (_closed ||
+        current.status != DiscoverabilityLoadStatus.ready ||
+        current.saving ||
+        current.discoverable == null) {
+      return const Result.failure(
+        ValidationFailure(ValidationFailureKind.invalidInput),
+      );
+    }
+    final previous = current.discoverable!;
+    final service = ref.read(discoverabilityServiceProvider);
+    state = DiscoverabilityViewState.ready(discoverable: next, saving: true);
+    final result = await service.updateDiscoverability(discoverable: next);
+    if (_closed) {
+      return result;
+    }
+    state = result.fold(
+      onSuccess: (confirmed) =>
+          DiscoverabilityViewState.ready(discoverable: confirmed),
+      onFailure: (_) => DiscoverabilityViewState.ready(discoverable: previous),
+    );
+    return result;
+  }
+}

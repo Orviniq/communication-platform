@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/synchronization/application/durable_sync_engine.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
@@ -8,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/held_inbound_harness.dart';
 import '../../support/local_send_harness.dart';
+import '../../support/volatile_pairwise_harness.dart';
 import 'durable_sync_engine_test.dart'
     show
         FakeClock,
@@ -87,6 +90,182 @@ void main() {
               .select(harness.device.database.pendingApplicationReceipts)
               .get())
           .length;
+
+  Uint8List controlInitial(Uint8List payload, String sender) =>
+      FakeRatchetCrypto.initialEnvelope(
+        sessionId: HeldInboundHarness.session,
+        senderUserId: sender,
+        senderDeviceId: peerDeviceId,
+        senderIdentityPublic: HeldInboundHarness.peerIdentity,
+        recipientDeviceId: localDeviceId,
+        inner: payload,
+      );
+
+  void serve(List<Uint8List> ciphertexts) => remote.pages.add(
+    DrainPage(
+      envelopes: [
+        for (final (index, ciphertext) in ciphertexts.indexed)
+          SyncEnvelope(
+            id: uuid(index + 1),
+            sequence: index + 1,
+            exactCiphertext: ciphertext,
+          ),
+      ],
+      hasMore: false,
+      prunedThrough: 0,
+    ),
+  );
+
+  Future<Uint8List> encoded(ContactControlPayload payload) async =>
+      (await harness.contactCrypto.encodeContactControl(payload)
+              as Success<Uint8List>)
+          .value;
+
+  ContactEntries entry(
+    String target,
+    int revision,
+    String author,
+    bool present,
+  ) => ContactEntries([
+    ContactEntryRecord(
+      targetUserId: protocolUuidBytes(target),
+      revision: revision,
+      authorDeviceId: protocolUuidBytes(author),
+      present: present,
+      username: present ? 'test_peer' : '',
+    ),
+  ]);
+
+  BlockedPeers block(
+    String target,
+    int revision,
+    String author,
+    bool blocked,
+  ) => BlockedPeers([
+    BlockedPeerRecord(
+      targetUserId: protocolUuidBytes(target),
+      revision: revision,
+      authorDeviceId: protocolUuidBytes(author),
+      blocked: blocked,
+    ),
+  ]);
+
+  test(
+    'own contact controls commit and use revision then author bytes',
+    () async {
+      harness.senders.verified = true;
+      final payloads = [
+        await encoded(entry(peerUserId, 2, localDeviceId, true)),
+        await encoded(entry(peerUserId, 2, peerDeviceId, false)),
+        await encoded(entry(peerUserId, 1, peerDeviceId, true)),
+        await encoded(block(peerUserId, 3, peerDeviceId, true)),
+        await encoded(block(peerUserId, 3, localDeviceId, false)),
+      ];
+      serve([
+        controlInitial(payloads.first, localUserId),
+        for (var index = 1; index < payloads.length; index++)
+          FakeRatchetCrypto.regularEnvelope(
+            sessionId: HeldInboundHarness.session,
+            messageNumber: index,
+            recipientDeviceId: localDeviceId,
+            inner: payloads[index],
+          ),
+      ]);
+
+      expect((await run()).quarantinedEnvelopes, 0);
+      expect(
+        (await harness.contacts.readContactEntry(peerUserId))!.present,
+        isFalse,
+      );
+      expect(
+        (await harness.contacts.readBlockedPeer(peerUserId))!.blocked,
+        isTrue,
+      );
+      expect(await openedCounters(), isEmpty);
+      expect(await queuedReceipts(), 0);
+    },
+  );
+
+  for (final own in [false, true]) {
+    for (final kind in [1, 2]) {
+      test(
+        'kind $kind quarantines ${own ? 'a self target' : 'a peer sender'}',
+        () async {
+          harness.senders.verified = true;
+          final target = own
+              ? localUserId
+              : '00000000-0000-0000-0000-000000000003';
+          final payload = kind == 1
+              ? entry(target, 1, peerDeviceId, true)
+              : block(target, 1, peerDeviceId, true);
+          serve([
+            controlInitial(
+              await encoded(payload),
+              own ? localUserId : peerUserId,
+            ),
+          ]);
+
+          expect((await run()).quarantinedEnvelopes, 1);
+          expect(await harness.contacts.readAllContactEntries(), isEmpty);
+          expect(await harness.contacts.readAllBlockedPeers(), isEmpty);
+          final db = harness.device.database;
+          expect(await db.select(db.pairwiseReplayMarkers).get(), isEmpty);
+          expect(remote.acknowledgedIds.expand((ids) => ids), [uuid(1)]);
+        },
+      );
+    }
+  }
+
+  test(
+    'blocked verified direct traffic advances the session and leaves no content',
+    () async {
+      harness.senders.verified = true;
+      await harness.contacts.setLocalBlock(
+        userId: peerUserId,
+        blocked: true,
+        localDeviceId: localDeviceId,
+        ownUserId: localUserId,
+      );
+      serve([
+        harness.initial(1),
+        harness.followUp(2, messageNumber: 1),
+        FakeRatchetCrypto.regularEnvelope(
+          sessionId: HeldInboundHarness.session,
+          messageNumber: 2,
+          recipientDeviceId: localDeviceId,
+          inner: Uint8List.fromList('CPPSV001'.codeUnits),
+        ),
+      ]);
+
+      expect((await run()).quarantinedEnvelopes, 0);
+      final db = harness.device.database;
+      expect(await db.select(db.pairwiseReplayMarkers).get(), hasLength(3));
+      expect(await db.select(db.pairwiseOpenedPayloads).get(), isEmpty);
+      expect(await openedCounters(), isEmpty);
+      expect(await queuedReceipts(), 0);
+      expect(remote.acknowledgedIds.expand((ids) => ids), [
+        uuid(1),
+        uuid(2),
+        uuid(3),
+      ]);
+    },
+  );
+
+  test(
+    'blocked unverified initials are held with no held-sender projection',
+    () async {
+      await harness.contacts.setLocalBlock(
+        userId: peerUserId,
+        blocked: true,
+        localDeviceId: localDeviceId,
+        ownUserId: localUserId,
+      );
+      serve([harness.initial(1)]);
+      expect((await run()).heldEnvelopes, 1);
+      expect(harness.crypto.accepted, 0);
+      expect(await harness.sync.watchHeldSenders().first, isEmpty);
+    },
+  );
 
   test('three messages of an unverified sender are held, and a verification '
       'opens them in order with a receipt queued for each', () async {

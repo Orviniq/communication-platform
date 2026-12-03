@@ -155,11 +155,17 @@ makes it stop. `inbox_envelopes.inspection_failures` holds that budget, delibera
 separate from `attempt_count`, which counts every begun attempt and drives backoff and so
 rises while a device is merely offline.
 
-**Held envelopes from an unverified sender** ([ADR-093](decisions/093-held-first-message.md)). The refusal to open a
+**Held envelopes from an unverified sender** ([ADR-093](decisions/093-held-first-message.md), amended by [ADR-106](decisions/106-mutual-verification-and-admission.md)). The refusal to open a
 message from a peer this account has not verified stays (`CLIENT_CONTRACT.md` §C); the loss
 does not. When the probe of an initial envelope names a sender whose refresh succeeds in the
 trust state `unverified` (`resolveInboundSender`), and the sender block matches one of that
-peer's devices as the accepting path checks it, the inspector answers a hold instead of a
+peer's devices as the accepting path checks it, the inspector first executes the §5.3
+**non-committing read** (`OP_INSPECT_UNVERIFIED_INITIAL_NOTICE`, pairwise operation `22`):
+it runs initial acceptance in memory with zero session, device-state, one-time prekey, or
+replay-marker commits solely to check for a fixed 140-byte `CPCTV001` kind `3` verification
+notice naming the claimed sender as signer and this account as subject (skipping blocked
+peers). Any valid notice is stored in `peer_verification_claims` (`from_snapshot = false`);
+every other payload is discarded unread, and the inspector answers a hold instead of a
 failure. A regular envelope with no session here is held behind exactly one held initial
 of its session. A held envelope spends no inspection budget: the store keeps its exact
 ciphertext in its row, it is acknowledged in the next batch, and the acknowledgement marks it
@@ -168,6 +174,15 @@ changed master key, a fork, an invalid or unsigned device and an unreadable iden
 failures of the refresh itself and keep today's path. A sender has at most 64 held envelopes
 and the phone 128; past a limit, and 7 days after a hold, the oldest initial goes to
 quarantine (reason 6, or 5 for an expiry) with every follow-up of its session.
+
+**Dropped vs. quarantined direct events outside `MUTUAL`** ([ADR-106](decisions/106-mutual-verification-and-admission.md)). When a direct-conversation
+application event arrives from a sender whose conversation is not `MUTUAL` (on an already
+accepted session or after an accepted initial), `PairwiseOpaqueEnvelopeInspector` returns a
+**dropped** outcome rather than `policyBlocked`: `DriftSyncStore` commits the pairwise session
+transition and replay marker without inserting message, receipt, notification, or unsupported
+rows, and `DurableSyncEngine` acknowledges the envelope immediately without spending
+`inspection_failures` budget. Cryptographic verification failures, malformed `CPCTV001`
+payloads, or wrong-sender control kinds are still quarantined with a security reason.
 
 A verification releases. `confirmOutOfBand` tells a `PeerVerificationObserver`, best effort,
 which returns the sender's acknowledged held envelopes to `received`, due one second ahead.
@@ -183,11 +198,12 @@ count no held row, and `held_inbound` counts them. Nothing names a sender, a ses
 time.
 
 What the recipient and the sender see is the presentation's, not the engine's
-([ADR-093](decisions/093-held-first-message.md) D18, D19). `watchHeldSenders` streams each claimed sender with its count
-of rows in state 2, 3 or 5 and its latest hold time; Chats draws one row for each, and the row
-goes the moment a release, an expiry or an eviction empties the count. Released rows are not
-counted. The sender's chat asks nothing of the engine: it reads the own message's transport and
-receipt state, which a delivery receipt from the recipient's released envelope changes
+([ADR-093](decisions/093-held-first-message.md) D18, D19, amended by [ADR-106](decisions/106-mutual-verification-and-admission.md)). `watchHeldSenders` streams each claimed sender with its count
+of rows in state 2, 3 or 5 and its latest hold time, and `peerVerificationClaimsProvider` streams
+live unauthenticated claims (`from_snapshot = false`); Chats merges them into one banner row
+per unblocked peer, and the row goes when held envelopes empty and any unauthenticated claim
+is authenticated, expires, or is cleared. Released rows are not counted. `ChatUndeliveredHint`
+(`ADR-093` D19) is withdrawn because direct messages now send only when `MUTUAL`
 ([Chats List](../ui/SCREENS.md#chats-list-home--chats-tab),
 [DM Chat Screen](../ui/SCREENS.md#dm-chat-screen)).
 
@@ -423,10 +439,21 @@ existing online device snapshots locally held history into bounded transfer even
 encrypts each to the new device through ordinary hybrid pairwise envelopes, and records
 transfer progress by event ID. The receiver authenticates, stores, and deduplicates each
 event before acknowledging it. Transfer is resumable, may be partial when the source
-device has partial history, and excludes ratchet private state. The contact list,
-block list, verification and profile-key snapshot required by
-[client contract §G](../../../docs/client/CLIENT_CONTRACT.md#g-history-sync--changed-the-server-no-longer-stores-history)
-remains outstanding.
+device has partial history, and excludes ratchet private state. After history batches the source stages the §3.5 `CPCTV001` snapshot and queues it to the
+transfer target before the terminal control: contact entries (kind `1`), block registers (kind
+`2`), verification attestations and claims (kind `3`, stored with `from_snapshot = true` so no
+banner alert shows), and carried-over confirmations (kind `6`). With no local history, it queues
+the same snapshot before the history-unavailable control. Snapshot batches include removed and
+unblocked registers with their original revisions. The receiver applies the same LWW and
+verification rules as for live changes. Privacy settings (kind `7`) and profile keys (kind `5`)
+are outstanding snapshot sections. See [client contract §G](../../../docs/client/CLIENT_CONTRACT.md#g-history-sync--changed-the-server-no-longer-stores-history).
+
+The durable inspector checks `CPCTV001` before the application decoder. Only this
+account's devices can send kinds `1`, `2`, `6`, and `7` (or scope-0 kind `5`), and any
+record naming the current account as a kind `1`/`2`/`6` subject causes the payload to be
+refused. Drift applies the accepted records in the transaction that commits the pairwise
+transition, replay marker, and inbox state. The volatile router accepts presence and voice
+magic only.
 
 No online existing device means no history transfer. The UI states that limitation and
 does not imply that the recovery secret or server can reconstruct content.

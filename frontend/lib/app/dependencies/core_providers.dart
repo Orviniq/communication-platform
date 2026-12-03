@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:communication_platform/app/config/app_environment.dart';
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
 import 'package:communication_platform/core/application/ports/attachment_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/crypto_core_port.dart';
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/enrollment_crypto_port.dart';
@@ -89,6 +90,13 @@ final applicationProtocolProvider = Provider<ApplicationProtocolPort>((ref) {
   final cryptoCore = ref.watch(cryptoCoreProvider);
   return cryptoCore is ApplicationProtocolPort
       ? cryptoCore as ApplicationProtocolPort
+      : const UnsupportedCryptoCore();
+});
+
+final contactControlCryptoProvider = Provider<ContactControlCryptoPort>((ref) {
+  final cryptoCore = ref.watch(cryptoCoreProvider);
+  return cryptoCore is ContactControlCryptoPort
+      ? cryptoCore as ContactControlCryptoPort
       : const UnsupportedCryptoCore();
 });
 

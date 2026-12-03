@@ -73,10 +73,14 @@ class _GroupMemberPickerState extends State<GroupMemberPicker> {
                 controlAffinity: ListTileControlAffinity.leading,
                 secondary: ContactAvatar(
                   username: contact.name,
-                  semanticLabel: contact.name,
+                  semanticLabel: contact.name.isEmpty
+                      ? strings.userUnknown
+                      : contact.name,
                   authenticatedSeed: groupAvatarSeed(contact.userId),
                 ),
-                title: Text(contact.name),
+                title: Text(
+                  contact.name.isEmpty ? strings.userUnknown : contact.name,
+                ),
                 subtitle: contact.verified
                     ? Text(strings.groupVerifiedMember)
                     : null,

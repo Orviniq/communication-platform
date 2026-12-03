@@ -1,7 +1,55 @@
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+
+/// Shared §5.11 trust status badge model for contact rows, profile, and
+/// safety-number lists.
+({AppStatusKind kind, String label}) contactTrustStatus(
+  AppLocalizations strings,
+  ContactProjection contact,
+) {
+  if (contact.isBlocked ||
+      contact.directTrustState == DirectConversationTrustState.blocked) {
+    return (kind: AppStatusKind.danger, label: strings.contactBlocked);
+  }
+  return switch (contact.directTrustState) {
+    DirectConversationTrustState.mutual => (
+      kind: AppStatusKind.success,
+      label: strings.contactStatusMutual,
+    ),
+    DirectConversationTrustState.awaitingPeer => (
+      kind: AppStatusKind.information,
+      label: strings.contactStatusAwaitingPeer,
+    ),
+    DirectConversationTrustState.peerSaysVerified => (
+      kind: AppStatusKind.warning,
+      label: strings.contactStatusPeerSaysVerified,
+    ),
+    DirectConversationTrustState.unverified => (
+      kind: AppStatusKind.warning,
+      label: strings.contactStatusUnverified,
+    ),
+    DirectConversationTrustState.keyChanged => (
+      kind: AppStatusKind.danger,
+      label: strings.contactStatusKeyChanged,
+    ),
+    DirectConversationTrustState.deviceProblem => (
+      kind: AppStatusKind.danger,
+      label: switch (contact.trustState) {
+        ContactTrustState.deviceLogFork => strings.safetyForkState,
+        ContactTrustState.invalidDevice => strings.safetyInvalidDeviceState,
+        _ => strings.safetyIdentityUnavailableState,
+      },
+    ),
+    DirectConversationTrustState.blocked => (
+      kind: AppStatusKind.danger,
+      label: strings.contactBlocked,
+    ),
+  };
+}
 
 /// The bordered status banner the contact surfaces raise.
 ///

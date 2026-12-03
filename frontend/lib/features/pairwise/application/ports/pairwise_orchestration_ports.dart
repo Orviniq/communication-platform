@@ -68,10 +68,20 @@ final class UnverifiedInboundSender extends InboundSenderResolution {
   UnverifiedInboundSender({
     required this.userId,
     required List<PeerPublicDevice> devices,
-  }) : devices = List.unmodifiable(devices);
+    Uint8List? userSigningPublic,
+  }) : devices = List.unmodifiable(devices),
+       userSigningPublic = userSigningPublic == null
+           ? null
+           : Uint8List.fromList(userSigningPublic).asUnmodifiableView() {
+    if (this.userSigningPublic != null &&
+        this.userSigningPublic!.length != 32) {
+      throw const FormatException('invalid unverified sender signing key');
+    }
+  }
 
   final String userId;
   final List<PeerPublicDevice> devices;
+  final Uint8List? userSigningPublic;
 }
 
 /// Resolves the complete current live-device set without consuming prekeys.

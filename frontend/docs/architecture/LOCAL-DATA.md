@@ -5,7 +5,7 @@
 Drift is the durable source of truth. REST, WebSocket, user commands, crypto results, and
 background work may modify durable UI-visible state only through repositories that execute
 Drift transactions. Riverpod observes database queries and exposes immutable projections.
-The current database schema is [26](#schema-26). See [sync ownership](SYNC.md#composition-and-ownership)
+The current database schema is [28](#schema-28). See [sync ownership](SYNC.md#composition-and-ownership)
 for the activity and headless isolates that use this store.
 
 ## Storage classes
@@ -40,13 +40,19 @@ Names are conceptual; migrations may refine physical layout without changing own
 | `enrollment_intents` | Resumable first/later-device phase, generated opaque device/identity state, assigned device ID, backup, and exact pending device-log append |
 | `secure_secrets` | Wrapped cross-signing/device/PQ/storage key handles; never raw loggable bytes |
 | `account_identity` | Verified master/self/user-signing public state, backup version, recovery status |
-| `users` | Activated directory entries and local presentation state today (`DriftContactRepository`); planned to become the client-owned contact list under `CLIENT_CONTACTS_AND_TRUST.md` §3 / §5 (alongside `CPCTV001` contact, block, claim, carried-over, and profile-key records, which are not yet in the schema) |
+| `users` | Unlabelled foreign-key anchors for profiles, devices and device-log records. The legacy directory columns are cleared at session migration |
+| `contact_entries` | User-owned contact register, keyed by peer user id. Stores a revision, author device UUID, saved or removed state and optional username. Removed entries carry no username |
+| `blocked_peers` | Independent blocking register, keyed by peer user id. Stores a revision, author device UUID and blocked flag |
+| `co_member_names` | Legacy username cache, keyed by peer user id, for unsaved peers who still share an active group or voice room |
+| `peer_verification_claims` | Latest signed verification notice (`CPCTV001` kind `3`) received from or forwarded for a peer, keyed by peer user id |
+| `carried_over_confirmations` | Pre-upgrade mutual verification anchors (`CPCTV001` kind `6`) linking verified peer and own master keys, keyed by peer user id |
+| `peer_notice_states` | Per-peer UTC daily quota day and advisory `CPCTV001` kind `4` protocol version, keyed by peer user id |
 | `profiles` | Encrypted/decrypted profile cache, version, verification state |
 | `devices` | Own and peer public bundles, ETags, labels, revocation state |
 | `device_log` | Verified signed hash-chain records, last head/hash, fork state, gossip state |
 | `pairwise_sessions` | Opaque crypto-core Double Ratchet state per device pair |
 | `prekeys` | Local private prekey handles and upload/use state |
-| `group_states` | One group this device follows: its encrypted projection (name, description, policies, and every member with a role and membership state — no member display name or verified flag, which resolve from `users` contacts; legacy rows carrying `name` and `verified` still decode, [ADR-103](decisions/103-group-member-fields.md)), the accepted control revision and state hash, and its lifecycle — active, removed, left, fork-quarantined, or control-quarantined. A group is client state; the server holds no roster ([ADR-075](decisions/075-pairwise-groups.md)) |
+| `group_states` | One group this device follows: its encrypted projection (name, description, policies, and every member with a role and membership state — no member display name or verified flag, which resolve from local contact, co-member name and profile data; legacy rows carrying `name` and `verified` still decode, [ADR-103](decisions/103-group-member-fields.md)), the accepted control revision and state hash, and its lifecycle — active, removed, left, fork-quarantined, or control-quarantined. A group is client state; the server holds no roster ([ADR-075](decisions/075-pairwise-groups.md)) |
 | `group_control_events` | The accepted control transcript, one row per signed event in chain order: revision, previous and resulting state hash, signer user and device, operation kind, and the exact canonical bytes and signature, kept so that a member who needs the transcript can check every signature itself |
 | `group_outbound_objects` | Exact group payloads owed to other devices — a signed control event, a state request, a transcript, or the answer to a request — committed with the change that produced them and marked routed once they are in the pairwise outbox |
 | `group_state_requests` | Groups whose control state this device still has to ask a member for, after a mailbox gap or an event that builds on state it does not hold: the reason, the member asked, the attempts, and when |
@@ -438,6 +444,45 @@ time ([ADR-098](decisions/098-presence-and-typing.md) D8). `LocalDatabase` calls
 `migrator.createTable(presenceDevices)` when `from < 26`. The table starts empty on a
 genuine upgrade. `CREATE TABLE IF NOT EXISTS` preserves rows if an existing schema 26
 database was stamped back. The migration fixture exercises both cases.
+
+### Schema 27
+
+The Drift upgrade creates `contact_entries`, `blocked_peers` and `co_member_names` using
+`CREATE TABLE IF NOT EXISTS`. It preserves legacy data for the separate
+[session migration](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#36-migrating-the-cached-directory).
+The register tables accept revisions 1 through 4,294,967,295 and order writes by
+revision, then by the raw bytes of the canonical lowercase author UUID. Each of
+the three tables has its own peer-ID primary key and is independent of `users`.
+
+The session migration creates revision-one entries for direct peers and verified
+peers, keeps names for eligible co-members, and clears the old directory. Parent
+rows with foreign-key children remain as unlabelled anchors. The repository
+returns the new kind-1 records so authenticated startup can stage bounded own-device
+sends in the same transaction as the marker `contacts.directory_migrated.v1` (value
+version 1). The delivery cycle resumes owed sends from the existing pairwise preparation
+queue. Group and room changes and contact removals prune names that are no longer
+needed by a saved contact or shared active membership.
+
+
+### Schema 28
+
+The Drift upgrade creates `peer_verification_claims`, `carried_over_confirmations`, and
+`peer_notice_states` using `CREATE TABLE IF NOT EXISTS`, preserving rows if an existing
+schema 28 database was stamped back to schema 27.
+
+`peer_verification_claims` stores the signed `CPCTV001` kind `3` record (`rawNoticeBytes`),
+claimed `subjectMasterPublic`, Ed25519 signature, `replyRequested`, `receivedAtMs`, and
+`fromSnapshot` (which suppresses incoming alerts for claims forwarded from an own device's
+snapshot). Unauthenticated claims expire after 30 days and are capped at 64 rows, evicting
+the oldest `receivedAtMs` first.
+
+`carried_over_confirmations` records pre-upgrade mutual trust anchors computed once by
+`MutualTrustMigrationService` (or imported via `CPCTV001` kind `6`) when a verified peer
+already has at least one committed direct message event authored by that peer.
+
+`peer_notice_states` tracks the UTC day (`lastDailyNoticeUtcDay`) of the last notice sent
+toward a peer for daily rate limiting and the peer's advisory `protocolNoticeVersion`
+received via `CPCTV001` kind `4`.
 
 ## Retention and deletion
 

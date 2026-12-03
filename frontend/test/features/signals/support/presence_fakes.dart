@@ -384,6 +384,8 @@ final class PresenceRig {
       buckets: const FixedSignalBuckets(),
       conversations: conversations,
       peers: peersFor?.call(clock) ?? peers,
+      isBlocked: (id) async => blocked.contains(id),
+      isDirectMutual: (id) async => !nonMutualDirectPeers.contains(id),
       ledger: ledger,
       typingSink: sink,
       visibility: visibility,
@@ -404,6 +406,8 @@ final class PresenceRig {
   late final sealer = RecordingPresenceSealer(clock);
   final conversations = FakePresenceConversations();
   final peers = FakePresencePeers();
+  final blocked = <String>{};
+  final nonMutualDirectPeers = <String>{};
   final ledger = MemoryPresenceLedger();
 
   /// "Show my online status", on until a test turns it off.

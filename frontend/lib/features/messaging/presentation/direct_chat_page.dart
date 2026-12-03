@@ -18,6 +18,7 @@ import 'package:communication_platform/features/attachments/presentation/attachm
 import 'package:communication_platform/features/attachments/presentation/attachment_upload_tray.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_actions.dart';
 import 'package:communication_platform/features/groups/presentation/group_components.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_arrivals.dart';
@@ -33,6 +34,7 @@ import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 class DirectChatPage extends ConsumerWidget {
   const DirectChatPage({
@@ -170,6 +172,56 @@ class _ProjectedConversationPage extends ConsumerStatefulWidget {
 
 class _ProjectedConversationPageState
     extends ConsumerState<_ProjectedConversationPage> {
+  var _changingBlock = false;
+  var _notifying = false;
+
+  Future<void> _toggleBlock(String peerUserId, bool blocked) async {
+    if (_changingBlock) return;
+    if (!blocked && !await confirmBlockContact(context)) return;
+    if (!mounted || _changingBlock) return;
+    setState(() => _changingBlock = true);
+    await runContactAction(
+      context,
+      () => ref.read(sessionContactManagementProvider.future),
+      (service) => service.setBlocked(userId: peerUserId, blocked: !blocked),
+    );
+    if (mounted) setState(() => _changingBlock = false);
+  }
+
+  Future<bool> _notifyAgain(BuildContext context, String peerUserId) async {
+    if (_notifying) return false;
+    setState(() => _notifying = true);
+    try {
+      final authentication = await ref.read(
+        peerAuthenticationServiceProvider.future,
+      );
+      final result = await authentication.sendManualVerificationNotice(
+        peerUserId,
+      );
+      if (!context.mounted) return false;
+      if (result case FailureResult()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppLocalizations.of(context).chatActionFailedMessage),
+          ),
+        );
+        return false;
+      }
+      return true;
+    } on Object {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppLocalizations.of(context).chatActionFailedMessage),
+          ),
+        );
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _notifying = false);
+    }
+  }
+
   /// The two projections this page draws through, one per list.
   ///
   /// They live for as long as the conversation is open, which is what makes
@@ -319,11 +371,13 @@ class _ProjectedConversationPageState
     final contactResolved =
         peerUserId == null || contact.hasValue || contact.hasError;
     final resolvedContact = contact.hasError ? null : contact.value;
+    final isBlocked = resolvedContact?.isBlocked ?? false;
     final peerName = peerUserId == null
         ? strings.savedMessagesTitle
         : !contactResolved
         ? ''
-        : resolvedContact?.presentationName ?? strings.userUnknown;
+        : resolvedContact?.presentationNameOr(strings.userUnknown) ??
+              strings.userUnknown;
     final messages = ref.watch(
       conversationMessagesProvider((
         currentUserId: widget.currentUserId,
@@ -340,6 +394,14 @@ class _ProjectedConversationPageState
     );
     final draft = ref.watch(conversationDraftProvider(conversationId)).value;
     final peerStatus = _watchPeerStatus(ref, peerUserId, savedMessages);
+    final directTrustState =
+        savedMessages || peerUserId == null || !contactResolved
+        ? null
+        : resolvedContact?.directTrustState ??
+              DirectConversationTrustState.unverified;
+    final isMutual =
+        savedMessages ||
+        directTrustState == DirectConversationTrustState.mutual;
     // One gate for every load state. The projection is only allowed to speak
     // about trust once it has an answer to give: a first read that is still in
     // flight has neither a value nor an error, and reading that as "unverified"
@@ -347,8 +409,9 @@ class _ProjectedConversationPageState
     // An error resolves closed, through the null branch of the mapper.
     final securityGate = savedMessages
         ? ChatSecurityGate.ready
-        : ChatViewModelMapper.securityGate(
-            resolvedContact?.trustState,
+        : ChatViewModelMapper.directSecurityGate(
+            directTrustState,
+            trustState: resolvedContact?.trustState,
             resolved: contactResolved,
           );
     final model = messages.when(
@@ -364,7 +427,7 @@ class _ProjectedConversationPageState
         hasMoreBefore: timeline.page.hasMoreBefore,
         loadingBefore: timeline.loadingBefore,
         olderLoadFailed: timeline.olderLoadFailed,
-        typing: typing,
+        typing: isMutual && !isBlocked && typing,
         pinnedMessages: _pinnedProjection.map(
           timeline.page.pinned,
           currentUserId: widget.currentUserId,
@@ -409,16 +472,17 @@ class _ProjectedConversationPageState
       ),
     );
     final username = resolvedContact?.username;
-    final hintPeer = peerUserId == null || savedMessages || !contactResolved
+    final peerTrustLabel =
+        peerUserId == null || savedMessages || !contactResolved
         ? null
-        : username == null
+        : username == null || username.isEmpty
         ? strings.userUnknown
         : '@$username';
     final peerAvatarSeed =
         peerUserId != null &&
             !savedMessages &&
             contactResolved &&
-            resolvedContact == null
+            (resolvedContact?.presentationName.isEmpty ?? true)
         ? groupAvatarSeed(peerUserId)
         : null;
     // Registering visibility here rather than inside the view keeps it tied to
@@ -433,7 +497,28 @@ class _ProjectedConversationPageState
         model: model,
         peerUserId: peerUserId,
         peerAvatarSeed: peerAvatarSeed,
-        peerStatus: peerStatus,
+        peerStatus: isMutual && !isBlocked
+            ? peerStatus
+            : const PeerStatusNone(),
+        isBlocked: isBlocked,
+        onToggleBlock: peerUserId == null || !contact.hasValue || _changingBlock
+            ? null
+            : () => unawaited(_toggleBlock(peerUserId, isBlocked)),
+        directTrustState: directTrustState,
+        hasUnauthenticatedClaim:
+            resolvedContact?.hasUnauthenticatedClaim ?? false,
+        dailyNoticeSentToday: resolvedContact?.dailyNoticeQuotaUsed ?? false,
+        peerProtocolNoticeVersion: resolvedContact?.peerProtocolNoticeVersion,
+        peerTrustLabel: peerTrustLabel,
+        onCompareSafetyNumbers: peerUserId == null
+            ? null
+            : () => unawaited(context.push('/contacts/$peerUserId/safety')),
+        onNotifyAgain: peerUserId == null
+            ? null
+            : () => _notifyAgain(context, peerUserId),
+        onUnblock: peerUserId == null || !contact.hasValue || _changingBlock
+            ? null
+            : () => unawaited(_toggleBlock(peerUserId, isBlocked)),
         initialDraft: draft,
         forwardTargets: () => _forwardTargets(strings),
         // Attachments need the private cache to keep their files in, and
@@ -449,10 +534,6 @@ class _ProjectedConversationPageState
         attachmentRetentionDays: ref.watch(
           publishedLimitsProvider.select((limits) => limits.attachmentTtlDays),
         ),
-        // Named as the Chats row names a sender: the username with an `@`, or
-        // the localized unknown-user label without one. Saved Messages names
-        // nobody.
-        undeliveredHintPeer: hintPeer,
         now: ref.watch(timeSourceProvider).now,
         onIntent: (intent) => _dispatch(context, intent),
       ),

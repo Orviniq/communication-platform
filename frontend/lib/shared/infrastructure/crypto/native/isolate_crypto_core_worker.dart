@@ -1166,7 +1166,8 @@ Result<Uint8List> _applicationInWorker(
   List<Object?> message,
 ) {
   final operation = message.length > 2 ? message[2] : null;
-  if (operation is! int || operation < 1 || operation > 5) {
+  if (operation is! int ||
+      !ApplicationProtocolNativeSession.supportsOperation(operation)) {
     return const Result.failure(
       UnsupportedProtocolFailure(UnsupportedProtocolFailureKind.version),
     );

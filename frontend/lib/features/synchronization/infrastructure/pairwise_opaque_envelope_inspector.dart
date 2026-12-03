@@ -2,11 +2,14 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
+import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/pairwise_session_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/application/signal_router.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart'
@@ -14,6 +17,8 @@ import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart'
 import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/groups/application/group_inbound_coordinator.dart';
 import 'package:communication_platform/features/groups/domain/group_model.dart';
 import 'package:communication_platform/features/groups/domain/group_sync_payload.dart';
@@ -44,6 +49,13 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     required this.groupInbound,
     required this.roomInbound,
     required this.heldSessions,
+    this.contactControlCrypto,
+    this.isBlocked,
+    this.contacts,
+    this.identityCrypto,
+    this.peerIdentityRemote,
+    this.ownDeviceVerification,
+    this.isAuthorizedGroupContext,
   });
 
   final String localDeviceId;
@@ -52,6 +64,17 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
   final PairwiseSessionCryptoPort crypto;
   final ApplicationProtocolPort applicationProtocol;
   final DeviceControlCryptoPort deviceControlCrypto;
+  final ContactControlCryptoPort? contactControlCrypto;
+  final Future<bool> Function(String userId)? isBlocked;
+  final ContactLocalPort? contacts;
+  final IdentityCryptoPort? identityCrypto;
+  final PeerIdentityRemotePort? peerIdentityRemote;
+  final OwnDeviceVerificationPort? ownDeviceVerification;
+  final Future<bool> Function({
+    required String conversationId,
+    required String senderUserId,
+  })?
+  isAuthorizedGroupContext;
   final ApplicationConversationResolverPort conversationResolver;
   final String currentUserId;
   final TimeSource clock;
@@ -195,31 +218,43 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       return Result.failure(failure);
     }
     final prepared = (preparedResult as Success<_PreparedApplication>).value;
+    final pairwiseCommit = PairwiseSyncReceiveCommit(
+      envelopeId: envelopeId,
+      opaqueEventId: prepared.opaqueEventId,
+      senderUserId: session.remoteUserId,
+      senderDeviceId: session.remoteDeviceId,
+      replayMarker: opened.replayMarker,
+      openedOpaquePayload: opened.openedPayload,
+      sessionTransition: _syncTransition(
+        session: session,
+        next: next,
+        disposition: session.disposition,
+        repairState: repairState,
+        repairAuthorization: repairAuthorization,
+      ),
+      applicationEvent: prepared.applicationEvent,
+      unsupportedApplicationEvent: prepared.unsupportedApplicationEvent,
+      deviceControlEvent: prepared.deviceControlEvent,
+      contactControl: prepared.contactControl,
+      contactControlPlan: prepared.contactControlPlan,
+      discardOpenedPayload: prepared.discardOpenedPayload,
+      historyApplicationEvents: prepared.historyApplicationEvents,
+    );
+    if (prepared.droppedByAdmissionPolicy) {
+      return Result.success(
+        DroppedEnvelopeOutcome(
+          opaqueEventId: prepared.opaqueEventId,
+          pairwiseCommit: pairwiseCommit,
+        ),
+      );
+    }
     return Result.success(
       OpaqueEnvelopeInspection(
         opaqueEventId: prepared.opaqueEventId,
         dependency: prepared.dependency,
         groupCommit: prepared.groupCommit,
         roomCommit: prepared.roomCommit,
-        pairwiseCommit: PairwiseSyncReceiveCommit(
-          envelopeId: envelopeId,
-          opaqueEventId: prepared.opaqueEventId,
-          senderUserId: session.remoteUserId,
-          senderDeviceId: session.remoteDeviceId,
-          replayMarker: opened.replayMarker,
-          openedOpaquePayload: opened.openedPayload,
-          sessionTransition: _syncTransition(
-            session: session,
-            next: next,
-            disposition: session.disposition,
-            repairState: repairState,
-            repairAuthorization: repairAuthorization,
-          ),
-          applicationEvent: prepared.applicationEvent,
-          unsupportedApplicationEvent: prepared.unsupportedApplicationEvent,
-          deviceControlEvent: prepared.deviceControlEvent,
-          historyApplicationEvents: prepared.historyApplicationEvents,
-        ),
+        pairwiseCommit: pairwiseCommit,
       ),
     );
   }
@@ -300,13 +335,18 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       switch ((resolutionResult as Success<InboundSenderResolution>).value) {
         case VerifiedInboundSender(:final devices):
           liveDevicesOfSender = devices;
-        case UnverifiedInboundSender(:final userId, :final devices):
+        case UnverifiedInboundSender(
+          :final userId,
+          :final devices,
+          :final userSigningPublic,
+        ):
           // The checks the accepting path runs, against the server's own
           // records: not authentication, which only a verification and
           // `acceptVerifiedInitial` give, but enough to keep out of the held
           // set an envelope that could never open after a verification
           // either. Nothing past the probe runs, nothing is consumed and
-          // nothing is written.
+          // nothing is written — except the §5.3 non-committing probe when a
+          // valid unauthenticated kind-3 notice is present.
           final matches = devices
               .where((device) => device.deviceId == senderDeviceId)
               .toList(growable: false);
@@ -317,11 +357,20 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
               SecurityFailure(SecurityFailureKind.unauthenticatedInput),
             );
           }
+          final unverifiedClaim = await _probeUnverifiedInitialNotice(
+            envelope: envelope,
+            inbound: inbound,
+            probe: probe,
+            senderDevice: matches.single,
+            senderUserId: senderUserId,
+            userSigningPublic: userSigningPublic,
+          );
           return Result.success(
             HeldEnvelopeInspection(
               claimedSenderUserId: senderUserId,
               sessionId: sessionId,
               initial: true,
+              unverifiedNoticeClaim: unverifiedClaim,
             ),
           );
       }
@@ -450,46 +499,58 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       return Result.failure(failure);
     }
     final prepared = (preparedResult as Success<_PreparedApplication>).value;
+    final pairwiseCommit = PairwiseSyncReceiveCommit(
+      envelopeId: envelopeId,
+      opaqueEventId: prepared.opaqueEventId,
+      senderUserId: senderUserId,
+      senderDeviceId: senderDeviceId,
+      replayMarker: accepted.replayMarker,
+      openedOpaquePayload: accepted.openedPayload,
+      signedPrekeyId: accepted.referencedSignedPrekeyId,
+      pqSignedPrekeyId: accepted.referencedPqSignedPrekeyId,
+      replacedSessionId: accepted.replacedSessionId,
+      sessionTransition: PairwiseSyncSessionTransition(
+        localDeviceId: localDeviceId,
+        remoteUserId: senderUserId,
+        remoteDeviceId: senderDeviceId,
+        sessionId: accepted.nextSession.sessionId,
+        nextOpaqueState: accepted.nextSession.opaqueState,
+        expectedStateVersion: null,
+        nextStateVersion: 1,
+        nextSkippedKeyCount: accepted.nextSession.skippedKeyCount,
+        disposition: disposition.index,
+        repairState: PairwiseRepairState.ready.index,
+      ),
+      demotedExistingSessionTransition: demoted,
+      deviceStateTransition: PairwiseSyncDeviceStateTransition(
+        nextOpaqueState: accepted.nextDeviceState,
+        expectedStateVersion: preparation.deviceState.stateVersion,
+        nextStateVersion: preparation.deviceState.stateVersion + 1,
+      ),
+      consumedOneTimePrekeys: consumed,
+      applicationEvent: prepared.applicationEvent,
+      unsupportedApplicationEvent: prepared.unsupportedApplicationEvent,
+      deviceControlEvent: prepared.deviceControlEvent,
+      contactControl: prepared.contactControl,
+      contactControlPlan: prepared.contactControlPlan,
+      discardOpenedPayload: prepared.discardOpenedPayload,
+      historyApplicationEvents: prepared.historyApplicationEvents,
+    );
+    if (prepared.droppedByAdmissionPolicy) {
+      return Result.success(
+        DroppedEnvelopeOutcome(
+          opaqueEventId: prepared.opaqueEventId,
+          pairwiseCommit: pairwiseCommit,
+        ),
+      );
+    }
     return Result.success(
       OpaqueEnvelopeInspection(
         opaqueEventId: prepared.opaqueEventId,
         dependency: prepared.dependency,
         groupCommit: prepared.groupCommit,
         roomCommit: prepared.roomCommit,
-        pairwiseCommit: PairwiseSyncReceiveCommit(
-          envelopeId: envelopeId,
-          opaqueEventId: prepared.opaqueEventId,
-          senderUserId: senderUserId,
-          senderDeviceId: senderDeviceId,
-          replayMarker: accepted.replayMarker,
-          openedOpaquePayload: accepted.openedPayload,
-          signedPrekeyId: accepted.referencedSignedPrekeyId,
-          pqSignedPrekeyId: accepted.referencedPqSignedPrekeyId,
-          replacedSessionId: accepted.replacedSessionId,
-          sessionTransition: PairwiseSyncSessionTransition(
-            localDeviceId: localDeviceId,
-            remoteUserId: senderUserId,
-            remoteDeviceId: senderDeviceId,
-            sessionId: accepted.nextSession.sessionId,
-            nextOpaqueState: accepted.nextSession.opaqueState,
-            expectedStateVersion: null,
-            nextStateVersion: 1,
-            nextSkippedKeyCount: accepted.nextSession.skippedKeyCount,
-            disposition: disposition.index,
-            repairState: PairwiseRepairState.ready.index,
-          ),
-          demotedExistingSessionTransition: demoted,
-          deviceStateTransition: PairwiseSyncDeviceStateTransition(
-            nextOpaqueState: accepted.nextDeviceState,
-            expectedStateVersion: preparation.deviceState.stateVersion,
-            nextStateVersion: preparation.deviceState.stateVersion + 1,
-          ),
-          consumedOneTimePrekeys: consumed,
-          applicationEvent: prepared.applicationEvent,
-          unsupportedApplicationEvent: prepared.unsupportedApplicationEvent,
-          deviceControlEvent: prepared.deviceControlEvent,
-          historyApplicationEvents: prepared.historyApplicationEvents,
-        ),
+        pairwiseCommit: pairwiseCommit,
       ),
     );
   }
@@ -500,10 +561,17 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     required String senderDeviceId,
     required Uint8List openedPayload,
   }) async {
+    if (ContactControlProtocolV1.matches(openedPayload)) {
+      return _prepareContactControl(envelopeId, senderUserId, openedPayload);
+    }
+    final blocked =
+        senderUserId.toLowerCase() != currentUserId.toLowerCase() &&
+        (await isBlocked?.call(senderUserId) ?? false);
     // A volatile channel's payload is accepted only from the channel it
     // belongs to, a `signal` frame, and never applied from the queue
     // (ADR-098 D1), as the typing event is not.
     if (SignalChannel.of(openedPayload) != null) {
+      if (blocked) return _discardBlocked(envelopeId);
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.unauthenticatedInput),
       );
@@ -522,6 +590,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         senderUserId: senderUserId,
         senderDeviceId: senderDeviceId,
         openedPayload: openedPayload,
+        blocked: blocked,
       );
     }
     // A group payload is an ordinary pairwise envelope whose plaintext names
@@ -585,11 +654,521 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     );
   }
 
+  Future<Result<_PreparedApplication>> _prepareContactControl(
+    String envelopeId,
+    String senderUserId,
+    Uint8List bytes,
+  ) async {
+    const refused = SecurityFailure(SecurityFailureKind.unauthenticatedInput);
+    final decoder = contactControlCrypto;
+    if (decoder == null) {
+      return const Result.failure(refused);
+    }
+    final decoded = await decoder.decodeContactControl(bytes);
+    if (decoded case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    final payload = (decoded as Success<ContactControlPayload>).value;
+    final normalizedSender = senderUserId.toLowerCase();
+    final normalizedOwn = currentUserId.toLowerCase();
+    final isOwnSender = normalizedSender == normalizedOwn;
+
+    switch (payload) {
+      case ContactEntries(:final records):
+        if (!isOwnSender ||
+            records.any(
+              (r) => protocolUuidString(r.targetUserId) == normalizedOwn,
+            )) {
+          return const Result.failure(refused);
+        }
+        return Result.success(
+          _PreparedApplication(
+            opaqueEventId: 'contact-control:$envelopeId',
+            contactControl: payload,
+          ),
+        );
+      case BlockedPeers(:final records):
+        if (!isOwnSender ||
+            records.any(
+              (r) => protocolUuidString(r.targetUserId) == normalizedOwn,
+            )) {
+          return const Result.failure(refused);
+        }
+        return Result.success(
+          _PreparedApplication(
+            opaqueEventId: 'contact-control:$envelopeId',
+            contactControl: payload,
+          ),
+        );
+      case MasterVerificationNoticeRecord():
+        return _prepareMasterVerificationNotice(
+          envelopeId: envelopeId,
+          normalizedSender: normalizedSender,
+          normalizedOwn: normalizedOwn,
+          isOwnSender: isOwnSender,
+          record: payload,
+          rawBytes: bytes,
+        );
+      case ProtocolNoticeRecord(:final version):
+        if (isOwnSender) {
+          return const Result.failure(refused);
+        }
+        if (await isBlocked?.call(normalizedSender) ?? false) {
+          return Result.success(
+            _PreparedApplication(
+              opaqueEventId: 'contact-control:$envelopeId',
+              contactControl: payload,
+              discardOpenedPayload: true,
+            ),
+          );
+        }
+        return Result.success(
+          _PreparedApplication(
+            opaqueEventId: 'contact-control:$envelopeId',
+            contactControl: payload,
+            contactControlPlan: RecordProtocolNoticePlan(
+              peerUserId: normalizedSender,
+              version: version,
+            ),
+          ),
+        );
+      case CarriedOverConfirmations(:final records):
+        if (!isOwnSender ||
+            records.any(
+              (r) => protocolUuidString(r.peerUserId) == normalizedOwn,
+            )) {
+          return const Result.failure(refused);
+        }
+        return _prepareCarriedOverConfirmations(
+          envelopeId: envelopeId,
+          normalizedOwn: normalizedOwn,
+          payload: payload,
+        );
+      case PrivacySettingsRecord():
+        if (!isOwnSender) {
+          return const Result.failure(refused);
+        }
+        return Result.success(
+          _PreparedApplication(
+            opaqueEventId: 'contact-control:$envelopeId',
+            contactControl: payload,
+            discardOpenedPayload: true,
+          ),
+        );
+    }
+  }
+
+  Future<Result<_PreparedApplication>> _prepareMasterVerificationNotice({
+    required String envelopeId,
+    required String normalizedSender,
+    required String normalizedOwn,
+    required bool isOwnSender,
+    required MasterVerificationNoticeRecord record,
+    required Uint8List rawBytes,
+  }) async {
+    const refused = SecurityFailure(SecurityFailureKind.unauthenticatedInput);
+    if (rawBytes.length != ContactControlProtocolV1.kind3NoticeLength) {
+      return const Result.failure(refused);
+    }
+    final signerId = protocolUuidString(record.signerUserId);
+    final subjectId = protocolUuidString(record.subjectUserId);
+    if (signerId != normalizedOwn && subjectId != normalizedOwn) {
+      return const Result.failure(refused);
+    }
+    if (isOwnSender && signerId == normalizedOwn) {
+      final verifier = ownDeviceVerification;
+      if (verifier == null) {
+        return const Result.failure(
+          UnsupportedProtocolFailure(UnsupportedProtocolFailureKind.capability),
+        );
+      }
+      final preparedResult = await verifier.prepareOwnDeviceVerification(
+        record: record,
+      );
+      if (preparedResult case FailureResult(:final failure)) {
+        return Result.failure(failure);
+      }
+      final prepared =
+          (preparedResult as Success<PreparedOwnDeviceVerification>).value;
+      final trust = prepared.trust;
+      final identity = trust.identity;
+      final confirmedMaster = trust.confirmedMasterPublic;
+      final attestation = trust.attestation;
+      if (identity == null || confirmedMaster == null || attestation == null) {
+        return const Result.failure(
+          SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+        );
+      }
+      return Result.success(
+        _PreparedApplication(
+          opaqueEventId: 'contact-control:$envelopeId',
+          contactControl: record,
+          contactControlPlan: OwnDeviceVerificationCommitPlan(
+            peerUserId: trust.userId,
+            isVerified: trust.state == ContactTrustState.verified,
+            identity: identity,
+            confirmedMasterPublic: confirmedMaster,
+            attestation: attestation,
+            etag: trust.etag,
+            peerStateEtag: trust.peerStateEtag,
+            identityEtag: trust.identityEtag,
+            logHeadSequence: trust.logHeadSequence,
+            logHeadHash: trust.logHeadHash,
+            releaseHeldEnvelopesForUserId:
+                prepared.releaseHeldEnvelopesForUserId,
+          ),
+        ),
+      );
+    }
+
+    if (subjectId != normalizedOwn) {
+      return const Result.failure(refused);
+    }
+    if (!isOwnSender && signerId != normalizedSender) {
+      return const Result.failure(refused);
+    }
+    final peerId = signerId;
+    if (await isBlocked?.call(peerId) ?? false) {
+      return Result.success(
+        _PreparedApplication(
+          opaqueEventId: 'contact-control:$envelopeId',
+          contactControl: record,
+          discardOpenedPayload: true,
+        ),
+      );
+    }
+
+    final localContacts = contacts;
+    final verifier = identityCrypto;
+    if (localContacts == null || verifier == null) {
+      return const Result.failure(
+        UnsupportedProtocolFailure(UnsupportedProtocolFailureKind.capability),
+      );
+    }
+    final localIdentityResult = await localContacts.readLocalIdentity();
+    if (localIdentityResult case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    final localIdentity =
+        (localIdentityResult as Success<LocalAccountIdentity>).value;
+    if (!_same(
+      record.subjectMasterPublic,
+      localIdentity.identityPackage.masterPub,
+    )) {
+      return Result.success(
+        _PreparedApplication(
+          opaqueEventId: 'contact-control:$envelopeId',
+          contactControl: record,
+          discardOpenedPayload: true,
+        ),
+      );
+    }
+
+    final storedTrustResult = await localContacts.readTrust(peerId);
+    final storedIdentity = storedTrustResult is Success<ContactTrustRecord?>
+        ? storedTrustResult.value?.identity
+        : null;
+    var verified = await _verifyPeerNoticeSignature(
+      crypto: verifier,
+      identity: storedIdentity,
+      record: record,
+    );
+    if (!verified && peerIdentityRemote != null) {
+      final freshResult = await peerIdentityRemote!.fetchIdentity(
+        userId: peerId,
+      );
+      switch (freshResult) {
+        case FailureResult(:final failure):
+          if (failure is SecurityFailure) {
+            return const Result.failure(refused);
+          }
+          return Result.failure(failure);
+        case Success(:final value):
+          if (value case PeerIdentityUpdated(:final identity)) {
+            verified = await _verifyPeerNoticeSignature(
+              crypto: verifier,
+              identity: identity,
+              record: record,
+            );
+          }
+      }
+    }
+    if (!verified) {
+      return const Result.failure(refused);
+    }
+
+    return Result.success(
+      _PreparedApplication(
+        opaqueEventId: 'contact-control:$envelopeId',
+        contactControl: record,
+        contactControlPlan: StoreVerificationClaimPlan(
+          peerUserId: peerId,
+          signerUserId: signerId,
+          subjectMasterPublic: record.subjectMasterPublic,
+          signature: record.signature,
+          rawNoticeBytes: rawBytes,
+          replyRequested: record.replyRequested,
+          receivedAtMs: clock.now().toUtc().millisecondsSinceEpoch,
+          fromSnapshot: isOwnSender,
+        ),
+      ),
+    );
+  }
+
+  Future<Result<_PreparedApplication>> _prepareCarriedOverConfirmations({
+    required String envelopeId,
+    required String normalizedOwn,
+    required CarriedOverConfirmations payload,
+  }) async {
+    final localContacts = contacts;
+    final verifier = identityCrypto;
+    if (localContacts == null || verifier == null) {
+      return const Result.failure(
+        UnsupportedProtocolFailure(UnsupportedProtocolFailureKind.capability),
+      );
+    }
+    final localIdentityResult = await localContacts.readLocalIdentity();
+    if (localIdentityResult case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    final localIdentity =
+        (localIdentityResult as Success<LocalAccountIdentity>).value;
+    final ownUuid = _uuidBytes(normalizedOwn);
+    final ownMasterPublic = localIdentity.identityPackage.masterPub;
+    final ownUserSigningPublic = localIdentity.identityPackage.userSigningPub;
+
+    final verifiedRecords = <CarriedOverConfirmationRecord>[];
+    for (final record in payload.records) {
+      final peerId = protocolUuidString(record.peerUserId);
+      if (await isBlocked?.call(peerId) ?? false) {
+        continue;
+      }
+      if (!_same(record.ownMasterPublic, ownMasterPublic)) {
+        continue;
+      }
+      final trustResult = await localContacts.readTrust(peerId);
+      final trust = trustResult is Success<ContactTrustRecord?>
+          ? trustResult.value
+          : null;
+      final confirmedMaster = trust?.confirmedMasterPublic;
+      final attestation = trust?.attestation;
+      if (trust == null ||
+          trust.state != ContactTrustState.verified ||
+          confirmedMaster == null ||
+          attestation == null ||
+          !_same(confirmedMaster, record.peerMasterPublic)) {
+        continue;
+      }
+      final validAttestation = await verifier.verifyUserAttestation(
+        signerUserId: ownUuid,
+        signerUserSigningPublic: ownUserSigningPublic,
+        peerUserId: record.peerUserId,
+        peerMasterPublic: record.peerMasterPublic,
+        attestation: attestation,
+      );
+      if (validAttestation case Success()) {
+        verifiedRecords.add(record);
+      }
+    }
+
+    return Result.success(
+      _PreparedApplication(
+        opaqueEventId: 'contact-control:$envelopeId',
+        contactControl: payload,
+        contactControlPlan: StoreCarriedOverConfirmationsPlan(verifiedRecords),
+        discardOpenedPayload: verifiedRecords.isEmpty,
+      ),
+    );
+  }
+
+  Future<bool> _verifyPeerNoticeSignature({
+    required IdentityCryptoPort crypto,
+    required PeerIdentityPublic? identity,
+    required MasterVerificationNoticeRecord record,
+  }) async {
+    if (identity == null) {
+      return false;
+    }
+    final verifiedIdentity = await crypto.verifyIdentity(
+      userId: record.signerUserId,
+      identity: identity,
+    );
+    if (verifiedIdentity case FailureResult()) {
+      return false;
+    }
+    final verifiedSignature = await crypto.verifyUserAttestation(
+      signerUserId: record.signerUserId,
+      signerUserSigningPublic: identity.userSigningPublic,
+      peerUserId: record.subjectUserId,
+      peerMasterPublic: record.subjectMasterPublic,
+      attestation: UserSigningAttestation(record.signature),
+    );
+    return verifiedSignature is Success<void>;
+  }
+
+  Result<_PreparedApplication> _discardBlocked(String envelopeId) =>
+      Result.success(
+        _PreparedApplication(
+          opaqueEventId: 'blocked-direct:$envelopeId',
+          discardOpenedPayload: true,
+        ),
+      );
+
+  Result<_PreparedApplication> _dropAdmission(String envelopeId) =>
+      Result.success(
+        _PreparedApplication(
+          opaqueEventId: 'dropped-direct:$envelopeId',
+          discardOpenedPayload: true,
+          droppedByAdmissionPolicy: true,
+        ),
+      );
+
+  Future<bool> _isDirectPeerMutual(
+    String peerUserId, {
+    required bool blocked,
+  }) async {
+    if (blocked) {
+      return false;
+    }
+    final localContacts = contacts;
+    if (localContacts == null) {
+      return true;
+    }
+    return (await localContacts.readDirectConversationTrustState(peerUserId)) ==
+        DirectConversationTrustState.mutual;
+  }
+
+  Future<bool> _isAuthorizedGroupHeader(
+    ApplicationEventRecord? header,
+    String senderUserId,
+  ) async {
+    if (header == null) {
+      return false;
+    }
+    final directResult = await applicationProtocol.deriveDirectConversationId(
+      firstUserId: _uuidBytes(currentUserId),
+      secondUserId: _uuidBytes(senderUserId),
+    );
+    if (directResult case Success(
+      :final value,
+    ) when _same(value, header.conversationId)) {
+      return false;
+    }
+    final checker = isAuthorizedGroupContext;
+    if (checker == null) {
+      return false;
+    }
+    return checker(
+      conversationId: protocolBytesToHex(header.conversationId),
+      senderUserId: senderUserId,
+    );
+  }
+
+  Future<StoreVerificationClaimPlan?> _probeUnverifiedInitialNotice({
+    required Uint8List envelope,
+    required PairwiseInboundPreparationContext inbound,
+    required native.PairwiseInitialSenderProjection probe,
+    required PeerPublicDevice senderDevice,
+    required String senderUserId,
+    required Uint8List? userSigningPublic,
+  }) async {
+    if (senderUserId.toLowerCase() == currentUserId.toLowerCase()) {
+      return null;
+    }
+    if (await isBlocked?.call(senderUserId) ?? false) {
+      return null;
+    }
+    final decoder = contactControlCrypto;
+    final localContacts = contacts;
+    final verifier = identityCrypto;
+    if (decoder == null ||
+        localContacts == null ||
+        verifier == null ||
+        userSigningPublic == null ||
+        userSigningPublic.length != 32) {
+      return null;
+    }
+    try {
+      final inspection = await crypto.inspectUnverifiedInitialNotice(
+        deviceState: inbound.deviceState.opaqueState,
+        unixDay: _unixDay(),
+        recipientDeviceId: _uuidBytes(localDeviceId),
+        recipientUserId: _uuidBytes(currentUserId),
+        envelope: envelope,
+        probe: probe,
+        senderUserId: _uuidBytes(senderUserId),
+        senderDevice: senderDevice,
+        senderUserSigningPublic: userSigningPublic,
+      );
+      if (inspection case FailureResult()) {
+        return null;
+      }
+      final noticeBytes =
+          (inspection as Success<native.UnverifiedInitialNoticeInspection>)
+              .value
+              .noticeBytes;
+      if (noticeBytes == null ||
+          noticeBytes.length != ContactControlProtocolV1.kind3NoticeLength) {
+        return null;
+      }
+      final decoded = await decoder.decodeContactControl(noticeBytes);
+      if (decoded case FailureResult()) {
+        return null;
+      }
+      final payload = (decoded as Success<ContactControlPayload>).value;
+      if (payload is! MasterVerificationNoticeRecord) {
+        return null;
+      }
+      final normalizedSender = senderUserId.toLowerCase();
+      final normalizedOwn = currentUserId.toLowerCase();
+      final signerId = protocolUuidString(payload.signerUserId);
+      final subjectId = protocolUuidString(payload.subjectUserId);
+      if (signerId != normalizedSender || subjectId != normalizedOwn) {
+        return null;
+      }
+      final localIdentityResult = await localContacts.readLocalIdentity();
+      if (localIdentityResult case FailureResult()) {
+        return null;
+      }
+      final localIdentity =
+          (localIdentityResult as Success<LocalAccountIdentity>).value;
+      if (!_same(
+        payload.subjectMasterPublic,
+        localIdentity.identityPackage.masterPub,
+      )) {
+        return null;
+      }
+      final sigResult = await verifier.verifyUserAttestation(
+        signerUserId: payload.signerUserId,
+        signerUserSigningPublic: userSigningPublic,
+        peerUserId: payload.subjectUserId,
+        peerMasterPublic: payload.subjectMasterPublic,
+        attestation: UserSigningAttestation(payload.signature),
+      );
+      if (sigResult case FailureResult()) {
+        return null;
+      }
+      return StoreVerificationClaimPlan(
+        peerUserId: normalizedSender,
+        signerUserId: normalizedSender,
+        subjectMasterPublic: payload.subjectMasterPublic,
+        signature: payload.signature,
+        rawNoticeBytes: noticeBytes,
+        replyRequested: payload.replyRequested,
+        receivedAtMs: clock.now().toUtc().millisecondsSinceEpoch,
+        fromSnapshot: false,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
   Future<Result<_PreparedApplication>> _prepareApplication({
     required String envelopeId,
     required String senderUserId,
     required String senderDeviceId,
     required Uint8List openedPayload,
+    required bool blocked,
   }) async {
     if (_isDeviceControl(openedPayload)) {
       final controlResult = await deviceControlCrypto.decodeDeviceControl(
@@ -646,10 +1225,15 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     }
     final decodedResult = await applicationProtocol.decode(openedPayload);
     if (decodedResult case FailureResult(failure: final failure)) {
-      return Result.failure(failure);
+      return blocked ? _discardBlocked(envelopeId) : Result.failure(failure);
     }
+    final peerSender =
+        senderUserId.toLowerCase() != currentUserId.toLowerCase();
     final decoded = (decodedResult as Success<DecodedApplicationEvent>).value;
     if (decoded is UnsupportedApplicationEvent) {
+      if (blocked) {
+        return _dropAdmission(envelopeId);
+      }
       final header = decoded.header;
       if (header != null &&
           (protocolUuidString(header.senderUserId) !=
@@ -659,6 +1243,11 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         return const Result.failure(
           SecurityFailure(SecurityFailureKind.unauthenticatedInput),
         );
+      }
+      if (peerSender &&
+          !await _isAuthorizedGroupHeader(header, senderUserId) &&
+          !await _isDirectPeerMutual(senderUserId, blocked: blocked)) {
+        return _dropAdmission(envelopeId);
       }
       final eventId = header == null
           ? null
@@ -687,6 +1276,9 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     }
     final supported = decoded as SupportedApplicationEvent;
     final event = supported.event;
+    if (blocked && event.kind == ApplicationEventKind.typingSet) {
+      return _discardBlocked(envelopeId);
+    }
     if (protocolUuidString(event.senderUserId) != senderUserId.toLowerCase() ||
         protocolUuidString(event.senderDeviceId) !=
             senderDeviceId.toLowerCase() ||
@@ -704,6 +1296,11 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     }
     final conversation =
         (conversationResult as Success<ResolvedApplicationConversation>).value;
+    if (peerSender &&
+        conversation.kind == ConversationKind.direct &&
+        !await _isDirectPeerMutual(senderUserId, blocked: blocked)) {
+      return _dropAdmission(envelopeId);
+    }
     final eventId = protocolBytesToHex(event.eventId);
     return Result.success(
       _PreparedApplication(
@@ -932,6 +1529,10 @@ final class _PreparedApplication {
     this.applicationEvent,
     this.unsupportedApplicationEvent,
     this.deviceControlEvent,
+    this.contactControl,
+    this.contactControlPlan,
+    this.discardOpenedPayload = false,
+    this.droppedByAdmissionPolicy = false,
     this.historyApplicationEvents = const [],
   });
 
@@ -942,6 +1543,10 @@ final class _PreparedApplication {
   final ApplicationEventCommit? applicationEvent;
   final UnsupportedApplicationCommit? unsupportedApplicationEvent;
   final DeviceControlEvent? deviceControlEvent;
+  final ContactControlPayload? contactControl;
+  final ContactControlCommitPlan? contactControlPlan;
+  final bool discardOpenedPayload;
+  final bool droppedByAdmissionPolicy;
   final List<ApplicationEventCommit> historyApplicationEvents;
 }
 

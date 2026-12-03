@@ -1,12 +1,19 @@
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/application/ports/port.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 
-abstract interface class DirectoryRemotePort implements Port {
-  Future<Result<List<DirectoryUser>>> fetchActivatedUsers();
+abstract interface class UserLookupRemotePort implements Port {
+  Future<Result<DirectoryUser>> lookupUsername(String username);
+}
+
+abstract interface class AccountDiscoverabilityRemotePort implements Port {
+  Future<Result<bool>> fetchDiscoverability();
+
+  Future<Result<bool>> updateDiscoverability({required bool discoverable});
 }
 
 abstract interface class ProfileRemotePort implements Port {
@@ -66,7 +73,49 @@ abstract interface class ContactLocalPort implements Port {
 
   Stream<ContactProjection?> watchContact(String userId);
 
-  Future<Result<void>> replaceDirectory(List<DirectoryUser> users);
+  Stream<Map<String, String>> watchCoMemberNames();
+
+  Stream<List<ContactProjection>> watchMemberContacts(Set<String> userIds);
+
+  Future<List<ContactEntryRecord>> readAllContactEntries();
+
+  Future<List<BlockedPeerRecord>> readAllBlockedPeers();
+
+  Future<ContactEntryRecord?> readContactEntry(String userId);
+
+  Future<BlockedPeerRecord?> readBlockedPeer(String userId);
+
+  Future<Result<ContactEntryRecord>> saveLocalContact({
+    required String userId,
+    required String? username,
+    required String localDeviceId,
+    required String ownUserId,
+  });
+
+  Future<Result<ContactEntryRecord>> removeLocalContact({
+    required String userId,
+    required String localDeviceId,
+    required String ownUserId,
+  });
+
+  Future<Result<BlockedPeerRecord>> setLocalBlock({
+    required String userId,
+    required bool blocked,
+    required String localDeviceId,
+    required String ownUserId,
+  });
+
+  Future<void> applyContactEntryRecordsInsideTransaction(
+    List<ContactEntryRecord> records, {
+    required String ownUserId,
+  });
+
+  Future<void> applyBlockedPeerRecordsInsideTransaction(
+    List<BlockedPeerRecord> records, {
+    required String ownUserId,
+  });
+
+  Future<void> pruneCoMemberNames({String? ownUserId});
 
   Future<Result<ContactTrustRecord?>> readTrust(String userId);
 
@@ -93,6 +142,96 @@ abstract interface class ContactLocalPort implements Port {
   );
 
   Future<Result<LocalAccountIdentity>> readLocalIdentity();
+
+  Future<PeerVerificationClaim?> readVerificationClaim(String peerUserId);
+
+  Future<List<PeerVerificationClaim>> readAllVerificationClaims();
+
+  Stream<PeerVerificationClaim?> watchVerificationClaim(String peerUserId);
+
+  Future<void> storeVerificationClaim(PeerVerificationClaim claim);
+
+  Future<void> storeVerificationClaimInsideTransaction(
+    PeerVerificationClaim claim,
+  );
+
+  Future<int> pruneExpiredUnauthenticatedClaims({int? nowMs});
+
+  Future<void> deleteVerificationClaim(String peerUserId);
+
+  Future<void> deleteVerificationClaimInsideTransaction(String peerUserId);
+
+  Future<CarriedOverConfirmation?> readCarriedOverConfirmation(
+    String peerUserId,
+  );
+
+  Future<List<CarriedOverConfirmation>> readAllCarriedOverConfirmations();
+
+  Future<void> storeCarriedOverConfirmations(
+    List<CarriedOverConfirmation> confirmations,
+  );
+
+  Future<void> storeCarriedOverConfirmationsInsideTransaction(
+    List<CarriedOverConfirmation> confirmations,
+  );
+
+  Future<void> deleteCarriedOverConfirmation(String peerUserId);
+
+  Future<void> deleteCarriedOverConfirmationInsideTransaction(
+    String peerUserId,
+  );
+
+  Future<PeerNoticeState?> readPeerNoticeState(String peerUserId);
+
+  Future<void> recordDailyNoticeSent({
+    required String peerUserId,
+    required int utcDay,
+  });
+
+  Future<void> recordProtocolNoticeVersion({
+    required String peerUserId,
+    required int version,
+  });
+
+  Future<void> recordProtocolNoticeInsideTransaction({
+    required String peerUserId,
+    required int version,
+  });
+
+  Future<DirectConversationTrustState> readDirectConversationTrustState(
+    String peerUserId,
+  );
+
+  Future<List<String>> readAwaitingPeerUserIds();
+
+  Future<void> clearVerificationClaimReplyRequested({
+    required String peerUserId,
+    required Uint8List rawNoticeBytes,
+  });
+
+  Future<List<ContactTrustRecord>> readAllTrustRecords();
+
+  Future<void> applyOwnDeviceVerificationInsideTransaction({
+    required ContactTrustRecord trust,
+    List<PeerPublicDevice>? devices,
+    List<VerifiedDeviceLogRecord>? logRecords,
+  });
+}
+
+final class PreparedOwnDeviceVerification {
+  const PreparedOwnDeviceVerification({
+    required this.trust,
+    this.releaseHeldEnvelopesForUserId,
+  });
+
+  final ContactTrustRecord trust;
+  final String? releaseHeldEnvelopesForUserId;
+}
+
+abstract interface class OwnDeviceVerificationPort implements Port {
+  Future<Result<PreparedOwnDeviceVerification>> prepareOwnDeviceVerification({
+    required MasterVerificationNoticeRecord record,
+  });
 }
 
 abstract interface class PeerAuthenticationService implements Port {
@@ -106,7 +245,22 @@ abstract interface class PeerAuthenticationService implements Port {
     required Uint8List exactMasterPublic,
   });
 
+  Future<Result<void>> sendManualVerificationNotice(String userId);
+
   Future<Result<SafetyFingerprint>> safetyFingerprint(String userId);
+}
+
+/// Dispatches an encoded `CPCTV001` kind-3 verification notice to the peer's
+/// live devices and optionally this account's own other live devices in one
+/// outbox batch (§5.3, §5.7).
+abstract interface class VerificationNoticeDispatchPort implements Port {
+  Future<Result<void>> sendNotice({
+    required String operationId,
+    required String eventId,
+    required String peerUserId,
+    required Uint8List noticeBytes,
+    required bool includeOwnDevices,
+  });
 }
 
 /// Told when this account has just verified a peer out of band, after the

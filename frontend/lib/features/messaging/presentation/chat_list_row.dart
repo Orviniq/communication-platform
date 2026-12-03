@@ -25,52 +25,183 @@ List<ChatListItemViewModel> chatListItems(
   required List<ContactProjection> contacts,
   required DateTime now,
   required AppLocalizations strings,
+  Set<String> blocked = const {},
+  bool rtl = false,
 }) {
-  final names = {
-    for (final contact in contacts) contact.userId: contact.presentationName,
+  final blockedIds = {
+    for (final id in blocked) id.toLowerCase(),
+    for (final contact in contacts)
+      if (contact.isBlocked) contact.userId.toLowerCase(),
+  };
+  final contactById = {
+    for (final contact in contacts) contact.userId.toLowerCase(): contact,
   };
   return ChatViewModelMapper.summaries(
     summaries,
     now: now,
     savedMessagesTitle: strings.savedMessagesTitle,
-    peerTitle: (id) => names[id] ?? strings.userUnknown,
-    peerAvatarSeed: (id) => names.containsKey(id) ? null : groupAvatarSeed(id),
+    peerTitle: (id) {
+      final contact = contactById[id.toLowerCase()];
+      final name = contact?.presentationName ?? '';
+      return name.isEmpty ? strings.userUnknown : name;
+    },
+    peerAvatarSeed: (id) {
+      final contact = contactById[id.toLowerCase()];
+      final name = contact?.presentationName ?? '';
+      return name.isEmpty ? groupAvatarSeed(id) : null;
+    },
+    directPreview: (id) {
+      final normalizedId = id.toLowerCase();
+      if (blockedIds.contains(normalizedId)) {
+        return strings.contactBlocked;
+      }
+      final contact = contactById[normalizedId];
+      final state =
+          contact?.directTrustState ?? DirectConversationTrustState.unverified;
+      return switch (state) {
+        DirectConversationTrustState.mutual => null,
+        DirectConversationTrustState.blocked => strings.contactBlocked,
+        DirectConversationTrustState.unverified ||
+        DirectConversationTrustState.peerSaysVerified =>
+          strings.chatsPreviewNotVerified,
+        DirectConversationTrustState.awaitingPeer =>
+          strings.chatsPreviewWaitingForPeer(
+            _peerNameForPreview(
+              contact: contact,
+              unknownUser: strings.userUnknown,
+              rtl: rtl,
+            ),
+          ),
+        DirectConversationTrustState.keyChanged =>
+          strings.chatsPreviewSafetyNumberChanged,
+        DirectConversationTrustState.deviceProblem =>
+          switch (contact?.trustState) {
+            ContactTrustState.deviceLogFork => strings.safetyForkState,
+            ContactTrustState.invalidDevice => strings.safetyInvalidDeviceState,
+            _ => strings.safetyIdentityUnavailableState,
+          },
+      };
+    },
   );
 }
 
-/// The senders in [held], as the Chats list shows them (ADR-093 D18).
+String _peerNameForPreview({
+  required ContactProjection? contact,
+  required String unknownUser,
+  required bool rtl,
+}) {
+  final name = contact == null || contact.username.isEmpty
+      ? unknownUser
+      : '@${contact.username}';
+  return rtl ? '\u2066$name\u2069' : name;
+}
+
+/// The senders in [held] and live unauthenticated [claims], merged per peer as
+/// the Chats list shows them (ADR-093 D18, §5.11).
 ///
 /// A sender is named by the username the local contact list holds for it, with
 /// an `@`, or, for a user this phone has no row for, [unknownUser] without one
-/// (with an id-seeded avatar). There is no lookup: the server has no route
-/// from a user id to a name, and the name is the sender's claim either way.
+/// (with an id-seeded avatar). Snapshot claims (`fromSnapshot == true`),
+/// blocked peers, and already-`verified` peers never produce a row.
 List<ChatHeldSenderViewModel> chatHeldSenderItems(
   List<HeldSender> held, {
   required List<ContactProjection> contacts,
   required String unknownUser,
+  List<PeerVerificationClaim> claims = const [],
+  Set<String> blocked = const {},
+  DateTime? now,
 }) {
-  final usernames = {
-    for (final contact in contacts) contact.userId: contact.username,
+  final blockedIds = {
+    for (final id in blocked) id.toLowerCase(),
+    for (final contact in contacts)
+      if (contact.isBlocked) contact.userId.toLowerCase(),
   };
+  final contactById = {
+    for (final contact in contacts) contact.userId.toLowerCase(): contact,
+  };
+  final heldByPeer = <String, HeldSender>{};
+  for (final sender in held) {
+    final peerId = sender.userId.toLowerCase();
+    if (sender.count > 0 && !blockedIds.contains(peerId)) {
+      heldByPeer[peerId] = sender;
+    }
+  }
+  final liveClaimByPeer = <String, PeerVerificationClaim>{};
+  final nowMs = now?.toUtc().millisecondsSinceEpoch;
+  for (final claim in claims) {
+    final peerId = claim.peerUserId.toLowerCase();
+    if (claim.fromSnapshot || blockedIds.contains(peerId)) {
+      continue;
+    }
+    if (nowMs != null && claim.isExpiredAt(nowMs)) {
+      continue;
+    }
+    final contact = contactById[peerId];
+    if (contact != null &&
+        (contact.isVerified ||
+            contact.directTrustState == DirectConversationTrustState.mutual)) {
+      continue;
+    }
+    if (contact != null &&
+        contact.directTrustState == DirectConversationTrustState.keyChanged &&
+        !contact.hasUnauthenticatedClaim) {
+      continue;
+    }
+    final existing = liveClaimByPeer[peerId];
+    if (existing == null || claim.receivedAtMs >= existing.receivedAtMs) {
+      liveClaimByPeer[peerId] = claim;
+    }
+  }
+  final orderedPeerIds = <String>[
+    ...heldByPeer.keys,
+    for (final peerId in liveClaimByPeer.keys)
+      if (!heldByPeer.containsKey(peerId)) peerId,
+  ];
   return [
-    for (final sender in held)
-      if (sender.count > 0)
-        _heldSenderItem(sender, usernames[sender.userId], unknownUser),
+    for (final peerId in orderedPeerIds)
+      _heldOrClaimItem(
+        heldSender: heldByPeer[peerId],
+        claim: liveClaimByPeer[peerId],
+        contact: contactById[peerId],
+        unknownUser: unknownUser,
+      ),
   ];
 }
 
-ChatHeldSenderViewModel _heldSenderItem(
-  HeldSender sender,
-  String? username,
-  String unknownUser,
-) => ChatHeldSenderViewModel(
-  userId: sender.userId,
-  sender: username == null ? unknownUser : '@$username',
-  avatarName: username ?? unknownUser,
-  avatarSeed: username == null ? groupAvatarSeed(sender.userId) : null,
-  count: sender.count,
-  latestHeldAt: sender.latestHeldAt,
-);
+ChatHeldSenderViewModel _heldOrClaimItem({
+  required HeldSender? heldSender,
+  required PeerVerificationClaim? claim,
+  required ContactProjection? contact,
+  required String unknownUser,
+}) {
+  final userId = heldSender?.userId ?? claim!.peerUserId;
+  final username = contact != null && contact.username.isNotEmpty
+      ? contact.username
+      : null;
+  final hasLiveClaim = claim != null;
+  final keyChanged =
+      hasLiveClaim &&
+      contact?.directTrustState == DirectConversationTrustState.keyChanged;
+  final claimAt = claim == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch(claim.receivedAtMs, isUtc: true);
+  final latestHeldAt = switch ((heldSender?.latestHeldAt, claimAt)) {
+    (final h?, final c?) => h.isAfter(c) ? h : c,
+    (final h?, null) => h,
+    (null, final c?) => c,
+    (null, null) => DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+  };
+  return ChatHeldSenderViewModel(
+    userId: userId,
+    sender: username == null ? unknownUser : '@$username',
+    avatarName: username ?? unknownUser,
+    avatarSeed: username == null ? groupAvatarSeed(userId) : null,
+    count: heldSender?.count ?? 0,
+    latestHeldAt: latestHeldAt,
+    hasLiveClaim: hasLiveClaim,
+    keyChanged: keyChanged,
+  );
+}
 
 /// The rows of the Chats list, in order.
 ///
@@ -191,10 +322,12 @@ class ChatHeldSenderRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
-    final line = strings.chatsHeldSenderLine(
-      sender.count,
-      chatNameForSentence(context, sender.sender),
-    );
+    final peer = chatNameForSentence(context, sender.sender);
+    final line = sender.hasLiveClaim
+        ? (sender.keyChanged
+              ? strings.chatsClaimKeyChangedLine(peer)
+              : strings.chatsClaimSenderLine(peer))
+        : strings.chatsHeldSenderLine(sender.count, peer);
     return Semantics(
       button: true,
       label: line,

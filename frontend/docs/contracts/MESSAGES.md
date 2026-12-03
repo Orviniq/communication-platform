@@ -69,7 +69,7 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 | `receipt.read` | Explicit read message IDs | yes |
 | `typing.set` | Short-lived typing state | no, signal only |
 | [`profile.publish`](../architecture/decisions/104-profile-publishing.md) | Profile version/key/material announcement[^profile-publish] | yes |
-| `contact.master_verify` | User-signing-key signature over a verified peer master key | yes, own devices and optionally peer |
+| `contact.master_verify` | `CPCTV001` kind 3, user-signing-key attestation over a verified peer master key | yes, own devices and peer |
 | `group.control` | Signed group create, membership, role, or metadata transition, carried as a `CPGSV001` group payload rather than an application-event kind (see Groups) | yes |
 | `group.history_batch` | Reserved. A group's history policy is new messages only, so nothing re-shares past events with a new member | — |
 | `history.transfer_manifest` | Authorize and describe own-device history transfer | yes |
@@ -78,8 +78,10 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 | `room.control` | Signed voice-room create, membership or rename transition, carried as a `CPVRV001` room payload rather than an application-event kind (see Voice rooms) | yes |
 | `room.signal` | Reserved. A call's join, leave, offer, answer, candidates, participant query and ephemeral text are `CPVSV001` payloads in volatile `signal` frames, never application events (see Voice rooms) | — |
 | `session.repair` | Authenticated request/response for pairwise repair | yes |
-| `protocol.notice` | Supported-version/capability announcement | yes |
-| `contact.block_set` | Required private block-state synchronization, pending | yes, own devices only |
+| `protocol.notice` | `CPCTV001` kind 4, supported contact-protocol version advisory reply | yes |
+| `contact.entry_set` | `CPCTV001` kind 1, contact entry or tombstone | yes, own devices only |
+| `contact.block_set` | `CPCTV001` kind 2, private block or unblock register | yes, own devices only |
+| `contact.carried_over` | `CPCTV001` kind 6, pre-upgrade carried-over mutual confirmation anchor | yes, own devices only |
 | `privacy.settings_set` | Required account presence and read-receipt preferences, pending `CPCTV001` kind 7 | yes, own devices only |
 
 [^profile-publish]: The [native codec](../../native/crypto_core/src/profile.rs) encodes and decodes `CPCTV001` kind 5. Its [fixtures](../../native/crypto_core/vectors/profile-v1.json) cover own-device, direct and group scopes. Production dispatch and admission are pending.
@@ -87,11 +89,16 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 Unknown kinds are stored as unsupported encrypted events, bounded in size, and never
 partially interpreted.
 
-`contact.master_verify` contains the exact peer user ID, master-key bytes/fingerprint,
-verification protocol version, and user-signing-key signature. It is created only after
-successful out-of-band SAS/QR confirmation, synchronized to the user's own cross-signed
-devices, and included in the recovery-protected identity material. It never makes a
-server-supplied first-seen key trusted.
+`contact.master_verify` (`CPCTV001` kind 3) is a fixed 140-byte record carrying
+the signer user ID, subject user ID, subject master public key, user-signing
+attestation signature, and `reply_requested` bit. It is sent after out-of-band
+verification to every live device of the peer and every other live device of this
+account in one `POST /api/v1/envelopes` batch ([ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)). Receiving a
+peer's kind 3 record stores a claim (`peer_verification_claims`) and never marks
+the peer `verified`; an unverified initial envelope carrying one is read via the
+non-committing probe of [PAIRWISE-V1.md](PAIRWISE-V1.md#non-committing-initial-notice-inspection) and still held. `contact.carried_over`
+(`CPCTV001` kind 6) is written once by the upgrade migration when a verified peer
+already has a committed peer-authored direct event and syncs only to own devices.
 
 ## Message creation
 
@@ -183,12 +190,7 @@ already relays and drops when the target has no socket.
   `lease_ms` of 40,000), `here` (the answer to a watch, saying whether the device types),
   `typing` (a conversation, active or not, a `ttl_ms` of at most 15,000) and `gone` (the device left
   the foreground, or turned its status off). Every frame is a 1024-byte blob.
-- **Who may send and receive.** Only verified peers with a ready pairwise session, never the user's
-  own devices, and only for a conversation both accounts hold: a direct chat with that peer, or an
-  active group of at most 32 members. Saved Messages and unverified peers are excluded.
-  The binding contract requires `MUTUAL` for direct chats, blocking and audience
-  enforcement on admission and send, and coverage for groups through 50 members.
-  See the [presence gaps](../STATUS.md#presence-voice-and-delivery).
+- **Who may send and receive.** Only `MUTUAL` direct-chat peers (`DirectConversationTrustState.mutual`, [ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)) and verified active group members (up to 32 members) with a ready pairwise session, never the user's own devices or blocked peers. Saved Messages, unverified peers, and one-sided direct-chat states (`awaitingPeer`, `peerSaysVerified`, `keyChanged`, `deviceProblem`) are excluded. Account-wide audience enforcement and coverage for groups through 50 members remain open under [presence gaps](../STATUS.md#presence-voice-and-delivery).
 - **Peer reads** (ADR-098 D7, amended by ADR-101). Presence learns a peer's verified devices from
   one `POST /api/v1/peers` for up to 64 accounts and keeps each answer. An answer under 10 s old is
   served as it is; one under 60 s old that verified the account is served at once and read again in
@@ -259,20 +261,28 @@ member this user has not verified and a group over 32 members show nothing). The
 presence line was structurally false for exactly that reason. A voice call reports a participant
 present because a connection to them is open, which is observed rather than asserted.
 
+## Direct conversation admission
+
+Per [contacts and trust §§5.5–5.6](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#55-the-conversation-state) and [ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md), direct conversations enforce mutual verification (`DirectConversationTrustState.mutual`) on both outbound sends and inbound envelope inspection (for both new initial envelopes and existing ratchet sessions):
+
+- **Admitted only in `MUTUAL`:** `message.create`, `message.edit`, `message.delete`, `message.reaction_set`, `message.pin_set`, `receipt.delivered`, `receipt.read`, unsupported direct application events, and `CPPSV001` typing/presence signals.
+- **Dropped outside `MUTUAL`:** When a direct application event arrives while the conversation is not `MUTUAL` (`blocked`, `deviceProblem`, `keyChanged`, `unverified`, `peerSaysVerified`, `awaitingPeer`), the inspector commits the pairwise session transition and replay marker, commits no message/receipt/notification/unsupported row, and acknowledges the envelope immediately without spending retry budget.
+- **Allowlist outside `MUTUAL`:** Session establishment for a sender this device has verified, `CPCTV001` kind `3` verification notices, `CPCTV001` kind `4` protocol notices, and `session.repair` remain admitted (group payloads, voice-room payloads, device-log gossip, and own-device envelopes/snapshots are unchanged).
+- **Outbound send gate:** `PairwiseSendPreparationAdapter`, `PairwiseFanoutCoordinator`, `SendConversationEvents`, and queued outbox batches refuse direct-conversation events with `policyBlocked` unless the conversation is `MUTUAL`.
+
 ## Blocking
 
-The following is required behavior. Client-side blocking and its presence
-enforcement remain gaps. See [contacts and trust](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#33-blocking).
-
-Blocking is private account state held by the client's own devices. `contact.block_set` contains the
-target user ID, blocked boolean, monotonic revision, and event ID and is encrypted only
-to the user's other live devices. It remains in each device's local history and is never
-sent to the blocked contact.
+Blocking is private account state held by the client's own devices. A
+`contact.block_set` record carries the target user ID, blocked boolean, revision, and
+author device ID. The sender encrypts it only to other live devices on the same
+account. See [contacts and trust](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#33-blocking).
 
 For a blocked DM sender, the client still authenticates/decrypts enough to prevent queue
-abuse, records the envelope as processed, and acknowledges it, but does not persist or
-display message content, send receipts, subscribe/share presence, show typing, or create
-notifications. Blocking does not claim to stop the sender from submitting ciphertext.
+abuse, commits the ratchet and replay marker, and acknowledges it. The client drops its
+direct content (including `CPCTV001` kind `3` and kind `4` notices from the blocked peer)
+and suppresses receipts, presence, typing, and notifications. A blocked unverified initial
+stays held unopened with its alert hidden, and blocked peers cannot be verified or sent
+notices. Blocking does not claim to stop the sender from submitting ciphertext.
 In shared groups, a blocked author's control events are still verified and applied; their
 ordinary content may be locally collapsed without corrupting group state.
 
@@ -430,9 +440,12 @@ A revision of zero carries an all-zero hash, and a payload is at most 200,000 by
 ### Own-device history
 
 Own-device history transfer uses a cross-signing-authorized manifest followed by bounded
-`history.transfer_batch` events over ordinary per-device envelopes. It transfers content
-only, preserves original event IDs for deduplication, states source completeness, and
-never contains Double Ratchet state or a group's control state. A mailbox `pruned_through`
+`history.transfer_batch` events over ordinary per-device envelopes. It preserves original event IDs for
+deduplication and states source completeness. Separate `CPCTV001` envelopes carry the
+contact entries (kind `1`), block registers (kind `2`), verification attestations and
+claims (kind `3`, with snapshot claims marked `from_snapshot` to suppress alerts), and
+carried-over confirmations (kind `6`) before transfer completion. Double Ratchet state and group
+control state stay on the source. A mailbox `pruned_through`
 gap is repaired through the authenticated session-repair path and a member's answer to a
 state request (Group payloads), not by replaying history batches.
 

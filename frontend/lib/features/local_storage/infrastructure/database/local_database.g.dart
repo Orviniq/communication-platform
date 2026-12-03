@@ -26761,6 +26761,2122 @@ class QuarantineRecordsCompanion extends UpdateCompanion<QuarantineRecord> {
   }
 }
 
+class $ContactEntriesTable extends ContactEntries
+    with TableInfo<$ContactEntriesTable, ContactEntry> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ContactEntriesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _revisionMeta = const VerificationMeta(
+    'revision',
+  );
+  @override
+  late final GeneratedColumn<int> revision = GeneratedColumn<int>(
+    'revision',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(revision).isBetweenValues(1, 0xffffffff),
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _authorDeviceIdMeta = const VerificationMeta(
+    'authorDeviceId',
+  );
+  @override
+  late final GeneratedColumn<String> authorDeviceId = GeneratedColumn<String>(
+    'author_device_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _stateMeta = const VerificationMeta('state');
+  @override
+  late final GeneratedColumn<int> state = GeneratedColumn<int>(
+    'state',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(state).isBetweenValues(0, 1),
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _usernameMeta = const VerificationMeta(
+    'username',
+  );
+  @override
+  late final GeneratedColumn<String> username = GeneratedColumn<String>(
+    'username',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    userId,
+    revision,
+    authorDeviceId,
+    state,
+    username,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'contact_entries';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<ContactEntry> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
+    }
+    if (data.containsKey('revision')) {
+      context.handle(
+        _revisionMeta,
+        revision.isAcceptableOrUnknown(data['revision']!, _revisionMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_revisionMeta);
+    }
+    if (data.containsKey('author_device_id')) {
+      context.handle(
+        _authorDeviceIdMeta,
+        authorDeviceId.isAcceptableOrUnknown(
+          data['author_device_id']!,
+          _authorDeviceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_authorDeviceIdMeta);
+    }
+    if (data.containsKey('state')) {
+      context.handle(
+        _stateMeta,
+        state.isAcceptableOrUnknown(data['state']!, _stateMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_stateMeta);
+    }
+    if (data.containsKey('username')) {
+      context.handle(
+        _usernameMeta,
+        username.isAcceptableOrUnknown(data['username']!, _usernameMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {userId};
+  @override
+  ContactEntry map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ContactEntry(
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      )!,
+      revision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}revision'],
+      )!,
+      authorDeviceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}author_device_id'],
+      )!,
+      state: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}state'],
+      )!,
+      username: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}username'],
+      ),
+    );
+  }
+
+  @override
+  $ContactEntriesTable createAlias(String alias) {
+    return $ContactEntriesTable(attachedDatabase, alias);
+  }
+}
+
+class ContactEntry extends DataClass implements Insertable<ContactEntry> {
+  final String userId;
+  final int revision;
+  final String authorDeviceId;
+  final int state;
+  final String? username;
+  const ContactEntry({
+    required this.userId,
+    required this.revision,
+    required this.authorDeviceId,
+    required this.state,
+    this.username,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['user_id'] = Variable<String>(userId);
+    map['revision'] = Variable<int>(revision);
+    map['author_device_id'] = Variable<String>(authorDeviceId);
+    map['state'] = Variable<int>(state);
+    if (!nullToAbsent || username != null) {
+      map['username'] = Variable<String>(username);
+    }
+    return map;
+  }
+
+  ContactEntriesCompanion toCompanion(bool nullToAbsent) {
+    return ContactEntriesCompanion(
+      userId: Value(userId),
+      revision: Value(revision),
+      authorDeviceId: Value(authorDeviceId),
+      state: Value(state),
+      username: username == null && nullToAbsent
+          ? const Value.absent()
+          : Value(username),
+    );
+  }
+
+  factory ContactEntry.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ContactEntry(
+      userId: serializer.fromJson<String>(json['userId']),
+      revision: serializer.fromJson<int>(json['revision']),
+      authorDeviceId: serializer.fromJson<String>(json['authorDeviceId']),
+      state: serializer.fromJson<int>(json['state']),
+      username: serializer.fromJson<String?>(json['username']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'userId': serializer.toJson<String>(userId),
+      'revision': serializer.toJson<int>(revision),
+      'authorDeviceId': serializer.toJson<String>(authorDeviceId),
+      'state': serializer.toJson<int>(state),
+      'username': serializer.toJson<String?>(username),
+    };
+  }
+
+  ContactEntry copyWith({
+    String? userId,
+    int? revision,
+    String? authorDeviceId,
+    int? state,
+    Value<String?> username = const Value.absent(),
+  }) => ContactEntry(
+    userId: userId ?? this.userId,
+    revision: revision ?? this.revision,
+    authorDeviceId: authorDeviceId ?? this.authorDeviceId,
+    state: state ?? this.state,
+    username: username.present ? username.value : this.username,
+  );
+  ContactEntry copyWithCompanion(ContactEntriesCompanion data) {
+    return ContactEntry(
+      userId: data.userId.present ? data.userId.value : this.userId,
+      revision: data.revision.present ? data.revision.value : this.revision,
+      authorDeviceId: data.authorDeviceId.present
+          ? data.authorDeviceId.value
+          : this.authorDeviceId,
+      state: data.state.present ? data.state.value : this.state,
+      username: data.username.present ? data.username.value : this.username,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ContactEntry(')
+          ..write('userId: $userId, ')
+          ..write('revision: $revision, ')
+          ..write('authorDeviceId: $authorDeviceId, ')
+          ..write('state: $state, ')
+          ..write('username: $username')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(userId, revision, authorDeviceId, state, username);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ContactEntry &&
+          other.userId == this.userId &&
+          other.revision == this.revision &&
+          other.authorDeviceId == this.authorDeviceId &&
+          other.state == this.state &&
+          other.username == this.username);
+}
+
+class ContactEntriesCompanion extends UpdateCompanion<ContactEntry> {
+  final Value<String> userId;
+  final Value<int> revision;
+  final Value<String> authorDeviceId;
+  final Value<int> state;
+  final Value<String?> username;
+  final Value<int> rowid;
+  const ContactEntriesCompanion({
+    this.userId = const Value.absent(),
+    this.revision = const Value.absent(),
+    this.authorDeviceId = const Value.absent(),
+    this.state = const Value.absent(),
+    this.username = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  ContactEntriesCompanion.insert({
+    required String userId,
+    required int revision,
+    required String authorDeviceId,
+    required int state,
+    this.username = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : userId = Value(userId),
+       revision = Value(revision),
+       authorDeviceId = Value(authorDeviceId),
+       state = Value(state);
+  static Insertable<ContactEntry> custom({
+    Expression<String>? userId,
+    Expression<int>? revision,
+    Expression<String>? authorDeviceId,
+    Expression<int>? state,
+    Expression<String>? username,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (userId != null) 'user_id': userId,
+      if (revision != null) 'revision': revision,
+      if (authorDeviceId != null) 'author_device_id': authorDeviceId,
+      if (state != null) 'state': state,
+      if (username != null) 'username': username,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  ContactEntriesCompanion copyWith({
+    Value<String>? userId,
+    Value<int>? revision,
+    Value<String>? authorDeviceId,
+    Value<int>? state,
+    Value<String?>? username,
+    Value<int>? rowid,
+  }) {
+    return ContactEntriesCompanion(
+      userId: userId ?? this.userId,
+      revision: revision ?? this.revision,
+      authorDeviceId: authorDeviceId ?? this.authorDeviceId,
+      state: state ?? this.state,
+      username: username ?? this.username,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
+    if (revision.present) {
+      map['revision'] = Variable<int>(revision.value);
+    }
+    if (authorDeviceId.present) {
+      map['author_device_id'] = Variable<String>(authorDeviceId.value);
+    }
+    if (state.present) {
+      map['state'] = Variable<int>(state.value);
+    }
+    if (username.present) {
+      map['username'] = Variable<String>(username.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ContactEntriesCompanion(')
+          ..write('userId: $userId, ')
+          ..write('revision: $revision, ')
+          ..write('authorDeviceId: $authorDeviceId, ')
+          ..write('state: $state, ')
+          ..write('username: $username, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $BlockedPeersTable extends BlockedPeers
+    with TableInfo<$BlockedPeersTable, BlockedPeer> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $BlockedPeersTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _revisionMeta = const VerificationMeta(
+    'revision',
+  );
+  @override
+  late final GeneratedColumn<int> revision = GeneratedColumn<int>(
+    'revision',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(revision).isBetweenValues(1, 0xffffffff),
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _authorDeviceIdMeta = const VerificationMeta(
+    'authorDeviceId',
+  );
+  @override
+  late final GeneratedColumn<String> authorDeviceId = GeneratedColumn<String>(
+    'author_device_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _blockedMeta = const VerificationMeta(
+    'blocked',
+  );
+  @override
+  late final GeneratedColumn<bool> blocked = GeneratedColumn<bool>(
+    'blocked',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("blocked" IN (0, 1))',
+    ),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    userId,
+    revision,
+    authorDeviceId,
+    blocked,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'blocked_peers';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<BlockedPeer> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
+    }
+    if (data.containsKey('revision')) {
+      context.handle(
+        _revisionMeta,
+        revision.isAcceptableOrUnknown(data['revision']!, _revisionMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_revisionMeta);
+    }
+    if (data.containsKey('author_device_id')) {
+      context.handle(
+        _authorDeviceIdMeta,
+        authorDeviceId.isAcceptableOrUnknown(
+          data['author_device_id']!,
+          _authorDeviceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_authorDeviceIdMeta);
+    }
+    if (data.containsKey('blocked')) {
+      context.handle(
+        _blockedMeta,
+        blocked.isAcceptableOrUnknown(data['blocked']!, _blockedMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_blockedMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {userId};
+  @override
+  BlockedPeer map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return BlockedPeer(
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      )!,
+      revision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}revision'],
+      )!,
+      authorDeviceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}author_device_id'],
+      )!,
+      blocked: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}blocked'],
+      )!,
+    );
+  }
+
+  @override
+  $BlockedPeersTable createAlias(String alias) {
+    return $BlockedPeersTable(attachedDatabase, alias);
+  }
+}
+
+class BlockedPeer extends DataClass implements Insertable<BlockedPeer> {
+  final String userId;
+  final int revision;
+  final String authorDeviceId;
+  final bool blocked;
+  const BlockedPeer({
+    required this.userId,
+    required this.revision,
+    required this.authorDeviceId,
+    required this.blocked,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['user_id'] = Variable<String>(userId);
+    map['revision'] = Variable<int>(revision);
+    map['author_device_id'] = Variable<String>(authorDeviceId);
+    map['blocked'] = Variable<bool>(blocked);
+    return map;
+  }
+
+  BlockedPeersCompanion toCompanion(bool nullToAbsent) {
+    return BlockedPeersCompanion(
+      userId: Value(userId),
+      revision: Value(revision),
+      authorDeviceId: Value(authorDeviceId),
+      blocked: Value(blocked),
+    );
+  }
+
+  factory BlockedPeer.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return BlockedPeer(
+      userId: serializer.fromJson<String>(json['userId']),
+      revision: serializer.fromJson<int>(json['revision']),
+      authorDeviceId: serializer.fromJson<String>(json['authorDeviceId']),
+      blocked: serializer.fromJson<bool>(json['blocked']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'userId': serializer.toJson<String>(userId),
+      'revision': serializer.toJson<int>(revision),
+      'authorDeviceId': serializer.toJson<String>(authorDeviceId),
+      'blocked': serializer.toJson<bool>(blocked),
+    };
+  }
+
+  BlockedPeer copyWith({
+    String? userId,
+    int? revision,
+    String? authorDeviceId,
+    bool? blocked,
+  }) => BlockedPeer(
+    userId: userId ?? this.userId,
+    revision: revision ?? this.revision,
+    authorDeviceId: authorDeviceId ?? this.authorDeviceId,
+    blocked: blocked ?? this.blocked,
+  );
+  BlockedPeer copyWithCompanion(BlockedPeersCompanion data) {
+    return BlockedPeer(
+      userId: data.userId.present ? data.userId.value : this.userId,
+      revision: data.revision.present ? data.revision.value : this.revision,
+      authorDeviceId: data.authorDeviceId.present
+          ? data.authorDeviceId.value
+          : this.authorDeviceId,
+      blocked: data.blocked.present ? data.blocked.value : this.blocked,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BlockedPeer(')
+          ..write('userId: $userId, ')
+          ..write('revision: $revision, ')
+          ..write('authorDeviceId: $authorDeviceId, ')
+          ..write('blocked: $blocked')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(userId, revision, authorDeviceId, blocked);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is BlockedPeer &&
+          other.userId == this.userId &&
+          other.revision == this.revision &&
+          other.authorDeviceId == this.authorDeviceId &&
+          other.blocked == this.blocked);
+}
+
+class BlockedPeersCompanion extends UpdateCompanion<BlockedPeer> {
+  final Value<String> userId;
+  final Value<int> revision;
+  final Value<String> authorDeviceId;
+  final Value<bool> blocked;
+  final Value<int> rowid;
+  const BlockedPeersCompanion({
+    this.userId = const Value.absent(),
+    this.revision = const Value.absent(),
+    this.authorDeviceId = const Value.absent(),
+    this.blocked = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  BlockedPeersCompanion.insert({
+    required String userId,
+    required int revision,
+    required String authorDeviceId,
+    required bool blocked,
+    this.rowid = const Value.absent(),
+  }) : userId = Value(userId),
+       revision = Value(revision),
+       authorDeviceId = Value(authorDeviceId),
+       blocked = Value(blocked);
+  static Insertable<BlockedPeer> custom({
+    Expression<String>? userId,
+    Expression<int>? revision,
+    Expression<String>? authorDeviceId,
+    Expression<bool>? blocked,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (userId != null) 'user_id': userId,
+      if (revision != null) 'revision': revision,
+      if (authorDeviceId != null) 'author_device_id': authorDeviceId,
+      if (blocked != null) 'blocked': blocked,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  BlockedPeersCompanion copyWith({
+    Value<String>? userId,
+    Value<int>? revision,
+    Value<String>? authorDeviceId,
+    Value<bool>? blocked,
+    Value<int>? rowid,
+  }) {
+    return BlockedPeersCompanion(
+      userId: userId ?? this.userId,
+      revision: revision ?? this.revision,
+      authorDeviceId: authorDeviceId ?? this.authorDeviceId,
+      blocked: blocked ?? this.blocked,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
+    if (revision.present) {
+      map['revision'] = Variable<int>(revision.value);
+    }
+    if (authorDeviceId.present) {
+      map['author_device_id'] = Variable<String>(authorDeviceId.value);
+    }
+    if (blocked.present) {
+      map['blocked'] = Variable<bool>(blocked.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BlockedPeersCompanion(')
+          ..write('userId: $userId, ')
+          ..write('revision: $revision, ')
+          ..write('authorDeviceId: $authorDeviceId, ')
+          ..write('blocked: $blocked, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $CoMemberNamesTable extends CoMemberNames
+    with TableInfo<$CoMemberNamesTable, CoMemberName> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CoMemberNamesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _usernameMeta = const VerificationMeta(
+    'username',
+  );
+  @override
+  late final GeneratedColumn<String> username = GeneratedColumn<String>(
+    'username',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [userId, username];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'co_member_names';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<CoMemberName> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
+    }
+    if (data.containsKey('username')) {
+      context.handle(
+        _usernameMeta,
+        username.isAcceptableOrUnknown(data['username']!, _usernameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_usernameMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {userId};
+  @override
+  CoMemberName map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CoMemberName(
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      )!,
+      username: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}username'],
+      )!,
+    );
+  }
+
+  @override
+  $CoMemberNamesTable createAlias(String alias) {
+    return $CoMemberNamesTable(attachedDatabase, alias);
+  }
+}
+
+class CoMemberName extends DataClass implements Insertable<CoMemberName> {
+  final String userId;
+  final String username;
+  const CoMemberName({required this.userId, required this.username});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['user_id'] = Variable<String>(userId);
+    map['username'] = Variable<String>(username);
+    return map;
+  }
+
+  CoMemberNamesCompanion toCompanion(bool nullToAbsent) {
+    return CoMemberNamesCompanion(
+      userId: Value(userId),
+      username: Value(username),
+    );
+  }
+
+  factory CoMemberName.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CoMemberName(
+      userId: serializer.fromJson<String>(json['userId']),
+      username: serializer.fromJson<String>(json['username']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'userId': serializer.toJson<String>(userId),
+      'username': serializer.toJson<String>(username),
+    };
+  }
+
+  CoMemberName copyWith({String? userId, String? username}) => CoMemberName(
+    userId: userId ?? this.userId,
+    username: username ?? this.username,
+  );
+  CoMemberName copyWithCompanion(CoMemberNamesCompanion data) {
+    return CoMemberName(
+      userId: data.userId.present ? data.userId.value : this.userId,
+      username: data.username.present ? data.username.value : this.username,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CoMemberName(')
+          ..write('userId: $userId, ')
+          ..write('username: $username')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(userId, username);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CoMemberName &&
+          other.userId == this.userId &&
+          other.username == this.username);
+}
+
+class CoMemberNamesCompanion extends UpdateCompanion<CoMemberName> {
+  final Value<String> userId;
+  final Value<String> username;
+  final Value<int> rowid;
+  const CoMemberNamesCompanion({
+    this.userId = const Value.absent(),
+    this.username = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  CoMemberNamesCompanion.insert({
+    required String userId,
+    required String username,
+    this.rowid = const Value.absent(),
+  }) : userId = Value(userId),
+       username = Value(username);
+  static Insertable<CoMemberName> custom({
+    Expression<String>? userId,
+    Expression<String>? username,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (userId != null) 'user_id': userId,
+      if (username != null) 'username': username,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  CoMemberNamesCompanion copyWith({
+    Value<String>? userId,
+    Value<String>? username,
+    Value<int>? rowid,
+  }) {
+    return CoMemberNamesCompanion(
+      userId: userId ?? this.userId,
+      username: username ?? this.username,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
+    if (username.present) {
+      map['username'] = Variable<String>(username.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CoMemberNamesCompanion(')
+          ..write('userId: $userId, ')
+          ..write('username: $username, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $PeerVerificationClaimsTable extends PeerVerificationClaims
+    with
+        TableInfo<
+          $PeerVerificationClaimsTable,
+          StoredPeerVerificationClaimRow
+        > {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $PeerVerificationClaimsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _peerUserIdMeta = const VerificationMeta(
+    'peerUserId',
+  );
+  @override
+  late final GeneratedColumn<String> peerUserId = GeneratedColumn<String>(
+    'peer_user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _signerUserIdMeta = const VerificationMeta(
+    'signerUserId',
+  );
+  @override
+  late final GeneratedColumn<String> signerUserId = GeneratedColumn<String>(
+    'signer_user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _subjectMasterPublicMeta =
+      const VerificationMeta('subjectMasterPublic');
+  @override
+  late final GeneratedColumn<Uint8List> subjectMasterPublic =
+      GeneratedColumn<Uint8List>(
+        'subject_master_public',
+        aliasedName,
+        false,
+        type: DriftSqlType.blob,
+        requiredDuringInsert: true,
+      );
+  static const VerificationMeta _signatureMeta = const VerificationMeta(
+    'signature',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> signature = GeneratedColumn<Uint8List>(
+    'signature',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _rawNoticeBytesMeta = const VerificationMeta(
+    'rawNoticeBytes',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> rawNoticeBytes =
+      GeneratedColumn<Uint8List>(
+        'raw_notice_bytes',
+        aliasedName,
+        false,
+        type: DriftSqlType.blob,
+        requiredDuringInsert: true,
+      );
+  static const VerificationMeta _replyRequestedMeta = const VerificationMeta(
+    'replyRequested',
+  );
+  @override
+  late final GeneratedColumn<bool> replyRequested = GeneratedColumn<bool>(
+    'reply_requested',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("reply_requested" IN (0, 1))',
+    ),
+  );
+  static const VerificationMeta _receivedAtMsMeta = const VerificationMeta(
+    'receivedAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> receivedAtMs = GeneratedColumn<int>(
+    'received_at_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _fromSnapshotMeta = const VerificationMeta(
+    'fromSnapshot',
+  );
+  @override
+  late final GeneratedColumn<bool> fromSnapshot = GeneratedColumn<bool>(
+    'from_snapshot',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("from_snapshot" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    peerUserId,
+    signerUserId,
+    subjectMasterPublic,
+    signature,
+    rawNoticeBytes,
+    replyRequested,
+    receivedAtMs,
+    fromSnapshot,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'peer_verification_claims';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<StoredPeerVerificationClaimRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('peer_user_id')) {
+      context.handle(
+        _peerUserIdMeta,
+        peerUserId.isAcceptableOrUnknown(
+          data['peer_user_id']!,
+          _peerUserIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_peerUserIdMeta);
+    }
+    if (data.containsKey('signer_user_id')) {
+      context.handle(
+        _signerUserIdMeta,
+        signerUserId.isAcceptableOrUnknown(
+          data['signer_user_id']!,
+          _signerUserIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_signerUserIdMeta);
+    }
+    if (data.containsKey('subject_master_public')) {
+      context.handle(
+        _subjectMasterPublicMeta,
+        subjectMasterPublic.isAcceptableOrUnknown(
+          data['subject_master_public']!,
+          _subjectMasterPublicMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_subjectMasterPublicMeta);
+    }
+    if (data.containsKey('signature')) {
+      context.handle(
+        _signatureMeta,
+        signature.isAcceptableOrUnknown(data['signature']!, _signatureMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_signatureMeta);
+    }
+    if (data.containsKey('raw_notice_bytes')) {
+      context.handle(
+        _rawNoticeBytesMeta,
+        rawNoticeBytes.isAcceptableOrUnknown(
+          data['raw_notice_bytes']!,
+          _rawNoticeBytesMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_rawNoticeBytesMeta);
+    }
+    if (data.containsKey('reply_requested')) {
+      context.handle(
+        _replyRequestedMeta,
+        replyRequested.isAcceptableOrUnknown(
+          data['reply_requested']!,
+          _replyRequestedMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_replyRequestedMeta);
+    }
+    if (data.containsKey('received_at_ms')) {
+      context.handle(
+        _receivedAtMsMeta,
+        receivedAtMs.isAcceptableOrUnknown(
+          data['received_at_ms']!,
+          _receivedAtMsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_receivedAtMsMeta);
+    }
+    if (data.containsKey('from_snapshot')) {
+      context.handle(
+        _fromSnapshotMeta,
+        fromSnapshot.isAcceptableOrUnknown(
+          data['from_snapshot']!,
+          _fromSnapshotMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {peerUserId};
+  @override
+  StoredPeerVerificationClaimRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return StoredPeerVerificationClaimRow(
+      peerUserId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}peer_user_id'],
+      )!,
+      signerUserId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}signer_user_id'],
+      )!,
+      subjectMasterPublic: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}subject_master_public'],
+      )!,
+      signature: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}signature'],
+      )!,
+      rawNoticeBytes: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}raw_notice_bytes'],
+      )!,
+      replyRequested: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}reply_requested'],
+      )!,
+      receivedAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}received_at_ms'],
+      )!,
+      fromSnapshot: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}from_snapshot'],
+      )!,
+    );
+  }
+
+  @override
+  $PeerVerificationClaimsTable createAlias(String alias) {
+    return $PeerVerificationClaimsTable(attachedDatabase, alias);
+  }
+}
+
+class StoredPeerVerificationClaimRow extends DataClass
+    implements Insertable<StoredPeerVerificationClaimRow> {
+  final String peerUserId;
+  final String signerUserId;
+  final Uint8List subjectMasterPublic;
+  final Uint8List signature;
+  final Uint8List rawNoticeBytes;
+  final bool replyRequested;
+  final int receivedAtMs;
+  final bool fromSnapshot;
+  const StoredPeerVerificationClaimRow({
+    required this.peerUserId,
+    required this.signerUserId,
+    required this.subjectMasterPublic,
+    required this.signature,
+    required this.rawNoticeBytes,
+    required this.replyRequested,
+    required this.receivedAtMs,
+    required this.fromSnapshot,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['peer_user_id'] = Variable<String>(peerUserId);
+    map['signer_user_id'] = Variable<String>(signerUserId);
+    map['subject_master_public'] = Variable<Uint8List>(subjectMasterPublic);
+    map['signature'] = Variable<Uint8List>(signature);
+    map['raw_notice_bytes'] = Variable<Uint8List>(rawNoticeBytes);
+    map['reply_requested'] = Variable<bool>(replyRequested);
+    map['received_at_ms'] = Variable<int>(receivedAtMs);
+    map['from_snapshot'] = Variable<bool>(fromSnapshot);
+    return map;
+  }
+
+  PeerVerificationClaimsCompanion toCompanion(bool nullToAbsent) {
+    return PeerVerificationClaimsCompanion(
+      peerUserId: Value(peerUserId),
+      signerUserId: Value(signerUserId),
+      subjectMasterPublic: Value(subjectMasterPublic),
+      signature: Value(signature),
+      rawNoticeBytes: Value(rawNoticeBytes),
+      replyRequested: Value(replyRequested),
+      receivedAtMs: Value(receivedAtMs),
+      fromSnapshot: Value(fromSnapshot),
+    );
+  }
+
+  factory StoredPeerVerificationClaimRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return StoredPeerVerificationClaimRow(
+      peerUserId: serializer.fromJson<String>(json['peerUserId']),
+      signerUserId: serializer.fromJson<String>(json['signerUserId']),
+      subjectMasterPublic: serializer.fromJson<Uint8List>(
+        json['subjectMasterPublic'],
+      ),
+      signature: serializer.fromJson<Uint8List>(json['signature']),
+      rawNoticeBytes: serializer.fromJson<Uint8List>(json['rawNoticeBytes']),
+      replyRequested: serializer.fromJson<bool>(json['replyRequested']),
+      receivedAtMs: serializer.fromJson<int>(json['receivedAtMs']),
+      fromSnapshot: serializer.fromJson<bool>(json['fromSnapshot']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'peerUserId': serializer.toJson<String>(peerUserId),
+      'signerUserId': serializer.toJson<String>(signerUserId),
+      'subjectMasterPublic': serializer.toJson<Uint8List>(subjectMasterPublic),
+      'signature': serializer.toJson<Uint8List>(signature),
+      'rawNoticeBytes': serializer.toJson<Uint8List>(rawNoticeBytes),
+      'replyRequested': serializer.toJson<bool>(replyRequested),
+      'receivedAtMs': serializer.toJson<int>(receivedAtMs),
+      'fromSnapshot': serializer.toJson<bool>(fromSnapshot),
+    };
+  }
+
+  StoredPeerVerificationClaimRow copyWith({
+    String? peerUserId,
+    String? signerUserId,
+    Uint8List? subjectMasterPublic,
+    Uint8List? signature,
+    Uint8List? rawNoticeBytes,
+    bool? replyRequested,
+    int? receivedAtMs,
+    bool? fromSnapshot,
+  }) => StoredPeerVerificationClaimRow(
+    peerUserId: peerUserId ?? this.peerUserId,
+    signerUserId: signerUserId ?? this.signerUserId,
+    subjectMasterPublic: subjectMasterPublic ?? this.subjectMasterPublic,
+    signature: signature ?? this.signature,
+    rawNoticeBytes: rawNoticeBytes ?? this.rawNoticeBytes,
+    replyRequested: replyRequested ?? this.replyRequested,
+    receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+    fromSnapshot: fromSnapshot ?? this.fromSnapshot,
+  );
+  StoredPeerVerificationClaimRow copyWithCompanion(
+    PeerVerificationClaimsCompanion data,
+  ) {
+    return StoredPeerVerificationClaimRow(
+      peerUserId: data.peerUserId.present
+          ? data.peerUserId.value
+          : this.peerUserId,
+      signerUserId: data.signerUserId.present
+          ? data.signerUserId.value
+          : this.signerUserId,
+      subjectMasterPublic: data.subjectMasterPublic.present
+          ? data.subjectMasterPublic.value
+          : this.subjectMasterPublic,
+      signature: data.signature.present ? data.signature.value : this.signature,
+      rawNoticeBytes: data.rawNoticeBytes.present
+          ? data.rawNoticeBytes.value
+          : this.rawNoticeBytes,
+      replyRequested: data.replyRequested.present
+          ? data.replyRequested.value
+          : this.replyRequested,
+      receivedAtMs: data.receivedAtMs.present
+          ? data.receivedAtMs.value
+          : this.receivedAtMs,
+      fromSnapshot: data.fromSnapshot.present
+          ? data.fromSnapshot.value
+          : this.fromSnapshot,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('StoredPeerVerificationClaimRow(')
+          ..write('peerUserId: $peerUserId, ')
+          ..write('signerUserId: $signerUserId, ')
+          ..write('subjectMasterPublic: $subjectMasterPublic, ')
+          ..write('signature: $signature, ')
+          ..write('rawNoticeBytes: $rawNoticeBytes, ')
+          ..write('replyRequested: $replyRequested, ')
+          ..write('receivedAtMs: $receivedAtMs, ')
+          ..write('fromSnapshot: $fromSnapshot')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    peerUserId,
+    signerUserId,
+    $driftBlobEquality.hash(subjectMasterPublic),
+    $driftBlobEquality.hash(signature),
+    $driftBlobEquality.hash(rawNoticeBytes),
+    replyRequested,
+    receivedAtMs,
+    fromSnapshot,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is StoredPeerVerificationClaimRow &&
+          other.peerUserId == this.peerUserId &&
+          other.signerUserId == this.signerUserId &&
+          $driftBlobEquality.equals(
+            other.subjectMasterPublic,
+            this.subjectMasterPublic,
+          ) &&
+          $driftBlobEquality.equals(other.signature, this.signature) &&
+          $driftBlobEquality.equals(
+            other.rawNoticeBytes,
+            this.rawNoticeBytes,
+          ) &&
+          other.replyRequested == this.replyRequested &&
+          other.receivedAtMs == this.receivedAtMs &&
+          other.fromSnapshot == this.fromSnapshot);
+}
+
+class PeerVerificationClaimsCompanion
+    extends UpdateCompanion<StoredPeerVerificationClaimRow> {
+  final Value<String> peerUserId;
+  final Value<String> signerUserId;
+  final Value<Uint8List> subjectMasterPublic;
+  final Value<Uint8List> signature;
+  final Value<Uint8List> rawNoticeBytes;
+  final Value<bool> replyRequested;
+  final Value<int> receivedAtMs;
+  final Value<bool> fromSnapshot;
+  final Value<int> rowid;
+  const PeerVerificationClaimsCompanion({
+    this.peerUserId = const Value.absent(),
+    this.signerUserId = const Value.absent(),
+    this.subjectMasterPublic = const Value.absent(),
+    this.signature = const Value.absent(),
+    this.rawNoticeBytes = const Value.absent(),
+    this.replyRequested = const Value.absent(),
+    this.receivedAtMs = const Value.absent(),
+    this.fromSnapshot = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  PeerVerificationClaimsCompanion.insert({
+    required String peerUserId,
+    required String signerUserId,
+    required Uint8List subjectMasterPublic,
+    required Uint8List signature,
+    required Uint8List rawNoticeBytes,
+    required bool replyRequested,
+    required int receivedAtMs,
+    this.fromSnapshot = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : peerUserId = Value(peerUserId),
+       signerUserId = Value(signerUserId),
+       subjectMasterPublic = Value(subjectMasterPublic),
+       signature = Value(signature),
+       rawNoticeBytes = Value(rawNoticeBytes),
+       replyRequested = Value(replyRequested),
+       receivedAtMs = Value(receivedAtMs);
+  static Insertable<StoredPeerVerificationClaimRow> custom({
+    Expression<String>? peerUserId,
+    Expression<String>? signerUserId,
+    Expression<Uint8List>? subjectMasterPublic,
+    Expression<Uint8List>? signature,
+    Expression<Uint8List>? rawNoticeBytes,
+    Expression<bool>? replyRequested,
+    Expression<int>? receivedAtMs,
+    Expression<bool>? fromSnapshot,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (peerUserId != null) 'peer_user_id': peerUserId,
+      if (signerUserId != null) 'signer_user_id': signerUserId,
+      if (subjectMasterPublic != null)
+        'subject_master_public': subjectMasterPublic,
+      if (signature != null) 'signature': signature,
+      if (rawNoticeBytes != null) 'raw_notice_bytes': rawNoticeBytes,
+      if (replyRequested != null) 'reply_requested': replyRequested,
+      if (receivedAtMs != null) 'received_at_ms': receivedAtMs,
+      if (fromSnapshot != null) 'from_snapshot': fromSnapshot,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  PeerVerificationClaimsCompanion copyWith({
+    Value<String>? peerUserId,
+    Value<String>? signerUserId,
+    Value<Uint8List>? subjectMasterPublic,
+    Value<Uint8List>? signature,
+    Value<Uint8List>? rawNoticeBytes,
+    Value<bool>? replyRequested,
+    Value<int>? receivedAtMs,
+    Value<bool>? fromSnapshot,
+    Value<int>? rowid,
+  }) {
+    return PeerVerificationClaimsCompanion(
+      peerUserId: peerUserId ?? this.peerUserId,
+      signerUserId: signerUserId ?? this.signerUserId,
+      subjectMasterPublic: subjectMasterPublic ?? this.subjectMasterPublic,
+      signature: signature ?? this.signature,
+      rawNoticeBytes: rawNoticeBytes ?? this.rawNoticeBytes,
+      replyRequested: replyRequested ?? this.replyRequested,
+      receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+      fromSnapshot: fromSnapshot ?? this.fromSnapshot,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (peerUserId.present) {
+      map['peer_user_id'] = Variable<String>(peerUserId.value);
+    }
+    if (signerUserId.present) {
+      map['signer_user_id'] = Variable<String>(signerUserId.value);
+    }
+    if (subjectMasterPublic.present) {
+      map['subject_master_public'] = Variable<Uint8List>(
+        subjectMasterPublic.value,
+      );
+    }
+    if (signature.present) {
+      map['signature'] = Variable<Uint8List>(signature.value);
+    }
+    if (rawNoticeBytes.present) {
+      map['raw_notice_bytes'] = Variable<Uint8List>(rawNoticeBytes.value);
+    }
+    if (replyRequested.present) {
+      map['reply_requested'] = Variable<bool>(replyRequested.value);
+    }
+    if (receivedAtMs.present) {
+      map['received_at_ms'] = Variable<int>(receivedAtMs.value);
+    }
+    if (fromSnapshot.present) {
+      map['from_snapshot'] = Variable<bool>(fromSnapshot.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PeerVerificationClaimsCompanion(')
+          ..write('peerUserId: $peerUserId, ')
+          ..write('signerUserId: $signerUserId, ')
+          ..write('subjectMasterPublic: $subjectMasterPublic, ')
+          ..write('signature: $signature, ')
+          ..write('rawNoticeBytes: $rawNoticeBytes, ')
+          ..write('replyRequested: $replyRequested, ')
+          ..write('receivedAtMs: $receivedAtMs, ')
+          ..write('fromSnapshot: $fromSnapshot, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $CarriedOverConfirmationsTable extends CarriedOverConfirmations
+    with
+        TableInfo<
+          $CarriedOverConfirmationsTable,
+          StoredCarriedOverConfirmationRow
+        > {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CarriedOverConfirmationsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _peerUserIdMeta = const VerificationMeta(
+    'peerUserId',
+  );
+  @override
+  late final GeneratedColumn<String> peerUserId = GeneratedColumn<String>(
+    'peer_user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _peerMasterPublicMeta = const VerificationMeta(
+    'peerMasterPublic',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> peerMasterPublic =
+      GeneratedColumn<Uint8List>(
+        'peer_master_public',
+        aliasedName,
+        false,
+        type: DriftSqlType.blob,
+        requiredDuringInsert: true,
+      );
+  static const VerificationMeta _ownMasterPublicMeta = const VerificationMeta(
+    'ownMasterPublic',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> ownMasterPublic =
+      GeneratedColumn<Uint8List>(
+        'own_master_public',
+        aliasedName,
+        false,
+        type: DriftSqlType.blob,
+        requiredDuringInsert: true,
+      );
+  @override
+  List<GeneratedColumn> get $columns => [
+    peerUserId,
+    peerMasterPublic,
+    ownMasterPublic,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'carried_over_confirmations';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<StoredCarriedOverConfirmationRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('peer_user_id')) {
+      context.handle(
+        _peerUserIdMeta,
+        peerUserId.isAcceptableOrUnknown(
+          data['peer_user_id']!,
+          _peerUserIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_peerUserIdMeta);
+    }
+    if (data.containsKey('peer_master_public')) {
+      context.handle(
+        _peerMasterPublicMeta,
+        peerMasterPublic.isAcceptableOrUnknown(
+          data['peer_master_public']!,
+          _peerMasterPublicMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_peerMasterPublicMeta);
+    }
+    if (data.containsKey('own_master_public')) {
+      context.handle(
+        _ownMasterPublicMeta,
+        ownMasterPublic.isAcceptableOrUnknown(
+          data['own_master_public']!,
+          _ownMasterPublicMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_ownMasterPublicMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {peerUserId};
+  @override
+  StoredCarriedOverConfirmationRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return StoredCarriedOverConfirmationRow(
+      peerUserId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}peer_user_id'],
+      )!,
+      peerMasterPublic: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}peer_master_public'],
+      )!,
+      ownMasterPublic: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}own_master_public'],
+      )!,
+    );
+  }
+
+  @override
+  $CarriedOverConfirmationsTable createAlias(String alias) {
+    return $CarriedOverConfirmationsTable(attachedDatabase, alias);
+  }
+}
+
+class StoredCarriedOverConfirmationRow extends DataClass
+    implements Insertable<StoredCarriedOverConfirmationRow> {
+  final String peerUserId;
+  final Uint8List peerMasterPublic;
+  final Uint8List ownMasterPublic;
+  const StoredCarriedOverConfirmationRow({
+    required this.peerUserId,
+    required this.peerMasterPublic,
+    required this.ownMasterPublic,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['peer_user_id'] = Variable<String>(peerUserId);
+    map['peer_master_public'] = Variable<Uint8List>(peerMasterPublic);
+    map['own_master_public'] = Variable<Uint8List>(ownMasterPublic);
+    return map;
+  }
+
+  CarriedOverConfirmationsCompanion toCompanion(bool nullToAbsent) {
+    return CarriedOverConfirmationsCompanion(
+      peerUserId: Value(peerUserId),
+      peerMasterPublic: Value(peerMasterPublic),
+      ownMasterPublic: Value(ownMasterPublic),
+    );
+  }
+
+  factory StoredCarriedOverConfirmationRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return StoredCarriedOverConfirmationRow(
+      peerUserId: serializer.fromJson<String>(json['peerUserId']),
+      peerMasterPublic: serializer.fromJson<Uint8List>(
+        json['peerMasterPublic'],
+      ),
+      ownMasterPublic: serializer.fromJson<Uint8List>(json['ownMasterPublic']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'peerUserId': serializer.toJson<String>(peerUserId),
+      'peerMasterPublic': serializer.toJson<Uint8List>(peerMasterPublic),
+      'ownMasterPublic': serializer.toJson<Uint8List>(ownMasterPublic),
+    };
+  }
+
+  StoredCarriedOverConfirmationRow copyWith({
+    String? peerUserId,
+    Uint8List? peerMasterPublic,
+    Uint8List? ownMasterPublic,
+  }) => StoredCarriedOverConfirmationRow(
+    peerUserId: peerUserId ?? this.peerUserId,
+    peerMasterPublic: peerMasterPublic ?? this.peerMasterPublic,
+    ownMasterPublic: ownMasterPublic ?? this.ownMasterPublic,
+  );
+  StoredCarriedOverConfirmationRow copyWithCompanion(
+    CarriedOverConfirmationsCompanion data,
+  ) {
+    return StoredCarriedOverConfirmationRow(
+      peerUserId: data.peerUserId.present
+          ? data.peerUserId.value
+          : this.peerUserId,
+      peerMasterPublic: data.peerMasterPublic.present
+          ? data.peerMasterPublic.value
+          : this.peerMasterPublic,
+      ownMasterPublic: data.ownMasterPublic.present
+          ? data.ownMasterPublic.value
+          : this.ownMasterPublic,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('StoredCarriedOverConfirmationRow(')
+          ..write('peerUserId: $peerUserId, ')
+          ..write('peerMasterPublic: $peerMasterPublic, ')
+          ..write('ownMasterPublic: $ownMasterPublic')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    peerUserId,
+    $driftBlobEquality.hash(peerMasterPublic),
+    $driftBlobEquality.hash(ownMasterPublic),
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is StoredCarriedOverConfirmationRow &&
+          other.peerUserId == this.peerUserId &&
+          $driftBlobEquality.equals(
+            other.peerMasterPublic,
+            this.peerMasterPublic,
+          ) &&
+          $driftBlobEquality.equals(
+            other.ownMasterPublic,
+            this.ownMasterPublic,
+          ));
+}
+
+class CarriedOverConfirmationsCompanion
+    extends UpdateCompanion<StoredCarriedOverConfirmationRow> {
+  final Value<String> peerUserId;
+  final Value<Uint8List> peerMasterPublic;
+  final Value<Uint8List> ownMasterPublic;
+  final Value<int> rowid;
+  const CarriedOverConfirmationsCompanion({
+    this.peerUserId = const Value.absent(),
+    this.peerMasterPublic = const Value.absent(),
+    this.ownMasterPublic = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  CarriedOverConfirmationsCompanion.insert({
+    required String peerUserId,
+    required Uint8List peerMasterPublic,
+    required Uint8List ownMasterPublic,
+    this.rowid = const Value.absent(),
+  }) : peerUserId = Value(peerUserId),
+       peerMasterPublic = Value(peerMasterPublic),
+       ownMasterPublic = Value(ownMasterPublic);
+  static Insertable<StoredCarriedOverConfirmationRow> custom({
+    Expression<String>? peerUserId,
+    Expression<Uint8List>? peerMasterPublic,
+    Expression<Uint8List>? ownMasterPublic,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (peerUserId != null) 'peer_user_id': peerUserId,
+      if (peerMasterPublic != null) 'peer_master_public': peerMasterPublic,
+      if (ownMasterPublic != null) 'own_master_public': ownMasterPublic,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  CarriedOverConfirmationsCompanion copyWith({
+    Value<String>? peerUserId,
+    Value<Uint8List>? peerMasterPublic,
+    Value<Uint8List>? ownMasterPublic,
+    Value<int>? rowid,
+  }) {
+    return CarriedOverConfirmationsCompanion(
+      peerUserId: peerUserId ?? this.peerUserId,
+      peerMasterPublic: peerMasterPublic ?? this.peerMasterPublic,
+      ownMasterPublic: ownMasterPublic ?? this.ownMasterPublic,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (peerUserId.present) {
+      map['peer_user_id'] = Variable<String>(peerUserId.value);
+    }
+    if (peerMasterPublic.present) {
+      map['peer_master_public'] = Variable<Uint8List>(peerMasterPublic.value);
+    }
+    if (ownMasterPublic.present) {
+      map['own_master_public'] = Variable<Uint8List>(ownMasterPublic.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CarriedOverConfirmationsCompanion(')
+          ..write('peerUserId: $peerUserId, ')
+          ..write('peerMasterPublic: $peerMasterPublic, ')
+          ..write('ownMasterPublic: $ownMasterPublic, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $PeerNoticeStatesTable extends PeerNoticeStates
+    with TableInfo<$PeerNoticeStatesTable, StoredPeerNoticeStateRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $PeerNoticeStatesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _peerUserIdMeta = const VerificationMeta(
+    'peerUserId',
+  );
+  @override
+  late final GeneratedColumn<String> peerUserId = GeneratedColumn<String>(
+    'peer_user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _lastDailyNoticeUtcDayMeta =
+      const VerificationMeta('lastDailyNoticeUtcDay');
+  @override
+  late final GeneratedColumn<int> lastDailyNoticeUtcDay = GeneratedColumn<int>(
+    'last_daily_notice_utc_day',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _protocolNoticeVersionMeta =
+      const VerificationMeta('protocolNoticeVersion');
+  @override
+  late final GeneratedColumn<int> protocolNoticeVersion = GeneratedColumn<int>(
+    'protocol_notice_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    peerUserId,
+    lastDailyNoticeUtcDay,
+    protocolNoticeVersion,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'peer_notice_states';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<StoredPeerNoticeStateRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('peer_user_id')) {
+      context.handle(
+        _peerUserIdMeta,
+        peerUserId.isAcceptableOrUnknown(
+          data['peer_user_id']!,
+          _peerUserIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_peerUserIdMeta);
+    }
+    if (data.containsKey('last_daily_notice_utc_day')) {
+      context.handle(
+        _lastDailyNoticeUtcDayMeta,
+        lastDailyNoticeUtcDay.isAcceptableOrUnknown(
+          data['last_daily_notice_utc_day']!,
+          _lastDailyNoticeUtcDayMeta,
+        ),
+      );
+    }
+    if (data.containsKey('protocol_notice_version')) {
+      context.handle(
+        _protocolNoticeVersionMeta,
+        protocolNoticeVersion.isAcceptableOrUnknown(
+          data['protocol_notice_version']!,
+          _protocolNoticeVersionMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {peerUserId};
+  @override
+  StoredPeerNoticeStateRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return StoredPeerNoticeStateRow(
+      peerUserId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}peer_user_id'],
+      )!,
+      lastDailyNoticeUtcDay: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}last_daily_notice_utc_day'],
+      ),
+      protocolNoticeVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}protocol_notice_version'],
+      ),
+    );
+  }
+
+  @override
+  $PeerNoticeStatesTable createAlias(String alias) {
+    return $PeerNoticeStatesTable(attachedDatabase, alias);
+  }
+}
+
+class StoredPeerNoticeStateRow extends DataClass
+    implements Insertable<StoredPeerNoticeStateRow> {
+  final String peerUserId;
+  final int? lastDailyNoticeUtcDay;
+  final int? protocolNoticeVersion;
+  const StoredPeerNoticeStateRow({
+    required this.peerUserId,
+    this.lastDailyNoticeUtcDay,
+    this.protocolNoticeVersion,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['peer_user_id'] = Variable<String>(peerUserId);
+    if (!nullToAbsent || lastDailyNoticeUtcDay != null) {
+      map['last_daily_notice_utc_day'] = Variable<int>(lastDailyNoticeUtcDay);
+    }
+    if (!nullToAbsent || protocolNoticeVersion != null) {
+      map['protocol_notice_version'] = Variable<int>(protocolNoticeVersion);
+    }
+    return map;
+  }
+
+  PeerNoticeStatesCompanion toCompanion(bool nullToAbsent) {
+    return PeerNoticeStatesCompanion(
+      peerUserId: Value(peerUserId),
+      lastDailyNoticeUtcDay: lastDailyNoticeUtcDay == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastDailyNoticeUtcDay),
+      protocolNoticeVersion: protocolNoticeVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(protocolNoticeVersion),
+    );
+  }
+
+  factory StoredPeerNoticeStateRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return StoredPeerNoticeStateRow(
+      peerUserId: serializer.fromJson<String>(json['peerUserId']),
+      lastDailyNoticeUtcDay: serializer.fromJson<int?>(
+        json['lastDailyNoticeUtcDay'],
+      ),
+      protocolNoticeVersion: serializer.fromJson<int?>(
+        json['protocolNoticeVersion'],
+      ),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'peerUserId': serializer.toJson<String>(peerUserId),
+      'lastDailyNoticeUtcDay': serializer.toJson<int?>(lastDailyNoticeUtcDay),
+      'protocolNoticeVersion': serializer.toJson<int?>(protocolNoticeVersion),
+    };
+  }
+
+  StoredPeerNoticeStateRow copyWith({
+    String? peerUserId,
+    Value<int?> lastDailyNoticeUtcDay = const Value.absent(),
+    Value<int?> protocolNoticeVersion = const Value.absent(),
+  }) => StoredPeerNoticeStateRow(
+    peerUserId: peerUserId ?? this.peerUserId,
+    lastDailyNoticeUtcDay: lastDailyNoticeUtcDay.present
+        ? lastDailyNoticeUtcDay.value
+        : this.lastDailyNoticeUtcDay,
+    protocolNoticeVersion: protocolNoticeVersion.present
+        ? protocolNoticeVersion.value
+        : this.protocolNoticeVersion,
+  );
+  StoredPeerNoticeStateRow copyWithCompanion(PeerNoticeStatesCompanion data) {
+    return StoredPeerNoticeStateRow(
+      peerUserId: data.peerUserId.present
+          ? data.peerUserId.value
+          : this.peerUserId,
+      lastDailyNoticeUtcDay: data.lastDailyNoticeUtcDay.present
+          ? data.lastDailyNoticeUtcDay.value
+          : this.lastDailyNoticeUtcDay,
+      protocolNoticeVersion: data.protocolNoticeVersion.present
+          ? data.protocolNoticeVersion.value
+          : this.protocolNoticeVersion,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('StoredPeerNoticeStateRow(')
+          ..write('peerUserId: $peerUserId, ')
+          ..write('lastDailyNoticeUtcDay: $lastDailyNoticeUtcDay, ')
+          ..write('protocolNoticeVersion: $protocolNoticeVersion')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(peerUserId, lastDailyNoticeUtcDay, protocolNoticeVersion);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is StoredPeerNoticeStateRow &&
+          other.peerUserId == this.peerUserId &&
+          other.lastDailyNoticeUtcDay == this.lastDailyNoticeUtcDay &&
+          other.protocolNoticeVersion == this.protocolNoticeVersion);
+}
+
+class PeerNoticeStatesCompanion
+    extends UpdateCompanion<StoredPeerNoticeStateRow> {
+  final Value<String> peerUserId;
+  final Value<int?> lastDailyNoticeUtcDay;
+  final Value<int?> protocolNoticeVersion;
+  final Value<int> rowid;
+  const PeerNoticeStatesCompanion({
+    this.peerUserId = const Value.absent(),
+    this.lastDailyNoticeUtcDay = const Value.absent(),
+    this.protocolNoticeVersion = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  PeerNoticeStatesCompanion.insert({
+    required String peerUserId,
+    this.lastDailyNoticeUtcDay = const Value.absent(),
+    this.protocolNoticeVersion = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : peerUserId = Value(peerUserId);
+  static Insertable<StoredPeerNoticeStateRow> custom({
+    Expression<String>? peerUserId,
+    Expression<int>? lastDailyNoticeUtcDay,
+    Expression<int>? protocolNoticeVersion,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (peerUserId != null) 'peer_user_id': peerUserId,
+      if (lastDailyNoticeUtcDay != null)
+        'last_daily_notice_utc_day': lastDailyNoticeUtcDay,
+      if (protocolNoticeVersion != null)
+        'protocol_notice_version': protocolNoticeVersion,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  PeerNoticeStatesCompanion copyWith({
+    Value<String>? peerUserId,
+    Value<int?>? lastDailyNoticeUtcDay,
+    Value<int?>? protocolNoticeVersion,
+    Value<int>? rowid,
+  }) {
+    return PeerNoticeStatesCompanion(
+      peerUserId: peerUserId ?? this.peerUserId,
+      lastDailyNoticeUtcDay:
+          lastDailyNoticeUtcDay ?? this.lastDailyNoticeUtcDay,
+      protocolNoticeVersion:
+          protocolNoticeVersion ?? this.protocolNoticeVersion,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (peerUserId.present) {
+      map['peer_user_id'] = Variable<String>(peerUserId.value);
+    }
+    if (lastDailyNoticeUtcDay.present) {
+      map['last_daily_notice_utc_day'] = Variable<int>(
+        lastDailyNoticeUtcDay.value,
+      );
+    }
+    if (protocolNoticeVersion.present) {
+      map['protocol_notice_version'] = Variable<int>(
+        protocolNoticeVersion.value,
+      );
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PeerNoticeStatesCompanion(')
+          ..write('peerUserId: $peerUserId, ')
+          ..write('lastDailyNoticeUtcDay: $lastDailyNoticeUtcDay, ')
+          ..write('protocolNoticeVersion: $protocolNoticeVersion, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$LocalDatabase extends GeneratedDatabase {
   _$LocalDatabase(QueryExecutor e) : super(e);
   $LocalDatabaseManager get managers => $LocalDatabaseManager(this);
@@ -26857,6 +28973,16 @@ abstract class _$LocalDatabase extends GeneratedDatabase {
   );
   late final $QuarantineRecordsTable quarantineRecords =
       $QuarantineRecordsTable(this);
+  late final $ContactEntriesTable contactEntries = $ContactEntriesTable(this);
+  late final $BlockedPeersTable blockedPeers = $BlockedPeersTable(this);
+  late final $CoMemberNamesTable coMemberNames = $CoMemberNamesTable(this);
+  late final $PeerVerificationClaimsTable peerVerificationClaims =
+      $PeerVerificationClaimsTable(this);
+  late final $CarriedOverConfirmationsTable carriedOverConfirmations =
+      $CarriedOverConfirmationsTable(this);
+  late final $PeerNoticeStatesTable peerNoticeStates = $PeerNoticeStatesTable(
+    this,
+  );
   late final Index messagesConversationOrdering = Index(
     'messages_conversation_ordering',
     'CREATE INDEX IF NOT EXISTS messages_conversation_ordering ON messages (conversation_id, ordering_ms, ordering_event_id, message_id)',
@@ -26946,6 +29072,12 @@ abstract class _$LocalDatabase extends GeneratedDatabase {
     localPreferences,
     presenceDevices,
     quarantineRecords,
+    contactEntries,
+    blockedPeers,
+    coMemberNames,
+    peerVerificationClaims,
+    carriedOverConfirmations,
+    peerNoticeStates,
     messagesConversationOrdering,
     messagesPinnedByConversation,
     messagesUnreadByConversation,
@@ -43055,6 +45187,1193 @@ typedef $$QuarantineRecordsTableProcessedTableManager =
       QuarantineRecord,
       PrefetchHooks Function()
     >;
+typedef $$ContactEntriesTableCreateCompanionBuilder =
+    ContactEntriesCompanion Function({
+      required String userId,
+      required int revision,
+      required String authorDeviceId,
+      required int state,
+      Value<String?> username,
+      Value<int> rowid,
+    });
+typedef $$ContactEntriesTableUpdateCompanionBuilder =
+    ContactEntriesCompanion Function({
+      Value<String> userId,
+      Value<int> revision,
+      Value<String> authorDeviceId,
+      Value<int> state,
+      Value<String?> username,
+      Value<int> rowid,
+    });
+
+class $$ContactEntriesTableFilterComposer
+    extends Composer<_$LocalDatabase, $ContactEntriesTable> {
+  $$ContactEntriesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get username => $composableBuilder(
+    column: $table.username,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$ContactEntriesTableOrderingComposer
+    extends Composer<_$LocalDatabase, $ContactEntriesTable> {
+  $$ContactEntriesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get username => $composableBuilder(
+    column: $table.username,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$ContactEntriesTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $ContactEntriesTable> {
+  $$ContactEntriesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<int> get revision =>
+      $composableBuilder(column: $table.revision, builder: (column) => column);
+
+  GeneratedColumn<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get state =>
+      $composableBuilder(column: $table.state, builder: (column) => column);
+
+  GeneratedColumn<String> get username =>
+      $composableBuilder(column: $table.username, builder: (column) => column);
+}
+
+class $$ContactEntriesTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $ContactEntriesTable,
+          ContactEntry,
+          $$ContactEntriesTableFilterComposer,
+          $$ContactEntriesTableOrderingComposer,
+          $$ContactEntriesTableAnnotationComposer,
+          $$ContactEntriesTableCreateCompanionBuilder,
+          $$ContactEntriesTableUpdateCompanionBuilder,
+          (
+            ContactEntry,
+            BaseReferences<_$LocalDatabase, $ContactEntriesTable, ContactEntry>,
+          ),
+          ContactEntry,
+          PrefetchHooks Function()
+        > {
+  $$ContactEntriesTableTableManager(
+    _$LocalDatabase db,
+    $ContactEntriesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ContactEntriesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$ContactEntriesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$ContactEntriesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> userId = const Value.absent(),
+                Value<int> revision = const Value.absent(),
+                Value<String> authorDeviceId = const Value.absent(),
+                Value<int> state = const Value.absent(),
+                Value<String?> username = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ContactEntriesCompanion(
+                userId: userId,
+                revision: revision,
+                authorDeviceId: authorDeviceId,
+                state: state,
+                username: username,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String userId,
+                required int revision,
+                required String authorDeviceId,
+                required int state,
+                Value<String?> username = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ContactEntriesCompanion.insert(
+                userId: userId,
+                revision: revision,
+                authorDeviceId: authorDeviceId,
+                state: state,
+                username: username,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$ContactEntriesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $ContactEntriesTable,
+      ContactEntry,
+      $$ContactEntriesTableFilterComposer,
+      $$ContactEntriesTableOrderingComposer,
+      $$ContactEntriesTableAnnotationComposer,
+      $$ContactEntriesTableCreateCompanionBuilder,
+      $$ContactEntriesTableUpdateCompanionBuilder,
+      (
+        ContactEntry,
+        BaseReferences<_$LocalDatabase, $ContactEntriesTable, ContactEntry>,
+      ),
+      ContactEntry,
+      PrefetchHooks Function()
+    >;
+typedef $$BlockedPeersTableCreateCompanionBuilder =
+    BlockedPeersCompanion Function({
+      required String userId,
+      required int revision,
+      required String authorDeviceId,
+      required bool blocked,
+      Value<int> rowid,
+    });
+typedef $$BlockedPeersTableUpdateCompanionBuilder =
+    BlockedPeersCompanion Function({
+      Value<String> userId,
+      Value<int> revision,
+      Value<String> authorDeviceId,
+      Value<bool> blocked,
+      Value<int> rowid,
+    });
+
+class $$BlockedPeersTableFilterComposer
+    extends Composer<_$LocalDatabase, $BlockedPeersTable> {
+  $$BlockedPeersTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get blocked => $composableBuilder(
+    column: $table.blocked,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$BlockedPeersTableOrderingComposer
+    extends Composer<_$LocalDatabase, $BlockedPeersTable> {
+  $$BlockedPeersTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get blocked => $composableBuilder(
+    column: $table.blocked,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$BlockedPeersTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $BlockedPeersTable> {
+  $$BlockedPeersTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<int> get revision =>
+      $composableBuilder(column: $table.revision, builder: (column) => column);
+
+  GeneratedColumn<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get blocked =>
+      $composableBuilder(column: $table.blocked, builder: (column) => column);
+}
+
+class $$BlockedPeersTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $BlockedPeersTable,
+          BlockedPeer,
+          $$BlockedPeersTableFilterComposer,
+          $$BlockedPeersTableOrderingComposer,
+          $$BlockedPeersTableAnnotationComposer,
+          $$BlockedPeersTableCreateCompanionBuilder,
+          $$BlockedPeersTableUpdateCompanionBuilder,
+          (
+            BlockedPeer,
+            BaseReferences<_$LocalDatabase, $BlockedPeersTable, BlockedPeer>,
+          ),
+          BlockedPeer,
+          PrefetchHooks Function()
+        > {
+  $$BlockedPeersTableTableManager(_$LocalDatabase db, $BlockedPeersTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$BlockedPeersTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$BlockedPeersTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$BlockedPeersTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> userId = const Value.absent(),
+                Value<int> revision = const Value.absent(),
+                Value<String> authorDeviceId = const Value.absent(),
+                Value<bool> blocked = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => BlockedPeersCompanion(
+                userId: userId,
+                revision: revision,
+                authorDeviceId: authorDeviceId,
+                blocked: blocked,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String userId,
+                required int revision,
+                required String authorDeviceId,
+                required bool blocked,
+                Value<int> rowid = const Value.absent(),
+              }) => BlockedPeersCompanion.insert(
+                userId: userId,
+                revision: revision,
+                authorDeviceId: authorDeviceId,
+                blocked: blocked,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$BlockedPeersTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $BlockedPeersTable,
+      BlockedPeer,
+      $$BlockedPeersTableFilterComposer,
+      $$BlockedPeersTableOrderingComposer,
+      $$BlockedPeersTableAnnotationComposer,
+      $$BlockedPeersTableCreateCompanionBuilder,
+      $$BlockedPeersTableUpdateCompanionBuilder,
+      (
+        BlockedPeer,
+        BaseReferences<_$LocalDatabase, $BlockedPeersTable, BlockedPeer>,
+      ),
+      BlockedPeer,
+      PrefetchHooks Function()
+    >;
+typedef $$CoMemberNamesTableCreateCompanionBuilder =
+    CoMemberNamesCompanion Function({
+      required String userId,
+      required String username,
+      Value<int> rowid,
+    });
+typedef $$CoMemberNamesTableUpdateCompanionBuilder =
+    CoMemberNamesCompanion Function({
+      Value<String> userId,
+      Value<String> username,
+      Value<int> rowid,
+    });
+
+class $$CoMemberNamesTableFilterComposer
+    extends Composer<_$LocalDatabase, $CoMemberNamesTable> {
+  $$CoMemberNamesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get username => $composableBuilder(
+    column: $table.username,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$CoMemberNamesTableOrderingComposer
+    extends Composer<_$LocalDatabase, $CoMemberNamesTable> {
+  $$CoMemberNamesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get username => $composableBuilder(
+    column: $table.username,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$CoMemberNamesTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $CoMemberNamesTable> {
+  $$CoMemberNamesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<String> get username =>
+      $composableBuilder(column: $table.username, builder: (column) => column);
+}
+
+class $$CoMemberNamesTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $CoMemberNamesTable,
+          CoMemberName,
+          $$CoMemberNamesTableFilterComposer,
+          $$CoMemberNamesTableOrderingComposer,
+          $$CoMemberNamesTableAnnotationComposer,
+          $$CoMemberNamesTableCreateCompanionBuilder,
+          $$CoMemberNamesTableUpdateCompanionBuilder,
+          (
+            CoMemberName,
+            BaseReferences<_$LocalDatabase, $CoMemberNamesTable, CoMemberName>,
+          ),
+          CoMemberName,
+          PrefetchHooks Function()
+        > {
+  $$CoMemberNamesTableTableManager(
+    _$LocalDatabase db,
+    $CoMemberNamesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CoMemberNamesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CoMemberNamesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CoMemberNamesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> userId = const Value.absent(),
+                Value<String> username = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => CoMemberNamesCompanion(
+                userId: userId,
+                username: username,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String userId,
+                required String username,
+                Value<int> rowid = const Value.absent(),
+              }) => CoMemberNamesCompanion.insert(
+                userId: userId,
+                username: username,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$CoMemberNamesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $CoMemberNamesTable,
+      CoMemberName,
+      $$CoMemberNamesTableFilterComposer,
+      $$CoMemberNamesTableOrderingComposer,
+      $$CoMemberNamesTableAnnotationComposer,
+      $$CoMemberNamesTableCreateCompanionBuilder,
+      $$CoMemberNamesTableUpdateCompanionBuilder,
+      (
+        CoMemberName,
+        BaseReferences<_$LocalDatabase, $CoMemberNamesTable, CoMemberName>,
+      ),
+      CoMemberName,
+      PrefetchHooks Function()
+    >;
+typedef $$PeerVerificationClaimsTableCreateCompanionBuilder =
+    PeerVerificationClaimsCompanion Function({
+      required String peerUserId,
+      required String signerUserId,
+      required Uint8List subjectMasterPublic,
+      required Uint8List signature,
+      required Uint8List rawNoticeBytes,
+      required bool replyRequested,
+      required int receivedAtMs,
+      Value<bool> fromSnapshot,
+      Value<int> rowid,
+    });
+typedef $$PeerVerificationClaimsTableUpdateCompanionBuilder =
+    PeerVerificationClaimsCompanion Function({
+      Value<String> peerUserId,
+      Value<String> signerUserId,
+      Value<Uint8List> subjectMasterPublic,
+      Value<Uint8List> signature,
+      Value<Uint8List> rawNoticeBytes,
+      Value<bool> replyRequested,
+      Value<int> receivedAtMs,
+      Value<bool> fromSnapshot,
+      Value<int> rowid,
+    });
+
+class $$PeerVerificationClaimsTableFilterComposer
+    extends Composer<_$LocalDatabase, $PeerVerificationClaimsTable> {
+  $$PeerVerificationClaimsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get peerUserId => $composableBuilder(
+    column: $table.peerUserId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get signerUserId => $composableBuilder(
+    column: $table.signerUserId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get subjectMasterPublic => $composableBuilder(
+    column: $table.subjectMasterPublic,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get signature => $composableBuilder(
+    column: $table.signature,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get rawNoticeBytes => $composableBuilder(
+    column: $table.rawNoticeBytes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get replyRequested => $composableBuilder(
+    column: $table.replyRequested,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get receivedAtMs => $composableBuilder(
+    column: $table.receivedAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get fromSnapshot => $composableBuilder(
+    column: $table.fromSnapshot,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$PeerVerificationClaimsTableOrderingComposer
+    extends Composer<_$LocalDatabase, $PeerVerificationClaimsTable> {
+  $$PeerVerificationClaimsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get peerUserId => $composableBuilder(
+    column: $table.peerUserId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get signerUserId => $composableBuilder(
+    column: $table.signerUserId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get subjectMasterPublic => $composableBuilder(
+    column: $table.subjectMasterPublic,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get signature => $composableBuilder(
+    column: $table.signature,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get rawNoticeBytes => $composableBuilder(
+    column: $table.rawNoticeBytes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get replyRequested => $composableBuilder(
+    column: $table.replyRequested,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get receivedAtMs => $composableBuilder(
+    column: $table.receivedAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get fromSnapshot => $composableBuilder(
+    column: $table.fromSnapshot,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$PeerVerificationClaimsTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $PeerVerificationClaimsTable> {
+  $$PeerVerificationClaimsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get peerUserId => $composableBuilder(
+    column: $table.peerUserId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get signerUserId => $composableBuilder(
+    column: $table.signerUserId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<Uint8List> get subjectMasterPublic => $composableBuilder(
+    column: $table.subjectMasterPublic,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<Uint8List> get signature =>
+      $composableBuilder(column: $table.signature, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get rawNoticeBytes => $composableBuilder(
+    column: $table.rawNoticeBytes,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get replyRequested => $composableBuilder(
+    column: $table.replyRequested,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get receivedAtMs => $composableBuilder(
+    column: $table.receivedAtMs,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get fromSnapshot => $composableBuilder(
+    column: $table.fromSnapshot,
+    builder: (column) => column,
+  );
+}
+
+class $$PeerVerificationClaimsTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $PeerVerificationClaimsTable,
+          StoredPeerVerificationClaimRow,
+          $$PeerVerificationClaimsTableFilterComposer,
+          $$PeerVerificationClaimsTableOrderingComposer,
+          $$PeerVerificationClaimsTableAnnotationComposer,
+          $$PeerVerificationClaimsTableCreateCompanionBuilder,
+          $$PeerVerificationClaimsTableUpdateCompanionBuilder,
+          (
+            StoredPeerVerificationClaimRow,
+            BaseReferences<
+              _$LocalDatabase,
+              $PeerVerificationClaimsTable,
+              StoredPeerVerificationClaimRow
+            >,
+          ),
+          StoredPeerVerificationClaimRow,
+          PrefetchHooks Function()
+        > {
+  $$PeerVerificationClaimsTableTableManager(
+    _$LocalDatabase db,
+    $PeerVerificationClaimsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$PeerVerificationClaimsTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$PeerVerificationClaimsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$PeerVerificationClaimsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> peerUserId = const Value.absent(),
+                Value<String> signerUserId = const Value.absent(),
+                Value<Uint8List> subjectMasterPublic = const Value.absent(),
+                Value<Uint8List> signature = const Value.absent(),
+                Value<Uint8List> rawNoticeBytes = const Value.absent(),
+                Value<bool> replyRequested = const Value.absent(),
+                Value<int> receivedAtMs = const Value.absent(),
+                Value<bool> fromSnapshot = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PeerVerificationClaimsCompanion(
+                peerUserId: peerUserId,
+                signerUserId: signerUserId,
+                subjectMasterPublic: subjectMasterPublic,
+                signature: signature,
+                rawNoticeBytes: rawNoticeBytes,
+                replyRequested: replyRequested,
+                receivedAtMs: receivedAtMs,
+                fromSnapshot: fromSnapshot,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String peerUserId,
+                required String signerUserId,
+                required Uint8List subjectMasterPublic,
+                required Uint8List signature,
+                required Uint8List rawNoticeBytes,
+                required bool replyRequested,
+                required int receivedAtMs,
+                Value<bool> fromSnapshot = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PeerVerificationClaimsCompanion.insert(
+                peerUserId: peerUserId,
+                signerUserId: signerUserId,
+                subjectMasterPublic: subjectMasterPublic,
+                signature: signature,
+                rawNoticeBytes: rawNoticeBytes,
+                replyRequested: replyRequested,
+                receivedAtMs: receivedAtMs,
+                fromSnapshot: fromSnapshot,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$PeerVerificationClaimsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $PeerVerificationClaimsTable,
+      StoredPeerVerificationClaimRow,
+      $$PeerVerificationClaimsTableFilterComposer,
+      $$PeerVerificationClaimsTableOrderingComposer,
+      $$PeerVerificationClaimsTableAnnotationComposer,
+      $$PeerVerificationClaimsTableCreateCompanionBuilder,
+      $$PeerVerificationClaimsTableUpdateCompanionBuilder,
+      (
+        StoredPeerVerificationClaimRow,
+        BaseReferences<
+          _$LocalDatabase,
+          $PeerVerificationClaimsTable,
+          StoredPeerVerificationClaimRow
+        >,
+      ),
+      StoredPeerVerificationClaimRow,
+      PrefetchHooks Function()
+    >;
+typedef $$CarriedOverConfirmationsTableCreateCompanionBuilder =
+    CarriedOverConfirmationsCompanion Function({
+      required String peerUserId,
+      required Uint8List peerMasterPublic,
+      required Uint8List ownMasterPublic,
+      Value<int> rowid,
+    });
+typedef $$CarriedOverConfirmationsTableUpdateCompanionBuilder =
+    CarriedOverConfirmationsCompanion Function({
+      Value<String> peerUserId,
+      Value<Uint8List> peerMasterPublic,
+      Value<Uint8List> ownMasterPublic,
+      Value<int> rowid,
+    });
+
+class $$CarriedOverConfirmationsTableFilterComposer
+    extends Composer<_$LocalDatabase, $CarriedOverConfirmationsTable> {
+  $$CarriedOverConfirmationsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get peerUserId => $composableBuilder(
+    column: $table.peerUserId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get peerMasterPublic => $composableBuilder(
+    column: $table.peerMasterPublic,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get ownMasterPublic => $composableBuilder(
+    column: $table.ownMasterPublic,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$CarriedOverConfirmationsTableOrderingComposer
+    extends Composer<_$LocalDatabase, $CarriedOverConfirmationsTable> {
+  $$CarriedOverConfirmationsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get peerUserId => $composableBuilder(
+    column: $table.peerUserId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get peerMasterPublic => $composableBuilder(
+    column: $table.peerMasterPublic,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get ownMasterPublic => $composableBuilder(
+    column: $table.ownMasterPublic,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$CarriedOverConfirmationsTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $CarriedOverConfirmationsTable> {
+  $$CarriedOverConfirmationsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get peerUserId => $composableBuilder(
+    column: $table.peerUserId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<Uint8List> get peerMasterPublic => $composableBuilder(
+    column: $table.peerMasterPublic,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<Uint8List> get ownMasterPublic => $composableBuilder(
+    column: $table.ownMasterPublic,
+    builder: (column) => column,
+  );
+}
+
+class $$CarriedOverConfirmationsTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $CarriedOverConfirmationsTable,
+          StoredCarriedOverConfirmationRow,
+          $$CarriedOverConfirmationsTableFilterComposer,
+          $$CarriedOverConfirmationsTableOrderingComposer,
+          $$CarriedOverConfirmationsTableAnnotationComposer,
+          $$CarriedOverConfirmationsTableCreateCompanionBuilder,
+          $$CarriedOverConfirmationsTableUpdateCompanionBuilder,
+          (
+            StoredCarriedOverConfirmationRow,
+            BaseReferences<
+              _$LocalDatabase,
+              $CarriedOverConfirmationsTable,
+              StoredCarriedOverConfirmationRow
+            >,
+          ),
+          StoredCarriedOverConfirmationRow,
+          PrefetchHooks Function()
+        > {
+  $$CarriedOverConfirmationsTableTableManager(
+    _$LocalDatabase db,
+    $CarriedOverConfirmationsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CarriedOverConfirmationsTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$CarriedOverConfirmationsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$CarriedOverConfirmationsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> peerUserId = const Value.absent(),
+                Value<Uint8List> peerMasterPublic = const Value.absent(),
+                Value<Uint8List> ownMasterPublic = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => CarriedOverConfirmationsCompanion(
+                peerUserId: peerUserId,
+                peerMasterPublic: peerMasterPublic,
+                ownMasterPublic: ownMasterPublic,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String peerUserId,
+                required Uint8List peerMasterPublic,
+                required Uint8List ownMasterPublic,
+                Value<int> rowid = const Value.absent(),
+              }) => CarriedOverConfirmationsCompanion.insert(
+                peerUserId: peerUserId,
+                peerMasterPublic: peerMasterPublic,
+                ownMasterPublic: ownMasterPublic,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$CarriedOverConfirmationsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $CarriedOverConfirmationsTable,
+      StoredCarriedOverConfirmationRow,
+      $$CarriedOverConfirmationsTableFilterComposer,
+      $$CarriedOverConfirmationsTableOrderingComposer,
+      $$CarriedOverConfirmationsTableAnnotationComposer,
+      $$CarriedOverConfirmationsTableCreateCompanionBuilder,
+      $$CarriedOverConfirmationsTableUpdateCompanionBuilder,
+      (
+        StoredCarriedOverConfirmationRow,
+        BaseReferences<
+          _$LocalDatabase,
+          $CarriedOverConfirmationsTable,
+          StoredCarriedOverConfirmationRow
+        >,
+      ),
+      StoredCarriedOverConfirmationRow,
+      PrefetchHooks Function()
+    >;
+typedef $$PeerNoticeStatesTableCreateCompanionBuilder =
+    PeerNoticeStatesCompanion Function({
+      required String peerUserId,
+      Value<int?> lastDailyNoticeUtcDay,
+      Value<int?> protocolNoticeVersion,
+      Value<int> rowid,
+    });
+typedef $$PeerNoticeStatesTableUpdateCompanionBuilder =
+    PeerNoticeStatesCompanion Function({
+      Value<String> peerUserId,
+      Value<int?> lastDailyNoticeUtcDay,
+      Value<int?> protocolNoticeVersion,
+      Value<int> rowid,
+    });
+
+class $$PeerNoticeStatesTableFilterComposer
+    extends Composer<_$LocalDatabase, $PeerNoticeStatesTable> {
+  $$PeerNoticeStatesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get peerUserId => $composableBuilder(
+    column: $table.peerUserId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get lastDailyNoticeUtcDay => $composableBuilder(
+    column: $table.lastDailyNoticeUtcDay,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get protocolNoticeVersion => $composableBuilder(
+    column: $table.protocolNoticeVersion,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$PeerNoticeStatesTableOrderingComposer
+    extends Composer<_$LocalDatabase, $PeerNoticeStatesTable> {
+  $$PeerNoticeStatesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get peerUserId => $composableBuilder(
+    column: $table.peerUserId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get lastDailyNoticeUtcDay => $composableBuilder(
+    column: $table.lastDailyNoticeUtcDay,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get protocolNoticeVersion => $composableBuilder(
+    column: $table.protocolNoticeVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$PeerNoticeStatesTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $PeerNoticeStatesTable> {
+  $$PeerNoticeStatesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get peerUserId => $composableBuilder(
+    column: $table.peerUserId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get lastDailyNoticeUtcDay => $composableBuilder(
+    column: $table.lastDailyNoticeUtcDay,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get protocolNoticeVersion => $composableBuilder(
+    column: $table.protocolNoticeVersion,
+    builder: (column) => column,
+  );
+}
+
+class $$PeerNoticeStatesTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $PeerNoticeStatesTable,
+          StoredPeerNoticeStateRow,
+          $$PeerNoticeStatesTableFilterComposer,
+          $$PeerNoticeStatesTableOrderingComposer,
+          $$PeerNoticeStatesTableAnnotationComposer,
+          $$PeerNoticeStatesTableCreateCompanionBuilder,
+          $$PeerNoticeStatesTableUpdateCompanionBuilder,
+          (
+            StoredPeerNoticeStateRow,
+            BaseReferences<
+              _$LocalDatabase,
+              $PeerNoticeStatesTable,
+              StoredPeerNoticeStateRow
+            >,
+          ),
+          StoredPeerNoticeStateRow,
+          PrefetchHooks Function()
+        > {
+  $$PeerNoticeStatesTableTableManager(
+    _$LocalDatabase db,
+    $PeerNoticeStatesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$PeerNoticeStatesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$PeerNoticeStatesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$PeerNoticeStatesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> peerUserId = const Value.absent(),
+                Value<int?> lastDailyNoticeUtcDay = const Value.absent(),
+                Value<int?> protocolNoticeVersion = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PeerNoticeStatesCompanion(
+                peerUserId: peerUserId,
+                lastDailyNoticeUtcDay: lastDailyNoticeUtcDay,
+                protocolNoticeVersion: protocolNoticeVersion,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String peerUserId,
+                Value<int?> lastDailyNoticeUtcDay = const Value.absent(),
+                Value<int?> protocolNoticeVersion = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PeerNoticeStatesCompanion.insert(
+                peerUserId: peerUserId,
+                lastDailyNoticeUtcDay: lastDailyNoticeUtcDay,
+                protocolNoticeVersion: protocolNoticeVersion,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$PeerNoticeStatesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $PeerNoticeStatesTable,
+      StoredPeerNoticeStateRow,
+      $$PeerNoticeStatesTableFilterComposer,
+      $$PeerNoticeStatesTableOrderingComposer,
+      $$PeerNoticeStatesTableAnnotationComposer,
+      $$PeerNoticeStatesTableCreateCompanionBuilder,
+      $$PeerNoticeStatesTableUpdateCompanionBuilder,
+      (
+        StoredPeerNoticeStateRow,
+        BaseReferences<
+          _$LocalDatabase,
+          $PeerNoticeStatesTable,
+          StoredPeerNoticeStateRow
+        >,
+      ),
+      StoredPeerNoticeStateRow,
+      PrefetchHooks Function()
+    >;
 
 class $LocalDatabaseManager {
   final _$LocalDatabase _db;
@@ -43200,4 +46519,22 @@ class $LocalDatabaseManager {
       $$PresenceDevicesTableTableManager(_db, _db.presenceDevices);
   $$QuarantineRecordsTableTableManager get quarantineRecords =>
       $$QuarantineRecordsTableTableManager(_db, _db.quarantineRecords);
+  $$ContactEntriesTableTableManager get contactEntries =>
+      $$ContactEntriesTableTableManager(_db, _db.contactEntries);
+  $$BlockedPeersTableTableManager get blockedPeers =>
+      $$BlockedPeersTableTableManager(_db, _db.blockedPeers);
+  $$CoMemberNamesTableTableManager get coMemberNames =>
+      $$CoMemberNamesTableTableManager(_db, _db.coMemberNames);
+  $$PeerVerificationClaimsTableTableManager get peerVerificationClaims =>
+      $$PeerVerificationClaimsTableTableManager(
+        _db,
+        _db.peerVerificationClaims,
+      );
+  $$CarriedOverConfirmationsTableTableManager get carriedOverConfirmations =>
+      $$CarriedOverConfirmationsTableTableManager(
+        _db,
+        _db.carriedOverConfirmations,
+      );
+  $$PeerNoticeStatesTableTableManager get peerNoticeStates =>
+      $$PeerNoticeStatesTableTableManager(_db, _db.peerNoticeStates);
 }

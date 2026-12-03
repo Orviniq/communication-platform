@@ -538,12 +538,14 @@ which depends on nothing above. The profile key waits for profiles.
 
 ### Required before release — the contact list
 
-The lookup work of § "Required before release — find people by exact name" lands in the
-same files, and the two are one change.
+The lookup work of § "Required before release — find people by exact name" uses the
+same files. [ADR-105](frontend/docs/architecture/decisions/105-client-contacts-and-blocking.md)
+records the contact and block implementation, including the two history snapshot sections.
+The verification, privacy settings, and profile-key snapshot sections remain follow-up work.
 
 | Path | What is needed |
 |---|---|
-| `frontend/lib/features/contacts/infrastructure/drift_contact_repository.dart`, `DirectoryService` in `frontend/lib/features/contacts/application/contact_services.dart` | The `users` table stops being a copy of the server's user list and becomes the contact list of §3.1 to §3.4: entries on and off the list, last-writer-wins by `(revision, author_device_id)`, every change sent at once to this account's other devices as `CPCTV001` kind 1. Blocking is a record of its own (kind 2, §3.3) |
+| `frontend/lib/features/contacts/infrastructure/drift_contact_repository.dart`, `DirectoryService` in `frontend/lib/features/contacts/application/contact_services.dart` | The `users` table becomes FK anchors. The contact list of §3.1 to §3.4 lives in `contact_entries`: entries on and off the list, last-writer-wins by `(revision, author_device_id)`, every change sent at once to this account's other devices as `CPCTV001` kind 1. Blocking is a record of its own (kind 2, §3.3) |
 | The first start of the new build | The migration of §3.6: an entry for each peer with a direct conversation or a verified trust record, the usernames of group and voice-room co-members kept as names only, and every other cached directory row deleted |
 | `frontend/lib/features/messaging/infrastructure/drift_application_conversation_resolver.dart` | Resolves an own-device copy of a direct message by scanning the `users` table for activated rows. After §3.6 it MUST resolve against the contact list and the peers of the direct conversations this device holds, or an own copy of a message to a peer who is not a contact is refused |
 | `frontend/lib/app/dependencies/group_member_name_providers.dart` | Names group members from the contacts store; after §3.6 it reads the kept names, then authenticated profiles, and otherwise says "Unknown member" as today |

@@ -514,10 +514,89 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get contactsEmptyMessage =>
-      'Activated users will appear here after the directory refreshes.';
+      'Look up a person by their exact username to add them to your contacts.';
 
   @override
-  String get contactsOfflineMessage => 'Offline — showing cached contacts';
+  String get contactsLookupLabel => 'Find by exact username';
+
+  @override
+  String get contactsLookupHint => 'Exact username (3–32 characters)';
+
+  @override
+  String get contactsLookupAction => 'Look up';
+
+  @override
+  String get contactsLookupLoadingAction => 'Looking up…';
+
+  @override
+  String get contactsLookupInvalidUsername =>
+      'Enter 3 to 32 letters, digits, or underscores.';
+
+  @override
+  String get contactsLookupNotFound => 'No account can be found by that name.';
+
+  @override
+  String contactsLookupThrottled(String wait) {
+    return 'Daily lookup limit reached. Try again in $wait.';
+  }
+
+  @override
+  String get contactsLookupThrottledUnknownWait =>
+      'Daily lookup limit reached. Try again later.';
+
+  @override
+  String contactsLookupWaitHours(int hours) {
+    String _temp0 = intl.Intl.pluralLogic(
+      hours,
+      locale: localeName,
+      other: '$hours hours',
+      one: '1 hour',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String contactsLookupWaitMinutes(int minutes) {
+    String _temp0 = intl.Intl.pluralLogic(
+      minutes,
+      locale: localeName,
+      other: '$minutes minutes',
+      one: '1 minute',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String contactsLookupWaitSeconds(int seconds) {
+    String _temp0 = intl.Intl.pluralLogic(
+      seconds,
+      locale: localeName,
+      other: '$seconds seconds',
+      one: '1 second',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get contactsLookupUnavailable =>
+      'Lookup is temporarily unavailable. Please try again.';
+
+  @override
+  String get contactsLookupOffline => 'Offline — could not reach the server.';
+
+  @override
+  String get contactsLookupError =>
+      'Could not look up that username. Please try again.';
+
+  @override
+  String get contactsLookupUnverifiedNote =>
+      'Found by server lookup — verify safety number before trusting.';
+
+  @override
+  String get contactsLookupOpenChat => 'Open chat';
+
+  @override
+  String get contactsLookupViewProfile => 'View profile';
 
   @override
   String get contactsLoadMore => 'Load more contacts';
@@ -527,6 +606,21 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get contactsUnverified => 'Identity not verified';
+
+  @override
+  String get contactStatusMutual => 'Verified each other';
+
+  @override
+  String get contactStatusAwaitingPeer => 'You verified';
+
+  @override
+  String get contactStatusPeerSaysVerified => 'Says they verified you';
+
+  @override
+  String get contactStatusUnverified => 'Not verified';
+
+  @override
+  String get contactStatusKeyChanged => 'Safety number changed';
 
   @override
   String get contactsUsernameFallback =>
@@ -552,6 +646,37 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get contactBlockAction => 'Block';
+
+  @override
+  String get contactUnblockAction => 'Unblock';
+
+  @override
+  String get contactActionFailed => 'Could not update this contact. Try again.';
+
+  @override
+  String get chatBlockedBanner =>
+      'You blocked this person. Unblock them to send messages.';
+
+  @override
+  String get contactBlocked => 'Blocked';
+
+  @override
+  String get contactAddAction => 'Add to contacts';
+
+  @override
+  String get contactAlreadySaved => 'In contacts';
+
+  @override
+  String get contactRemoveAction => 'Remove from contacts';
+
+  @override
+  String contactRemoveConfirmation(String name) {
+    return 'Remove $name from contacts? Your chat history and verification stay on this phone, and $name leaves your contact list.';
+  }
+
+  @override
+  String get contactBlockConfirmation =>
+      'Blocking hides their direct messages, receipts, alerts, and online status on all your devices. They are not told and can still send encrypted messages to the server. Shared groups remain unaffected.';
 
   @override
   String get contactSensitiveBlocked =>
@@ -647,6 +772,16 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get safetyConfirmationRequired =>
       'Out-of-band comparison is required before confirmation.';
+
+  @override
+  String safetyVerifiedYouVerified(String peer) {
+    return 'You verified $peer.';
+  }
+
+  @override
+  String safetyVerifiedAwaitingPeer(String peer) {
+    return 'You verified $peer. Messages start once $peer verifies you too.';
+  }
 
   @override
   String get chatsTitle => 'Chats';
@@ -758,8 +893,68 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatsHeldSenderHint => 'Open the safety number';
 
   @override
-  String chatUndeliveredHint(String sender) {
-    return 'Not delivered yet. If $sender has not verified you, ask them to.';
+  String chatsClaimSenderLine(String peer) {
+    return '$peer says they verified you. Verify them to start messaging.';
+  }
+
+  @override
+  String chatsClaimKeyChangedLine(String peer) {
+    return '$peer\'s safety number changed. $peer says they verified you again.';
+  }
+
+  @override
+  String get chatsPreviewNotVerified => 'Not verified yet';
+
+  @override
+  String chatsPreviewWaitingForPeer(String peer) {
+    return 'Waiting for $peer to verify you';
+  }
+
+  @override
+  String get chatsPreviewSafetyNumberChanged => 'Safety number changed';
+
+  @override
+  String chatMutualUnverifiedPanel(String peer) {
+    return 'Messages start once you and $peer have verified each other. Compare safety numbers in person or on another trusted channel.';
+  }
+
+  @override
+  String chatMutualPeerSaysVerifiedPanel(String peer) {
+    return '$peer says they verified you. Messages start once you verify $peer too.';
+  }
+
+  @override
+  String chatMutualAwaitingPeerPanel(String peer) {
+    return 'You verified $peer. Messages start once $peer verifies you too. If $peer already has, their app needs the update that sends that confirmation.';
+  }
+
+  @override
+  String chatMutualKeyChangedPanel(String peer) {
+    return '$peer\'s safety number changed. Messages stop until you verify $peer again.';
+  }
+
+  @override
+  String chatMutualKeyChangedWithClaimPanel(String peer) {
+    return '$peer\'s safety number changed. Messages stop until you verify $peer again. $peer says they verified you again.';
+  }
+
+  @override
+  String get chatMutualCompareSafetyNumbers => 'Compare safety numbers';
+
+  @override
+  String get chatMutualNotifyAgain => 'Notify again';
+
+  @override
+  String get chatMutualSentToday => 'Sent today';
+
+  @override
+  String chatProtocolNoticeNewer(String peer) {
+    return '$peer\'s app uses a newer protocol version. Update this app to match.';
+  }
+
+  @override
+  String chatProtocolNoticeOlder(String peer) {
+    return '$peer\'s app uses an older protocol version and may need an update.';
   }
 
   @override
@@ -1686,6 +1881,25 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsOnlineStatusSaveFailed =>
       'This choice could not be saved on this phone.';
+
+  @override
+  String get settingsDiscoverabilityTitle =>
+      'Let people find me by my username';
+
+  @override
+  String get settingsDiscoverabilitySummary =>
+      'On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration. Once contact codes are available, anyone you show your code to can still add you.';
+
+  @override
+  String get settingsDiscoverabilityLoading => 'Checking account setting…';
+
+  @override
+  String get settingsDiscoverabilityLoadFailed =>
+      'Could not load this setting from the server.';
+
+  @override
+  String get settingsDiscoverabilitySaveFailed =>
+      'Could not update this setting on the server.';
 
   @override
   String get sustainedTitle => 'Receiving while closed';

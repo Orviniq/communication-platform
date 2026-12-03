@@ -3,20 +3,24 @@ import 'package:communication_platform/features/voice/domain/room_model.dart';
 
 /// One account as a voice screen names it.
 final class VoiceRoomPerson {
-  const VoiceRoomPerson({required this.name, required this.verified});
+  const VoiceRoomPerson({
+    required this.name,
+    required this.verified,
+    bool? canInvite,
+  }) : canInvite = canInvite ?? verified;
 
   final String name;
+  final bool canInvite;
 
   /// Its safety number is verified: the user cross-signed this exact key.
   final bool verified;
 }
 
-/// The people a voice screen can name: the user's contacts, by account id.
+/// Local names and trust for the accounts a voice screen shows.
 ///
-/// A room keeps no display name and no verification of its own: both are read
-/// from contacts (`room_model.dart`, `RoomMember`). An account that is not a
-/// contact is named by [unknownName] ("Unknown user"), never by its user id
-/// and never by anything a member sent.
+/// A room roster carries account IDs and membership. Names come from saved
+/// contacts, kept co-member names or verified profiles. Peers without a
+/// local name use [unknownName].
 final class VoiceRoomPeople {
   VoiceRoomPeople({
     required String currentUserId,
@@ -38,8 +42,9 @@ final class VoiceRoomPeople {
     people: {
       for (final contact in contacts)
         contact.userId: VoiceRoomPerson(
-          name: contact.presentationName,
+          name: contact.presentationNameOr(unknownName),
           verified: contact.isVerified,
+          canInvite: contact.canInvite,
         ),
     },
   );
@@ -64,7 +69,7 @@ final class VoiceRoomPeople {
     final excluded = {for (final userId in excluding) userId.toLowerCase()};
     return [
       for (final MapEntry(key: userId, value: person) in _people.entries)
-        if (person.verified &&
+        if (person.canInvite &&
             userId != currentUserId &&
             !excluded.contains(userId))
           VoiceInviteCandidate(userId: userId, name: person.name),

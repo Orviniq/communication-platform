@@ -163,23 +163,44 @@ Receiving an initial envelope is two phase and side-effect free until commit:
    leaves every private prekey usable for an exact retry; successful commit makes each
    used private one-time key unreachable.
 
-**Current code and binding non-committing read exception:**
+**Implemented §5.3 non-committing read exception:**
 
-- In the current codebase (`PairwiseOpaqueEnvelopeInspector._inspectInitial` in
-  `lib/features/synchronization/infrastructure/pairwise_opaque_envelope_inspector.dart`),
-  an initial envelope from an unverified sender stops after step 1 (`probeInitial`) and
-  sender-device matching against the unverified server-served list, and is held unopened
-  without executing steps 3 or 4.
+- In `PairwiseOpaqueEnvelopeInspector._inspectInitial`
+  (`lib/features/synchronization/infrastructure/pairwise_opaque_envelope_inspector.dart`),
+  an unverified sender's initial envelope first probes the sender block and matches
+  the sender's unverified live device list, then runs pairwise operation `22`
+  (`OP_INSPECT_UNVERIFIED_INITIAL_NOTICE`) below before recording the hold ([ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)).
 - Under [`CLIENT_CONTRACT.md`](../../../docs/client/CLIENT_CONTRACT.md) §C and
   [`CLIENT_CONTACTS_AND_TRUST.md`](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md) §5.3,
-  the one permitted exception to "under the already confirmed master key" in steps 2–4 is
-  a **non-committing read** before holding: the inspector may execute step 3 in memory
-  while skipping step 4 (committing no session, no device-state transition, no consumed
-  one-time prekey, and no replay marker) solely to check whether the opened payload is a
-  fixed-length 140-byte `CPCTV001` kind-3 verification notice whose signer is the claimed
-  sender (verified under the server-served identity) and whose subject is this account.
-  Any other payload is discarded unread, nothing past those 140 bytes is parsed, and the
-  envelope remains held unopened; follow-ups on a held session are never opened this way.
+  that **non-committing read** is the one permitted exception to "under the already
+  confirmed master key" in steps 2–4: it executes step 3 in memory while skipping step 4
+  (committing no session, no device-state transition, no consumed one-time prekey, and no
+  replay marker) solely to check whether the opened payload is a fixed-length 140-byte
+  `CPCTV001` kind-3 verification notice whose signer is the claimed sender (verified under
+  the server-served identity) and whose subject is this account. Any other payload is
+  discarded unread, nothing past those 140 bytes is parsed, and the envelope remains held
+  unopened; follow-ups on a held session are never opened this way.
+
+### Non-committing initial notice inspection
+
+Pairwise operation 22 (`OP_INSPECT_UNVERIFIED_INITIAL_NOTICE` in
+[`pairwise.rs`](../../native/crypto_core/src/pairwise.rs)) implements the §5.3
+exception. Integers are big endian and each frame has a u32 length prefix.
+
+```text
+CPPWR001 || frame(device_state) || unix_day:u32 || recipient_device_id[16]
+         || recipient_user_id[16] || frame(envelope) || probe_token[32]
+         || frame(CPSAV001 sender projection) || sender_user_signing_public[32]
+CPPWO001 || operation:u8=22 || outcome:u8=0 || notice_present:u8 || [notice[140]]
+```
+
+The request binds the recipient account to the device state. Probe, projection,
+initial signature or envelope authentication failures return a native error.
+An authenticated first ciphertext yields a single zero presence byte unless
+its exact kind-3 notice names both parties and verifies under the supplied
+user-signing key. Only that notice can accompany a presence byte of one.
+The operation borrows the prekeys, constructs no ratchet state and emits no
+state transition or replay marker.
 
 ## Ratchet header and envelope
 

@@ -6,6 +6,7 @@ class ContactAvatar extends StatelessWidget {
     required this.username,
     required this.semanticLabel,
     this.authenticatedSeed,
+    this.placeholderUserId,
     this.radius = 24,
     super.key,
   });
@@ -13,6 +14,7 @@ class ContactAvatar extends StatelessWidget {
   final String username;
   final String semanticLabel;
   final int? authenticatedSeed;
+  final String? placeholderUserId;
   final double radius;
 
   static const _colors = <Color>[
@@ -28,7 +30,10 @@ class ContactAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final placeholder = PlaceholderAvatarStyle.fromUsername(username);
+    final placeholder = PlaceholderAvatarStyle.fromUsername(
+      username,
+      placeholderUserId: placeholderUserId,
+    );
     final index = authenticatedSeed == null
         ? placeholder.paletteIndex
         : authenticatedSeed!.abs() % _colors.length;

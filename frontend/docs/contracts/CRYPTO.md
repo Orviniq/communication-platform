@@ -199,19 +199,17 @@ PQ prekeys rotate every seven days. Superseded private signed prekeys are retain
 eight days, matching the authoritative seven-day envelope TTL plus one day, then erased.
 The exception is a first message held, unopened, for a verification of its sender: it keeps
 every retired pair it may need until it expires, 7 days after it was held, and a rotation
-that would erase one waits ([ADR-093](../architecture/decisions/093-held-first-message.md) D6, D17). In the current client
-implementation (`PairwiseOpaqueEnvelopeInspector._inspectInitial`), an initial envelope
-from an unverified sender stops after probing the sender block and is held unopened without
-running initial acceptance. Under the binding contract
-([`CLIENT_CONTRACT.md`](../../../docs/client/CLIENT_CONTRACT.md) §C and
-[`CLIENT_CONTACTS_AND_TRUST.md`](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md) §5.3),
-the one permitted exception to "nothing past the sender block opens before the
-verification" is a **non-committing read** before holding: the inspector may run the core's
+that would erase one waits ([ADR-093](../architecture/decisions/093-held-first-message.md) D6, D17). In `PairwiseOpaqueEnvelopeInspector._inspectInitial`,
+before recording a hold for an unverified sender, the inspector executes the **non-committing
+read** of [`CLIENT_CONTRACT.md`](../../../docs/client/CLIENT_CONTRACT.md) §C and
+[`CLIENT_CONTACTS_AND_TRUST.md`](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md) §5.3
+([ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)): pairwise operation `22` (`OP_INSPECT_UNVERIFIED_INITIAL_NOTICE`) runs
 acceptance in memory without committing any state (no session, no device-state transition,
 no consumed one-time key, and no replay marker) solely to check whether the opened payload
 is a fixed-length 140-byte `CPCTV001` kind-3 verification notice naming the claimed sender
 as signer and this account as subject; any other payload is discarded unread, nothing past
-those 140 bytes is parsed, and the envelope remains held.
+those 140 bytes is parsed, and the envelope remains held. See the
+[operation framing](PAIRWISE-V1.md#non-committing-initial-notice-inspection).
 Rotating any signed bundle field atomically uploads a fresh `cross_sig` and incremented
 `bundle_version` in the same prekey request.
 
@@ -323,8 +321,13 @@ state; first-seen keys never authorize messaging.
 - Direct conversations require **both** people verified (`MUTUAL` state) before
   application content is sent or admitted (on both new and existing sessions); until then,
   only session establishment (for a sender this device verified), `CPCTV001` kind-3
-  notices, `session.repair`, and `CPCTV001` kind-4 `protocol.notice` pass. `CP-CONTACT-V1`,
-  `CPCTV001`, and `MUTUAL` admission are not yet implemented in `frontend/lib/`.
+  notices, `session.repair`, and `CPCTV001` kind-4 `protocol.notice` pass. `CP-CONTACT-V1`
+  and `MUTUAL` admission await orchestration. The [native contact codec](../../native/crypto_core/src/contact_control.rs)
+  validates `CPCTV001` kinds 1–4, 6 and 7. Application operation 14 accepts
+  `CPCCR001 || wire` and returns `CPCCO001 || wire`. Operation 15 takes raw wire
+  and returns `CPCDO001 || wire` after the same structural checks. Operations
+  10–13 are reserved for profiles, including kind 5. The [project vectors](../../native/crypto_core/vectors/contact-control-v1.json)
+  pin the §6.6 bytes and both user-signing attestations.
 
 ## Device-list log
 

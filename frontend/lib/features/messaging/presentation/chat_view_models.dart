@@ -280,6 +280,8 @@ final class ChatHeldSenderViewModel {
     required this.count,
     required this.latestHeldAt,
     this.avatarSeed,
+    this.hasLiveClaim = false,
+    this.keyChanged = false,
   });
 
   /// The claimed sender, which the safety-number route is opened for.
@@ -298,6 +300,8 @@ final class ChatHeldSenderViewModel {
 
   final int count;
   final DateTime latestHeldAt;
+  final bool hasLiveClaim;
+  final bool keyChanged;
 }
 
 /// One row of the Chats list: a conversation or a sender waiting for a

@@ -4,6 +4,7 @@ mod application;
 mod attachment;
 mod bounds;
 mod cbor;
+mod contact_control;
 pub mod device_signatures;
 pub mod enrollment;
 mod error;
@@ -488,7 +489,7 @@ pub unsafe extern "C" fn cp_crypto_v1_pairwise_operation(
         // SAFETY: upheld by this function's caller contract.
         let input =
             unsafe { ffi_input_bounded(input, input_len, pairwise::PAIRWISE_MAX_IO_BYTES)? };
-        let value = pairwise::operation(operation, input)?;
+        let value = zeroize::Zeroizing::new(pairwise::operation(operation, input)?);
         // SAFETY: upheld by this function's caller contract.
         unsafe { ffi_output(&value, output, output_len, written) }
     })

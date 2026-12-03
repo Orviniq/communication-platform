@@ -132,13 +132,14 @@ vectors.
     whether exclusive private-CA anchoring in `dart:io` suffices) remains an open owner
     decision.
 - Authenticated end-to-end encryption with domain-separated associated data.
-- Safety-number / contact-code verification and prominent identity-change state. Currently
-  the client implements one-sided out-of-band verification (and `SafetyNumberPage` still
-  displays `CP-SAFETY-V1`); under
-  [`CLIENT_CONTACTS_AND_TRUST.md`](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md) and
-  [`SECURITY.md`](../../../docs/security/SECURITY.md) (residual risk 7), direct
-  conversations must require both people verified (`MUTUAL`) before carrying content,
-  replacing `CP-SAFETY-V1` with `CP-CONTACT-V1`.
+- Safety-number / mutual verification and prominent identity-change state. Direct
+  conversations require **both** people verified (`MUTUAL`, [ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)) before
+  application content is sent or admitted (on both new and existing sessions), closing
+  [`SECURITY.md`](../../../docs/security/SECURITY.md) residual risk 7 for direct
+  conversations. Group verification/admission remains unchanged per
+  [`CLIENT_CONTACTS_AND_TRUST.md`](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md) §5.9, and
+  `SafetyNumberPage` still displays `CP-SAFETY-V1` until the §4 `CP-CONTACT-V1` camera
+  scanner and contact-code screens replace it.
 - Cross-signing of the exact canonical device-bundle key bytes against an out-of-band
   confirmed account master key; unsigned devices are never messaged.
 - Client-signed device-log verification and encrypted head gossip; a fork raises a global

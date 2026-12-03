@@ -6,6 +6,13 @@ import 'package:communication_platform/app/dependencies/local_storage_providers.
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
 import 'package:communication_platform/app/dependencies/voice_room_providers.dart';
+import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/application/client_authentication_service.dart';
+import 'package:communication_platform/features/contacts/application/legacy_directory_migration_service.dart';
+import 'package:communication_platform/features/contacts/application/mutual_trust_migration_service.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_sync.dart';
 import 'package:communication_platform/features/devices/application/owed_device_log_gossip.dart';
 import 'package:communication_platform/features/devices/infrastructure/device_log_gossip_coordinator.dart';
 import 'package:communication_platform/features/devices/infrastructure/prekey_maintenance_providers.dart';
@@ -44,6 +51,8 @@ final durableSyncStoreProvider = FutureProvider<DurableSyncStore>((ref) async {
   return DriftSyncStore(
     database,
     config: ref.watch(serverConfigSnapshotProvider),
+    identityCrypto: ref.watch(identityCryptoProvider),
+    clock: ref.watch(timeSourceProvider),
   );
 });
 
@@ -86,9 +95,45 @@ final durableSyncEngineProvider =
       final authentication = await ref.watch(
         peerAuthenticationServiceProvider.future,
       );
+      final contacts = await ref.watch(contactLocalProvider.future);
+      final contactSync = await ref.watch(contactSyncProvider(scope).future);
+      final migration = LegacyDirectoryMigrationService(
+        migrate: () => DriftContactRepository(database).migrateLegacyDirectory(
+          ownUserId: scope.userId,
+          localDeviceId: scope.deviceId,
+        ),
+        stageAtomically: contactSync.stageBatch,
+      );
+      final mutualMigrationStore = DriftMutualTrustMigrationStore(
+        database: database,
+        transport: DriftPairwiseTransportStore(
+          database,
+          config: ref.watch(serverConfigSnapshotProvider),
+        ),
+        userId: scope.userId,
+        deviceId: scope.deviceId,
+      );
+      final mutualMigration = MutualTrustMigrationService(
+        runDirectoryMigration: migration.run,
+        local: contacts,
+        crypto: ref.watch(identityCryptoProvider),
+        applicationProtocol: ref.watch(applicationProtocolProvider),
+        controlCrypto: ref.watch(contactControlCryptoProvider),
+        ownUserId: scope.userId,
+        isMigrated: mutualMigrationStore.isMigrated,
+        hasPeerAuthoredDirectEvent:
+            mutualMigrationStore.hasPeerAuthoredDirectEvent,
+        commitAtomically: mutualMigrationStore.commitAtomically,
+      );
+      // Foreground and headless authenticated owners both pass this boundary.
+      // A startup interruption rolls back the marker with the owed sends.
+      await mutualMigration.run();
       final store = DriftSyncStore(
         database,
         config: ref.watch(serverConfigSnapshotProvider),
+        identityCrypto: ref.watch(identityCryptoProvider),
+        clock: ref.watch(timeSourceProvider),
+        verificationObserver: authentication.verificationObserver,
       );
       final sender = await ref.watch(
         sendConversationEventsProvider((
@@ -102,6 +147,8 @@ final durableSyncEngineProvider =
         database: database,
         applicationProtocol: ref.watch(applicationProtocolProvider),
         controlCrypto: ref.watch(deviceControlCryptoProvider),
+        contactCrypto: ref.watch(contactControlCryptoProvider),
+        identityCrypto: ref.watch(identityCryptoProvider),
         fanout: await ref.watch(
           pairwiseFanoutCoordinatorProvider((
             userId: scope.userId,
@@ -117,6 +164,8 @@ final durableSyncEngineProvider =
         store: DriftPairwiseTransportStore(
           database,
           config: ref.watch(serverConfigSnapshotProvider),
+          identityCrypto: ref.watch(identityCryptoProvider),
+          clock: ref.watch(timeSourceProvider),
         ),
         liveDevices: ContactPairwiseLiveDeviceResolverAdapter(
           delegate: authentication,
@@ -125,6 +174,26 @@ final durableSyncEngineProvider =
         crypto: NativePairwiseSessionCrypto(ref.watch(pairwiseCryptoProvider)),
         applicationProtocol: ref.watch(applicationProtocolProvider),
         deviceControlCrypto: ref.watch(deviceControlCryptoProvider),
+        contactControlCrypto: ref.watch(contactControlCryptoProvider),
+        isBlocked: (userId) async =>
+            (await contacts.readBlockedPeer(userId))?.blocked ?? false,
+        contacts: contacts,
+        identityCrypto: ref.watch(identityCryptoProvider),
+        peerIdentityRemote: ref.watch(contactRemoteProvider),
+        ownDeviceVerification: authentication,
+        isAuthorizedGroupContext:
+            ({
+              required String conversationId,
+              required String senderUserId,
+            }) async {
+              final membership = DriftGroupConversationMembership(groups);
+              final authorized = await membership.authorizeGroupEvent(
+                groupId: conversationId,
+                senderUserId: senderUserId,
+                currentUserId: scope.userId,
+              );
+              return authorized is Success<void>;
+            },
         conversationResolver: DriftApplicationConversationResolver(
           database: database,
           protocol: ref.watch(applicationProtocolProvider),
@@ -185,6 +254,11 @@ final durableSyncEngineProvider =
               deviceId: scope.deviceId,
             )).future,
           ),
+          isBlocked: (userId) async =>
+              (await contacts.readBlockedPeer(userId))?.blocked ?? false,
+          isDirectMutual: (userId) async =>
+              (await contacts.readDirectConversationTrustState(userId)) ==
+              DirectConversationTrustState.mutual,
           audience: DriftGroupSendAudienceResolver(
             database: database,
             groups: groups,
@@ -226,6 +300,9 @@ final durableSyncEngineProvider =
               currentUserId: scope.userId,
             ),
           ),
+          _LegacyDirectoryMigrationWork(migration),
+          _MutualTrustMigrationWork(mutualMigration),
+          _ContactNoticePostInboxWork(authentication, store),
           HistoryTransferPostInboxWork(historyTransfer),
           // Last, so that nothing this device owes somebody else can stand in
           // front of work it owes itself.
@@ -234,6 +311,48 @@ final durableSyncEngineProvider =
         committedSenders: _PresenceLedgerHearing(database),
       );
     });
+
+final class _LegacyDirectoryMigrationWork implements PostInboxCommitWorkPort {
+  const _LegacyDirectoryMigrationWork(this.migration);
+
+  final LegacyDirectoryMigrationService migration;
+
+  @override
+  Future<void> run() async {
+    // When startup could not stage the migration, retry after the queue drains.
+    await migration.run();
+  }
+}
+
+final class _MutualTrustMigrationWork implements PostInboxCommitWorkPort {
+  const _MutualTrustMigrationWork(this.migration);
+
+  final MutualTrustMigrationService migration;
+
+  @override
+  Future<void> run() async {
+    // When startup could not stage the migration, retry after the queue drains.
+    await migration.run();
+  }
+}
+
+final class _ContactNoticePostInboxWork implements PostInboxCommitWorkPort {
+  const _ContactNoticePostInboxWork(this.authentication, this.store);
+
+  final ClientAuthenticationService authentication;
+  final DriftSyncStore store;
+
+  @override
+  Future<void> run() async {
+    final gapPending = await store.hasPendingQueueGapNotice();
+    final handled = await authentication.processPostInboxNotices(
+      queueGapPending: gapPending,
+    );
+    if (gapPending && handled) {
+      await store.clearPendingQueueGapNotice();
+    }
+  }
+}
 
 final class _GroupStateRecoveryPostInboxWork
     implements PostInboxCommitWorkPort {

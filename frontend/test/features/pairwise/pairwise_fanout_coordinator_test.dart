@@ -127,6 +127,188 @@ void main() {
   );
 
   test(
+    'prepareVerificationNoticeBatch fans out peer (<=10) and own other (<=9) in one batch',
+    () async {
+      final peerDevices = [
+        for (var i = 1; i <= 12; i++) live(peerUserNumber, i),
+      ];
+      final ownDevices = [
+        live(currentUserNumber, currentDeviceNumber),
+        for (var i = 100; i <= 111; i++) live(currentUserNumber, i),
+      ];
+      resolver.devices[uuid(peerUserNumber)] = peerDevices;
+      resolver.devices[uuid(currentUserNumber)] = ownDevices;
+      for (final device in [...peerDevices, ...ownDevices]) {
+        final devNum = int.parse(device.deviceId.split('-').last, radix: 16);
+        final owner = device.userId == uuid(peerUserNumber)
+            ? peerUserNumber
+            : currentUserNumber;
+        store.contexts[device.deviceId] = context(
+          primary: session(owner, devNum),
+        );
+      }
+
+      final prepared = await coordinator.prepareVerificationNoticeBatch(
+        operationId: 'verify-notice:op1',
+        eventId: 'ev-notice-1',
+        currentUserId: uuid(currentUserNumber),
+        currentDeviceId: uuid(currentDeviceNumber),
+        peerUserId: uuid(peerUserNumber),
+        openedOpaquePayload: bytes(140, 3),
+      );
+
+      expect(prepared, isA<Success<DurablePairwiseOperation>>());
+      final targets =
+          (prepared as Success<DurablePairwiseOperation>).value.targets;
+      expect(targets, hasLength(19));
+      expect(
+        targets.where((t) => t.recipientUserId == uuid(peerUserNumber)),
+        hasLength(10),
+      );
+      expect(
+        targets.where((t) => t.recipientUserId == uuid(currentUserNumber)),
+        hasLength(9),
+      );
+      expect(store.commits, hasLength(1));
+    },
+  );
+
+  test(
+    'prepareVerificationNoticeBatch handles empty peer or empty own other devices cleanly',
+    () async {
+      resolver.devices[uuid(peerUserNumber)] = [];
+      resolver.devices[uuid(currentUserNumber)] = [
+        live(currentUserNumber, currentDeviceNumber),
+        live(currentUserNumber, 3),
+      ];
+      final ownOnly = await coordinator.prepareVerificationNoticeBatch(
+        operationId: 'verify-notice:op2',
+        eventId: 'ev-notice-2',
+        currentUserId: uuid(currentUserNumber),
+        currentDeviceId: uuid(currentDeviceNumber),
+        peerUserId: uuid(peerUserNumber),
+        openedOpaquePayload: bytes(140, 3),
+      );
+      expect(
+        (ownOnly as Success<DurablePairwiseOperation>).value.targets.map(
+          (t) => t.recipientDeviceId,
+        ),
+        [uuid(3)],
+      );
+
+      resolver.devices[uuid(currentUserNumber)] = [
+        live(currentUserNumber, currentDeviceNumber),
+      ];
+      final emptyBoth = await coordinator.prepareVerificationNoticeBatch(
+        operationId: 'verify-notice:op3',
+        eventId: 'ev-notice-3',
+        currentUserId: uuid(currentUserNumber),
+        currentDeviceId: uuid(currentDeviceNumber),
+        peerUserId: uuid(peerUserNumber),
+        openedOpaquePayload: bytes(140, 3),
+      );
+      expect(
+        (emptyBoth as Success<DurablePairwiseOperation>).value.targets,
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'isDirectMutual refuses direct commitLocalEcho and prepareOwedSend while groups and notices stay allowed',
+    () async {
+      final gated = PairwiseFanoutCoordinator(
+        store: store,
+        liveDevices: resolver,
+        claims: claims,
+        crypto: crypto,
+        clock: const FixedClock(),
+        isDirectMutual: (_) async => false,
+      );
+      final evId = Uint8List.fromList(List<int>.filled(16, 0x44));
+      final directEvent = ApplicationEventCommit(
+        event: ApplicationEventRecord(
+          version: ApplicationMessageProtocolV1.version,
+          eventId: evId,
+          conversationId: Uint8List.fromList(List<int>.filled(32, 0x55)),
+          kindValue: ApplicationEventKind.messageCreate.wireValue,
+          senderUserId: Uint8List.fromList([
+            ...List<int>.filled(14, 0),
+            0x03,
+            0xe8,
+          ]),
+          senderDeviceId: Uint8List.fromList([
+            ...List<int>.filled(14, 0),
+            0x03,
+            0x84,
+          ]),
+          senderCounter: 1,
+          createdMs: 1000,
+          references: const [],
+          body: MessageCreateBody(messageId: evId, text: 'hi'),
+        ),
+        canonicalBytes: bytes(16, 1),
+        currentUserId: uuid(currentUserNumber),
+        currentDeviceId: uuid(currentDeviceNumber),
+        conversationKind: 0,
+        peerUserId: uuid(peerUserNumber),
+        localOrigin: true,
+        authenticatedAt: DateTime.utc(2026),
+      );
+
+      final echoed = await gated.commitLocalEcho(
+        operationId: 'op-direct-1',
+        eventId: protocolBytesToHex(evId),
+        currentUserId: uuid(currentUserNumber),
+        currentDeviceId: uuid(currentDeviceNumber),
+        peerUserId: uuid(peerUserNumber),
+        openedOpaquePayload: bytes(16, 1),
+        applicationEvent: directEvent,
+      );
+      expect(
+        (echoed as FailureResult<void>).failure,
+        const SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
+
+      final prepared = await gated.prepareOwedSend(
+        OwedSendPreparation(
+          operationId: 'op-direct-1',
+          eventId: protocolBytesToHex(evId),
+          currentUserId: uuid(currentUserNumber),
+          currentDeviceId: uuid(currentDeviceNumber),
+          peerUserId: uuid(peerUserNumber),
+        ),
+      );
+      expect(
+        (prepared as FailureResult<void>).failure,
+        const SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
+
+      final notice = await gated.prepareVerificationNoticeBatch(
+        operationId: 'op-notice-allowed',
+        eventId: 'ev-notice-allowed',
+        currentUserId: uuid(currentUserNumber),
+        currentDeviceId: uuid(currentDeviceNumber),
+        peerUserId: uuid(peerUserNumber),
+        openedOpaquePayload: bytes(140, 3),
+      );
+      expect(notice, isA<Success<DurablePairwiseOperation>>());
+
+      final groupOwed = await gated.prepareOwedSend(
+        OwedSendPreparation(
+          operationId: 'op-group-1',
+          eventId: 'ev-group-1',
+          currentUserId: uuid(currentUserNumber),
+          currentDeviceId: uuid(currentDeviceNumber),
+          peerUserId: uuid(peerUserNumber),
+          audienceUserIds: {uuid(peerUserNumber)},
+        ),
+      );
+      expect(groupOwed, isA<Success<void>>());
+    },
+  );
+
+  test(
     'fails closed when verified own live set omits the current device',
     () async {
       resolver.devices[uuid(currentUserNumber)] = [live(currentUserNumber, 3)];

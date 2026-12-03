@@ -140,6 +140,8 @@ pub fn operation(operation: u32, input: &[u8]) -> CryptoResult<Vec<u8>> {
         11 => crate::profile::open(input),
         12 => crate::profile::encode_keys(input),
         13 => crate::profile::decode_keys(input),
+        14 => crate::contact_control::encode(input),
+        15 => crate::contact_control::decode(input),
         _ => Err(CryptoError::UnsupportedOperation),
     }
 }

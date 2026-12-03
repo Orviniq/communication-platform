@@ -853,6 +853,9 @@ void main() {
           (ref, roomId) => Stream.value(roomId == voiceRoomId ? room : null),
         ),
         contactListProvider.overrideWith((ref, userId) => contactsStream),
+        voiceRosterContactsProvider.overrideWith(
+          (ref, roomId) => contactsStream,
+        ),
         roomUseCasesProvider.overrideWith(
           (ref) => Completer<RoomUseCases>().future,
         ),
@@ -973,6 +976,57 @@ void main() {
       );
       expect(find.textContaining(strangerId), findsNothing);
     });
+
+    for (final create in [true, false]) {
+      testWidgets(
+        '${create ? 'create' : 'invite'} voice picker excludes removed and blocked contacts',
+        (tester) async {
+          await pumpVoiceRoute(
+            tester,
+            initialLocation: create
+                ? '/voice-rooms/new'
+                : '/voice-rooms/$voiceRoomId/invite',
+            overrides: baseOverrides(
+              room: voiceRoom(),
+              contactsStream: Stream.value(const [
+                ...voiceContacts,
+                ContactProjection(
+                  userId: 'blocked_peer',
+                  username: 'blocked_peer',
+                  trustState: ContactTrustState.verified,
+                  isBlocked: true,
+                ),
+                ContactProjection(
+                  userId: 'removed_peer',
+                  username: 'removed_peer',
+                  trustState: ContactTrustState.verified,
+                  isSavedContact: false,
+                ),
+              ]),
+            ),
+            page: (_) => create
+                ? const CreateVoiceRoomPage()
+                : const VoiceRoomInvitePage(roomId: voiceRoomId),
+          );
+          if (create) {
+            await tester.enterText(
+              find.descendant(
+                of: _key('voice-room-name-field'),
+                matching: find.byType(EditableText),
+              ),
+              'Standup',
+            );
+            await tester.pump();
+            await _tapVisible(tester, _key('voice-room-details-continue'));
+            await tester.pumpAndSettle();
+          }
+          expect(find.text('layla'), findsOneWidget);
+          expect(find.text('mehdi'), findsNothing);
+          expect(find.text('blocked_peer'), findsNothing);
+          expect(find.text('removed_peer'), findsNothing);
+        },
+      );
+    }
 
     testWidgets('CreateVoiceRoomPage keeps contactsLoading on step 2 and '
         'treats a contacts error as an empty store', (tester) async {

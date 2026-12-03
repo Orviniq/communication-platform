@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:communication_platform/app/design_system/app_theme.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
@@ -192,6 +194,74 @@ void main() {
       expect(held[2].avatarSeed, groupAvatarSeed(_stranger2));
       expect(colorFor(_stranger1), isNot(colorFor(_stranger2)));
     });
+
+    test('filters snapshot, blocked, verified, expired claims and merges '
+        'live claims cleanly', () {
+      final items = chatHeldSenderItems(
+        [HeldSender(userId: _alice, count: 3, latestHeldAt: now)],
+        contacts: const [
+          ContactProjection(
+            userId: _alice,
+            username: 'alice_u',
+            trustState: ContactTrustState.unverified,
+          ),
+          ContactProjection(
+            userId: _bob,
+            username: 'bob_u',
+            trustState: ContactTrustState.verified,
+            directTrustState: DirectConversationTrustState.mutual,
+          ),
+        ],
+        claims: [
+          _claim(_alice, receivedAtMs: nowMs + 1000),
+          _claim(_bob, receivedAtMs: nowMs + 1000),
+          _claim(_stranger1, receivedAtMs: nowMs + 1000, fromSnapshot: true),
+          _claim(
+            _stranger2,
+            receivedAtMs: nowMs - const Duration(days: 31).inMilliseconds,
+          ),
+        ],
+        unknownUser: strings.userUnknown,
+        now: now,
+      );
+
+      expect(items, hasLength(1));
+      expect(items.single.userId, _alice);
+      expect(items.single.hasLiveClaim, isTrue);
+      expect(items.single.count, 3);
+    });
+
+    test(
+      'replaces direct previews outside MUTUAL and isolates rtl awaiting',
+      () {
+        final rtlStrings = lookupAppLocalizations(const Locale('fa'));
+        final items = chatListItems(
+          [
+            _summary('c-mutual', peer: 'u-m', minutesAgo: 1),
+            _summary('c-wait', peer: 'u-w', minutesAgo: 2),
+          ],
+          contacts: const [
+            ContactProjection(
+              userId: 'u-m',
+              username: 'm',
+              trustState: ContactTrustState.verified,
+              directTrustState: DirectConversationTrustState.mutual,
+            ),
+            ContactProjection(
+              userId: 'u-w',
+              username: 'w',
+              trustState: ContactTrustState.verified,
+              directTrustState: DirectConversationTrustState.awaitingPeer,
+            ),
+          ],
+          now: now,
+          strings: rtlStrings,
+          rtl: true,
+        );
+        expect(items[0].preview, 'hello');
+        expect(items[1].preview, contains('\u2066@w\u2069'));
+      },
+    );
   });
 }
 
@@ -212,6 +282,21 @@ ConversationSummary _summary(
   draft: null,
   pinnedMessageIds: const {},
   displayTitle: title,
+);
+
+PeerVerificationClaim _claim(
+  String peerUserId, {
+  required int receivedAtMs,
+  bool fromSnapshot = false,
+}) => PeerVerificationClaim(
+  peerUserId: peerUserId,
+  signerUserId: peerUserId,
+  subjectMasterPublic: Uint8List(32),
+  signature: Uint8List(64),
+  rawNoticeBytes: Uint8List(8),
+  replyRequested: true,
+  receivedAtMs: receivedAtMs,
+  fromSnapshot: fromSnapshot,
 );
 
 final nowMs = DateTime.utc(2026, 11, 1, 12).millisecondsSinceEpoch;

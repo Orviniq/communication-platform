@@ -971,14 +971,110 @@ abstract class AppLocalizations {
   /// No description provided for @contactsEmptyMessage.
   ///
   /// In en, this message translates to:
-  /// **'Activated users will appear here after the directory refreshes.'**
+  /// **'Look up a person by their exact username to add them to your contacts.'**
   String get contactsEmptyMessage;
 
-  /// No description provided for @contactsOfflineMessage.
+  /// No description provided for @contactsLookupLabel.
   ///
   /// In en, this message translates to:
-  /// **'Offline — showing cached contacts'**
-  String get contactsOfflineMessage;
+  /// **'Find by exact username'**
+  String get contactsLookupLabel;
+
+  /// No description provided for @contactsLookupHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Exact username (3–32 characters)'**
+  String get contactsLookupHint;
+
+  /// No description provided for @contactsLookupAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Look up'**
+  String get contactsLookupAction;
+
+  /// No description provided for @contactsLookupLoadingAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Looking up…'**
+  String get contactsLookupLoadingAction;
+
+  /// No description provided for @contactsLookupInvalidUsername.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter 3 to 32 letters, digits, or underscores.'**
+  String get contactsLookupInvalidUsername;
+
+  /// No description provided for @contactsLookupNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'No account can be found by that name.'**
+  String get contactsLookupNotFound;
+
+  /// No description provided for @contactsLookupThrottled.
+  ///
+  /// In en, this message translates to:
+  /// **'Daily lookup limit reached. Try again in {wait}.'**
+  String contactsLookupThrottled(String wait);
+
+  /// No description provided for @contactsLookupThrottledUnknownWait.
+  ///
+  /// In en, this message translates to:
+  /// **'Daily lookup limit reached. Try again later.'**
+  String get contactsLookupThrottledUnknownWait;
+
+  /// No description provided for @contactsLookupWaitHours.
+  ///
+  /// In en, this message translates to:
+  /// **'{hours, plural, =1{1 hour} other{{hours} hours}}'**
+  String contactsLookupWaitHours(int hours);
+
+  /// No description provided for @contactsLookupWaitMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes, plural, =1{1 minute} other{{minutes} minutes}}'**
+  String contactsLookupWaitMinutes(int minutes);
+
+  /// No description provided for @contactsLookupWaitSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'{seconds, plural, =1{1 second} other{{seconds} seconds}}'**
+  String contactsLookupWaitSeconds(int seconds);
+
+  /// No description provided for @contactsLookupUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Lookup is temporarily unavailable. Please try again.'**
+  String get contactsLookupUnavailable;
+
+  /// No description provided for @contactsLookupOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Offline — could not reach the server.'**
+  String get contactsLookupOffline;
+
+  /// No description provided for @contactsLookupError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not look up that username. Please try again.'**
+  String get contactsLookupError;
+
+  /// No description provided for @contactsLookupUnverifiedNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Found by server lookup — verify safety number before trusting.'**
+  String get contactsLookupUnverifiedNote;
+
+  /// No description provided for @contactsLookupOpenChat.
+  ///
+  /// In en, this message translates to:
+  /// **'Open chat'**
+  String get contactsLookupOpenChat;
+
+  /// No description provided for @contactsLookupViewProfile.
+  ///
+  /// In en, this message translates to:
+  /// **'View profile'**
+  String get contactsLookupViewProfile;
 
   /// No description provided for @contactsLoadMore.
   ///
@@ -997,6 +1093,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Identity not verified'**
   String get contactsUnverified;
+
+  /// No description provided for @contactStatusMutual.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified each other'**
+  String get contactStatusMutual;
+
+  /// No description provided for @contactStatusAwaitingPeer.
+  ///
+  /// In en, this message translates to:
+  /// **'You verified'**
+  String get contactStatusAwaitingPeer;
+
+  /// No description provided for @contactStatusPeerSaysVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'Says they verified you'**
+  String get contactStatusPeerSaysVerified;
+
+  /// No description provided for @contactStatusUnverified.
+  ///
+  /// In en, this message translates to:
+  /// **'Not verified'**
+  String get contactStatusUnverified;
+
+  /// No description provided for @contactStatusKeyChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'Safety number changed'**
+  String get contactStatusKeyChanged;
 
   /// No description provided for @contactsUsernameFallback.
   ///
@@ -1045,6 +1171,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Block'**
   String get contactBlockAction;
+
+  /// No description provided for @contactUnblockAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Unblock'**
+  String get contactUnblockAction;
+
+  /// No description provided for @contactActionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not update this contact. Try again.'**
+  String get contactActionFailed;
+
+  /// No description provided for @chatBlockedBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'You blocked this person. Unblock them to send messages.'**
+  String get chatBlockedBanner;
+
+  /// No description provided for @contactBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked'**
+  String get contactBlocked;
+
+  /// No description provided for @contactAddAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to contacts'**
+  String get contactAddAction;
+
+  /// No description provided for @contactAlreadySaved.
+  ///
+  /// In en, this message translates to:
+  /// **'In contacts'**
+  String get contactAlreadySaved;
+
+  /// No description provided for @contactRemoveAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from contacts'**
+  String get contactRemoveAction;
+
+  /// No description provided for @contactRemoveConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name} from contacts? Your chat history and verification stay on this phone, and {name} leaves your contact list.'**
+  String contactRemoveConfirmation(String name);
+
+  /// No description provided for @contactBlockConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocking hides their direct messages, receipts, alerts, and online status on all your devices. They are not told and can still send encrypted messages to the server. Shared groups remain unaffected.'**
+  String get contactBlockConfirmation;
 
   /// No description provided for @contactSensitiveBlocked.
   ///
@@ -1207,6 +1387,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Out-of-band comparison is required before confirmation.'**
   String get safetyConfirmationRequired;
+
+  /// No description provided for @safetyVerifiedYouVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'You verified {peer}.'**
+  String safetyVerifiedYouVerified(String peer);
+
+  /// No description provided for @safetyVerifiedAwaitingPeer.
+  ///
+  /// In en, this message translates to:
+  /// **'You verified {peer}. Messages start once {peer} verifies you too.'**
+  String safetyVerifiedAwaitingPeer(String peer);
 
   /// No description provided for @chatsTitle.
   ///
@@ -1394,11 +1586,95 @@ abstract class AppLocalizations {
   /// **'Open the safety number'**
   String get chatsHeldSenderHint;
 
-  /// The line under the newest own direct message that no receipt has answered for an hour (ADR-093 D19). {sender} is '@username', or userUnknown when this phone has no name for the peer. A phone that is only off costs the reader one line of advice that does not apply.
+  /// No description provided for @chatsClaimSenderLine.
   ///
   /// In en, this message translates to:
-  /// **'Not delivered yet. If {sender} has not verified you, ask them to.'**
-  String chatUndeliveredHint(String sender);
+  /// **'{peer} says they verified you. Verify them to start messaging.'**
+  String chatsClaimSenderLine(String peer);
+
+  /// No description provided for @chatsClaimKeyChangedLine.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s safety number changed. {peer} says they verified you again.'**
+  String chatsClaimKeyChangedLine(String peer);
+
+  /// No description provided for @chatsPreviewNotVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'Not verified yet'**
+  String get chatsPreviewNotVerified;
+
+  /// No description provided for @chatsPreviewWaitingForPeer.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for {peer} to verify you'**
+  String chatsPreviewWaitingForPeer(String peer);
+
+  /// No description provided for @chatsPreviewSafetyNumberChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'Safety number changed'**
+  String get chatsPreviewSafetyNumberChanged;
+
+  /// No description provided for @chatMutualUnverifiedPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages start once you and {peer} have verified each other. Compare safety numbers in person or on another trusted channel.'**
+  String chatMutualUnverifiedPanel(String peer);
+
+  /// No description provided for @chatMutualPeerSaysVerifiedPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer} says they verified you. Messages start once you verify {peer} too.'**
+  String chatMutualPeerSaysVerifiedPanel(String peer);
+
+  /// No description provided for @chatMutualAwaitingPeerPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'You verified {peer}. Messages start once {peer} verifies you too. If {peer} already has, their app needs the update that sends that confirmation.'**
+  String chatMutualAwaitingPeerPanel(String peer);
+
+  /// No description provided for @chatMutualKeyChangedPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s safety number changed. Messages stop until you verify {peer} again.'**
+  String chatMutualKeyChangedPanel(String peer);
+
+  /// No description provided for @chatMutualKeyChangedWithClaimPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s safety number changed. Messages stop until you verify {peer} again. {peer} says they verified you again.'**
+  String chatMutualKeyChangedWithClaimPanel(String peer);
+
+  /// No description provided for @chatMutualCompareSafetyNumbers.
+  ///
+  /// In en, this message translates to:
+  /// **'Compare safety numbers'**
+  String get chatMutualCompareSafetyNumbers;
+
+  /// No description provided for @chatMutualNotifyAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Notify again'**
+  String get chatMutualNotifyAgain;
+
+  /// No description provided for @chatMutualSentToday.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent today'**
+  String get chatMutualSentToday;
+
+  /// No description provided for @chatProtocolNoticeNewer.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s app uses a newer protocol version. Update this app to match.'**
+  String chatProtocolNoticeNewer(String peer);
+
+  /// No description provided for @chatProtocolNoticeOlder.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s app uses an older protocol version and may need an update.'**
+  String chatProtocolNoticeOlder(String peer);
 
   /// Display label for a user outside groups whose name is not in the local contacts store.
   ///
@@ -2902,6 +3178,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This choice could not be saved on this phone.'**
   String get settingsOnlineStatusSaveFailed;
+
+  /// No description provided for @settingsDiscoverabilityTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Let people find me by my username'**
+  String get settingsDiscoverabilityTitle;
+
+  /// No description provided for @settingsDiscoverabilitySummary.
+  ///
+  /// In en, this message translates to:
+  /// **'On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration. Once contact codes are available, anyone you show your code to can still add you.'**
+  String get settingsDiscoverabilitySummary;
+
+  /// No description provided for @settingsDiscoverabilityLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking account setting…'**
+  String get settingsDiscoverabilityLoading;
+
+  /// No description provided for @settingsDiscoverabilityLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load this setting from the server.'**
+  String get settingsDiscoverabilityLoadFailed;
+
+  /// No description provided for @settingsDiscoverabilitySaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not update this setting on the server.'**
+  String get settingsDiscoverabilitySaveFailed;
 
   /// No description provided for @sustainedTitle.
   ///

@@ -34,7 +34,12 @@ class CreateGroupPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (injectedContacts != null && onCreate != null) {
-      return _CreateGroupFlow(contacts: injectedContacts!, onCreate: onCreate!);
+      return _CreateGroupFlow(
+        contacts: injectedContacts!
+            .where((contact) => contact.canInvite)
+            .toList(),
+        onCreate: onCreate!,
+      );
     }
     final auth = ref.watch(authenticationControllerProvider);
     final userId = currentUserId ?? auth.userId;
@@ -54,9 +59,9 @@ class CreateGroupPage extends ConsumerWidget {
           loading: () => groupLoadingPage(context),
           error: (_, _) => groupErrorPage(context),
           data: (resolvedUseCases) => _CreateGroupFlow(
-            contacts: values
-                .map(GroupPickerContact.fromContact)
-                .toList(growable: false),
+            contacts: GroupPickerContact.fromContacts(
+              values,
+            ).toList(growable: false),
             onCreate: (metadata, selected) => resolvedUseCases.create(
               currentUserId: userId,
               currentDeviceId: currentDeviceId ?? resolvedDevice,
@@ -87,6 +92,14 @@ class _CreateGroupFlowState extends State<_CreateGroupFlow> {
   var _details = false;
   var _busy = false;
   String? _error;
+
+  @override
+  void didUpdateWidget(covariant _CreateGroupFlow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final eligible = widget.contacts.map((contact) => contact.userId).toSet();
+    _selected.retainAll(eligible);
+    if (_selected.isEmpty) _details = false;
+  }
 
   @override
   void dispose() {

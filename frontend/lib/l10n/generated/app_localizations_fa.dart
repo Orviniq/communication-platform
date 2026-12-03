@@ -512,10 +512,71 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get contactsEmptyMessage =>
-      'کاربران فعال پس از به‌روزرسانی فهرست اینجا نمایش داده می‌شوند.';
+      'برای افزودن یک شخص به مخاطبان، نام کاربری دقیق او را جست‌وجو کنید.';
 
   @override
-  String get contactsOfflineMessage => 'آفلاین — نمایش مخاطبان ذخیره‌شده';
+  String get contactsLookupLabel => 'یافتن با نام کاربری دقیق';
+
+  @override
+  String get contactsLookupHint => 'نام کاربری دقیق (۳ تا ۳۲ نویسه)';
+
+  @override
+  String get contactsLookupAction => 'جست‌وجو';
+
+  @override
+  String get contactsLookupLoadingAction => 'در حال جست‌وجو…';
+
+  @override
+  String get contactsLookupInvalidUsername =>
+      '۳ تا ۳۲ حرف انگلیسی، عدد یا زیرخط وارد کنید.';
+
+  @override
+  String get contactsLookupNotFound => 'هیچ حسابی با این نام پیدا نشد.';
+
+  @override
+  String contactsLookupThrottled(String wait) {
+    return 'سقف روزانهٔ جست‌وجو پر شده است. $wait دیگر دوباره تلاش کنید.';
+  }
+
+  @override
+  String get contactsLookupThrottledUnknownWait =>
+      'سقف روزانهٔ جست‌وجو پر شده است. بعداً دوباره تلاش کنید.';
+
+  @override
+  String contactsLookupWaitHours(int hours) {
+    return '$hours ساعت';
+  }
+
+  @override
+  String contactsLookupWaitMinutes(int minutes) {
+    return '$minutes دقیقه';
+  }
+
+  @override
+  String contactsLookupWaitSeconds(int seconds) {
+    return '$seconds ثانیه';
+  }
+
+  @override
+  String get contactsLookupUnavailable =>
+      'جست‌وجو موقتاً در دسترس نیست. لطفاً دوباره تلاش کنید.';
+
+  @override
+  String get contactsLookupOffline => 'آفلاین — اتصال به سرور برقرار نشد.';
+
+  @override
+  String get contactsLookupError =>
+      'جست‌وجوی این نام کاربری انجام نشد. لطفاً دوباره تلاش کنید.';
+
+  @override
+  String get contactsLookupUnverifiedNote =>
+      'پیدا شده از طریق سرور — پیش از اعتماد، شماره امنیتی را تأیید کنید.';
+
+  @override
+  String get contactsLookupOpenChat => 'باز کردن گفتگو';
+
+  @override
+  String get contactsLookupViewProfile => 'مشاهدهٔ پروفایل';
 
   @override
   String get contactsLoadMore => 'نمایش مخاطبان بیشتر';
@@ -525,6 +586,21 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get contactsUnverified => 'هویت تأیید نشده';
+
+  @override
+  String get contactStatusMutual => 'تأیید دوطرفه';
+
+  @override
+  String get contactStatusAwaitingPeer => 'شما تأیید کرده‌اید';
+
+  @override
+  String get contactStatusPeerSaysVerified => 'می‌گوید شما را تأیید کرده است';
+
+  @override
+  String get contactStatusUnverified => 'تأیید نشده';
+
+  @override
+  String get contactStatusKeyChanged => 'شمارهٔ امنیتی تغییر کرده است';
 
   @override
   String get contactsUsernameFallback =>
@@ -550,6 +626,38 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get contactBlockAction => 'مسدودکردن';
+
+  @override
+  String get contactUnblockAction => 'رفع مسدودی';
+
+  @override
+  String get contactActionFailed =>
+      'به‌روزرسانی این مخاطب ممکن نشد. دوباره تلاش کنید.';
+
+  @override
+  String get chatBlockedBanner =>
+      'این شخص را مسدود کرده‌اید. برای ارسال پیام، مسدودی را بردارید.';
+
+  @override
+  String get contactBlocked => 'مسدود شده';
+
+  @override
+  String get contactAddAction => 'افزودن به مخاطبان';
+
+  @override
+  String get contactAlreadySaved => 'در فهرست مخاطبان';
+
+  @override
+  String get contactRemoveAction => 'حذف از مخاطبان';
+
+  @override
+  String contactRemoveConfirmation(String name) {
+    return '‏$name از مخاطبان حذف شود؟ سابقهٔ گفتگو و تأیید هویت در این گوشی می‌ماند و ‏$name از فهرست مخاطبان شما حذف می‌شود.';
+  }
+
+  @override
+  String get contactBlockConfirmation =>
+      'مسدود کردن، پیام‌های مستقیم، رسیدها، اعلان‌ها و وضعیت آنلاین این شخص را در همهٔ دستگاه‌هایتان پنهان می‌کند. او از این کار باخبر نمی‌شود و همچنان می‌تواند پیام‌های رمزنگاری‌شده را به سرور بفرستد. گروه‌های مشترک بدون تغییر می‌مانند.';
 
   @override
   String get contactSensitiveBlocked =>
@@ -644,6 +752,16 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get safetyConfirmationRequired =>
       'پیش از تأیید، مقایسه خارج از برنامه الزامی است.';
+
+  @override
+  String safetyVerifiedYouVerified(String peer) {
+    return 'شما $peer را تأیید کردید.';
+  }
+
+  @override
+  String safetyVerifiedAwaitingPeer(String peer) {
+    return 'شما $peer را تأیید کردید. ارسال پیام زمانی آغاز می‌شود که $peer هم شما را تأیید کند.';
+  }
 
   @override
   String get chatsTitle => 'گفت‌وگوها';
@@ -756,8 +874,68 @@ class AppLocalizationsFa extends AppLocalizations {
   String get chatsHeldSenderHint => 'شمارهٔ امنیتی را باز کنید';
 
   @override
-  String chatUndeliveredHint(String sender) {
-    return 'هنوز تحویل نشده است. اگر $sender شما را تأیید نکرده است، از او بخواهید این کار را بکند.';
+  String chatsClaimSenderLine(String peer) {
+    return '$peer می‌گوید شما را تأیید کرده است. برای شروع پیام‌رسانی او را تأیید کنید.';
+  }
+
+  @override
+  String chatsClaimKeyChangedLine(String peer) {
+    return 'شمارهٔ امنیتی $peer تغییر کرده است. $peer می‌گوید دوباره شما را تأیید کرده است.';
+  }
+
+  @override
+  String get chatsPreviewNotVerified => 'هنوز تأیید نشده است';
+
+  @override
+  String chatsPreviewWaitingForPeer(String peer) {
+    return 'در انتظار تأیید شما توسط $peer';
+  }
+
+  @override
+  String get chatsPreviewSafetyNumberChanged => 'شمارهٔ امنیتی تغییر کرد';
+
+  @override
+  String chatMutualUnverifiedPanel(String peer) {
+    return 'ارسال پیام زمانی آغاز می‌شود که شما و $peer یکدیگر را تأیید کرده باشید. شماره‌های امنیتی را حضوری یا از یک راه مورد اعتماد دیگر مقایسه کنید.';
+  }
+
+  @override
+  String chatMutualPeerSaysVerifiedPanel(String peer) {
+    return '$peer می‌گوید شما را تأیید کرده است. ارسال پیام زمانی آغاز می‌شود که شما هم $peer را تأیید کنید.';
+  }
+
+  @override
+  String chatMutualAwaitingPeerPanel(String peer) {
+    return 'شما $peer را تأیید کرده‌اید. ارسال پیام زمانی آغاز می‌شود که $peer هم شما را تأیید کند. اگر $peer پیش‌تر تأیید کرده باشد، برنامهٔ او به به‌روزرسانی‌ای نیاز دارد که این تأییدیه را می‌فرستد.';
+  }
+
+  @override
+  String chatMutualKeyChangedPanel(String peer) {
+    return 'شمارهٔ امنیتی $peer تغییر کرده است. تا زمانی که $peer را دوباره تأیید نکنید، پیام‌ها متوقف می‌مانند.';
+  }
+
+  @override
+  String chatMutualKeyChangedWithClaimPanel(String peer) {
+    return 'شمارهٔ امنیتی $peer تغییر کرده است. تا زمانی که $peer را دوباره تأیید نکنید، پیام‌ها متوقف می‌مانند. $peer می‌گوید دوباره شما را تأیید کرده است.';
+  }
+
+  @override
+  String get chatMutualCompareSafetyNumbers => 'مقایسهٔ شماره‌های امنیتی';
+
+  @override
+  String get chatMutualNotifyAgain => 'اطلاع دوباره';
+
+  @override
+  String get chatMutualSentToday => 'امروز ارسال شد';
+
+  @override
+  String chatProtocolNoticeNewer(String peer) {
+    return 'برنامهٔ $peer از نسخهٔ جدیدتری از پروتکل استفاده می‌کند. برای هماهنگی این برنامه را به‌روزرسانی کنید.';
+  }
+
+  @override
+  String chatProtocolNoticeOlder(String peer) {
+    return 'برنامهٔ $peer از نسخهٔ قدیمی‌تری از پروتکل استفاده می‌کند و ممکن است به به‌روزرسانی نیاز داشته باشد.';
   }
 
   @override
@@ -1676,6 +1854,25 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get settingsOnlineStatusSaveFailed =>
       'این انتخاب روی همین گوشی ذخیره نشد.';
+
+  @override
+  String get settingsDiscoverabilityTitle =>
+      'اجازه دهید دیگران با نام کاربری‌ام مرا پیدا کنند';
+
+  @override
+  String get settingsDiscoverabilitySummary =>
+      'به‌طور پیش‌فرض روشن است. وقتی خاموش باشد، جست‌وجوی نام کاربری دقیق شما هیچ حسابی پیدا نمی‌کند. مخاطبان و اعضای گروه‌ها یا اتاق‌های صوتی مشترک که شناسهٔ حساب شما را دارند همچنان می‌توانند با شما ارتباط بگیرند، و نام کاربری‌تان هنگام ثبت‌نام همچنان اشغال‌شده می‌ماند. پس از فعال شدن کد مخاطب، هر کسی که کدتان را به او نشان دهید همچنان می‌تواند شما را اضافه کند.';
+
+  @override
+  String get settingsDiscoverabilityLoading => 'در حال بررسی تنظیم حساب…';
+
+  @override
+  String get settingsDiscoverabilityLoadFailed =>
+      'بارگیری این تنظیم از سرور انجام نشد.';
+
+  @override
+  String get settingsDiscoverabilitySaveFailed =>
+      'ذخیرهٔ این تنظیم روی سرور انجام نشد.';
 
   @override
   String get sustainedTitle => 'دریافت هنگام بسته بودن';

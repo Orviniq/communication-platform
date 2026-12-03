@@ -69,23 +69,60 @@ class _ChatsListPageState extends State<ChatsListPage> with ChatListMuteClock {
     final contactList = contacts.hasError
         ? const <ContactProjection>[]
         : (contacts.value ?? const <ContactProjection>[]);
-    // Senders with envelopes held for a verification (ADR-093 D18). A failed
-    // read leaves them out: the conversations are the list's own content.
+    // Senders with envelopes held for a verification (ADR-093 D18) and peers
+    // with live unauthenticated claims (§5.11). A failed read leaves them out:
+    // the conversations are the list's own content.
     final held = ref.watch(heldSendersProvider);
+    final heldList = held.value ?? const <HeldSender>[];
+    final claims =
+        ref.watch(peerVerificationClaimsProvider).value ??
+        const <PeerVerificationClaim>[];
+    final blocked = ref.watch(blockedPeerIdsProvider).value ?? const <String>{};
+    final savedIds = {
+      for (final contact in contactList) contact.userId.toLowerCase(),
+    };
+    final missingPeerIds = <String>{
+      for (final summary in summaries.value ?? const <ConversationSummary>[])
+        if (summary.kind == ConversationKind.direct &&
+            summary.peerUserId != null &&
+            !savedIds.contains(summary.peerUserId!.toLowerCase()))
+          summary.peerUserId!.toLowerCase(),
+      for (final sender in heldList)
+        if (!savedIds.contains(sender.userId.toLowerCase()))
+          sender.userId.toLowerCase(),
+      for (final claim in claims)
+        if (!savedIds.contains(claim.peerUserId.toLowerCase()))
+          claim.peerUserId.toLowerCase(),
+    }.toList()..sort();
+    final extraContacts = missingPeerIds.isEmpty
+        ? const <ContactProjection>[]
+        : (ref
+                  .watch(directPeerContactsProvider(missingPeerIds.join(',')))
+                  .value ??
+              const <ContactProjection>[]);
+    final allContacts = extraContacts.isEmpty
+        ? contactList
+        : <ContactProjection>[...contactList, ...extraContacts];
     final strings = AppLocalizations.of(context);
+    final rtl = Directionality.of(context) == TextDirection.rtl;
     final model = summaries.when(
       data: (items) => contactsReady
           ? ChatListViewModel(
               items: chatListItems(
                 items,
-                contacts: contactList,
+                contacts: allContacts,
+                blocked: blocked,
                 now: mutedAsOf,
                 strings: strings,
+                rtl: rtl,
               ),
               heldSenders: chatHeldSenderItems(
-                held.value ?? const <HeldSender>[],
-                contacts: contactList,
+                heldList,
+                contacts: allContacts,
+                claims: claims,
                 unknownUser: strings.userUnknown,
+                blocked: blocked,
+                now: mutedAsOf,
               ),
               loading: false,
               failed: false,

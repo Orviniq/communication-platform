@@ -1,15 +1,24 @@
 import 'dart:async';
 
 import 'package:communication_platform/app/config/app_environment.dart';
+import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/core_providers.dart';
+import 'package:communication_platform/app/dependencies/group_providers.dart';
+import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_theme.dart';
+import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/attachments/presentation/attachment_sheet.dart';
+import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/groups/application/group_use_cases.dart';
+import 'package:communication_platform/features/groups/application/ports/group_ports.dart';
 import 'package:communication_platform/features/groups/domain/group_member_names.dart';
 import 'package:communication_platform/features/groups/domain/group_model.dart';
+import 'package:communication_platform/features/groups/presentation/add_group_members_page.dart';
 import 'package:communication_platform/features/groups/presentation/create_group_page.dart';
 import 'package:communication_platform/features/groups/presentation/group_callbacks.dart';
 import 'package:communication_platform/features/groups/presentation/group_chat_page.dart';
@@ -20,6 +29,7 @@ import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
@@ -33,6 +43,64 @@ const _admin = '00000000-0000-0000-0000-000000000002';
 const _member = '00000000-0000-0000-0000-000000000003';
 
 void main() {
+  for (final create in [true, false]) {
+    testWidgets(
+      '${create ? 'create' : 'add'} group picker requires an eligible contact',
+      (tester) async {
+        await _pump(
+          tester,
+          create
+              ? const CreateGroupPage()
+              : const AddGroupMembersPage(groupId: _groupId),
+          overrides: [
+            authenticationControllerProvider.overrideWithBuild(
+              (ref, notifier) => const AuthenticationViewState(
+                access: AuthenticationRouteAccess.fullScope,
+                operation: AuthenticationOperation.idle,
+                userId: _owner,
+              ),
+            ),
+            groupProvider.overrideWith(
+              (ref, groupId) => Stream.value(_state()),
+            ),
+            currentMessagingDeviceIdProvider.overrideWith((ref) => _owner),
+            groupUseCasesProvider.overrideWith((ref) => _pickerUseCases),
+            contactListProvider.overrideWith(
+              (ref, userId) => Stream.value(const [
+                ContactProjection(
+                  userId: 'invite-eligible',
+                  username: 'eligible_peer',
+                  trustState: ContactTrustState.verified,
+                ),
+                ContactProjection(
+                  userId: 'invite-unverified',
+                  username: 'unverified_peer',
+                  trustState: ContactTrustState.unverified,
+                ),
+                ContactProjection(
+                  userId: 'invite-removed',
+                  username: 'removed_peer',
+                  trustState: ContactTrustState.verified,
+                  isSavedContact: false,
+                ),
+                ContactProjection(
+                  userId: 'invite-blocked',
+                  username: 'blocked_peer',
+                  trustState: ContactTrustState.verified,
+                  isBlocked: true,
+                ),
+              ]),
+            ),
+          ],
+        );
+        expect(find.text('eligible_peer'), findsOneWidget);
+        expect(find.text('unverified_peer'), findsNothing);
+        expect(find.text('removed_peer'), findsNothing);
+        expect(find.text('blocked_peer'), findsNothing);
+      },
+    );
+  }
+
   testWidgets('create flow remains usable at narrow RTL and large text', (
     tester,
   ) async {
@@ -1213,10 +1281,14 @@ Future<void> _pump(
   Locale locale = const Locale('en'),
   TextScaler textScaler = TextScaler.noScaling,
   AppEnvironment environment = AppEnvironment.development,
+  List<Override> overrides = const [],
 }) async {
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [appEnvironmentProvider.overrideWithValue(environment)],
+      overrides: [
+        appEnvironmentProvider.overrideWithValue(environment),
+        ...overrides,
+      ],
       child: MaterialApp(
         locale: locale,
         theme: AppTheme.light(),
@@ -1349,3 +1421,52 @@ final Finder _sendButton = find.byWidgetPredicate(
       widget.icon == AppIcons.send &&
       widget.onPressed != null,
 );
+
+const _unusedPickerPorts = _UnusedPickerPorts();
+const _pickerUseCases = GroupUseCases(
+  create: CreateGroup(
+    repository: _unusedPickerPorts,
+    crypto: _unusedPickerPorts,
+    identity: _unusedPickerPorts,
+    clock: _unusedPickerPorts,
+  ),
+  mutate: MutateGroup(
+    repository: _unusedPickerPorts,
+    crypto: _unusedPickerPorts,
+    identity: _unusedPickerPorts,
+    clock: _unusedPickerPorts,
+  ),
+  sendMessage: SendGroupMessage(
+    repository: _unusedPickerPorts,
+    sender: _unusedPickerPorts,
+  ),
+  retryMessage: RetryGroupMessage(
+    repository: _unusedPickerPorts,
+    sender: _unusedPickerPorts,
+  ),
+  setReaction: SetGroupReaction(
+    repository: _unusedPickerPorts,
+    sender: _unusedPickerPorts,
+  ),
+  deleteForEveryone: DeleteGroupMessageForEveryone(
+    repository: _unusedPickerPorts,
+    sender: _unusedPickerPorts,
+  ),
+  setPin: SetGroupPin(
+    repository: _unusedPickerPorts,
+    sender: _unusedPickerPorts,
+  ),
+);
+
+final class _UnusedPickerPorts
+    implements
+        GroupRepositoryPort,
+        GroupControlCryptoPort,
+        GroupIdentityPort,
+        GroupMessageSenderPort,
+        TimeSource {
+  const _UnusedPickerPorts();
+
+  @override
+  Never noSuchMethod(Invocation invocation) => throw StateError('unused');
+}

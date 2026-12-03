@@ -386,7 +386,7 @@ void main() {
     await _openSearch(tester);
     await _type(tester, 'sara');
 
-    const label = 'Parisa, @sara_m, Identity verified';
+    const label = 'Parisa, @sara_m, Verified each other';
     expect(
       tester.getSemantics(_contactRow('u-sara')),
       isSemantics(label: label, isButton: true, hasTapAction: true),
@@ -402,7 +402,18 @@ void main() {
   testWidgets('the last result rests above the gesture bar at the end of the '
       'scroll', (tester) async {
     fakeSystemInsets(tester);
-    await _pumpApp(tester, summaries: _manySummaries());
+    await _pumpApp(
+      tester,
+      summaries: _manySummaries(),
+      contacts: [
+        for (var index = 0; index < 40; index += 1)
+          _contact(
+            'peer-${index.toString().padLeft(2, '0')}',
+            'peer_$index',
+            verified: true,
+          ),
+      ],
+    );
     await _openSearch(tester);
     await _type(tester, 'message');
 
@@ -600,6 +611,9 @@ ContactProjection _contact(
   trustState: verified
       ? ContactTrustState.verified
       : ContactTrustState.unverified,
+  directTrustState: verified
+      ? DirectConversationTrustState.mutual
+      : DirectConversationTrustState.unverified,
   authenticatedProfile: name == null
       ? null
       : AuthenticatedProfile(
@@ -622,7 +636,7 @@ final class _RecordingDirectory {
   }
 }
 
-final class _Recorder implements DirectoryRemotePort, ContactLocalPort {
+final class _Recorder implements UserLookupRemotePort, ContactLocalPort {
   _Recorder(this.calls);
 
   final List<Symbol> calls;
@@ -679,6 +693,7 @@ Future<ProviderContainer> _pumpApp(
             userId: userId,
             username: userId,
             trustState: ContactTrustState.verified,
+            directTrustState: DirectConversationTrustState.mutual,
           ),
         ),
       ),

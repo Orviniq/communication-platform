@@ -109,7 +109,11 @@ final class ContactPairwiseLiveDeviceResolverAdapter
         peer.trust.identity != null &&
         !peer.devices.any((device) => device.isUnsigned)) {
       return Result.success(
-        UnverifiedInboundSender(userId: userId, devices: peer.devices),
+        UnverifiedInboundSender(
+          userId: userId,
+          devices: peer.devices,
+          userSigningPublic: peer.trust.identity?.userSigningPublic,
+        ),
       );
     }
     final verified = _verified(userId, result);

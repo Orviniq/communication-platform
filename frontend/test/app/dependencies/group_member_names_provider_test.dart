@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/group_member_name_providers.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
+import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/application/authentication_use_cases.dart';
 import 'package:communication_platform/features/authentication/application/ports/authentication_ports.dart';
@@ -28,6 +29,8 @@ const _bob = '00000000-0000-0000-0000-0000000000b2';
 const _carol = '00000000-0000-0000-0000-0000000000c3';
 const _dave = '00000000-0000-0000-0000-0000000000d4';
 
+const _device = '00000000-0000-0000-0000-0000000000da';
+
 void main() {
   late LocalDatabase database;
   late DriftContactRepository repository;
@@ -50,10 +53,18 @@ void main() {
     ],
     String? storedUsername = 'me_u',
   }) async {
-    await repository.replaceDirectory(const [
-      DirectoryUser(userId: _alice, username: 'alice_u'),
-      DirectoryUser(userId: _bob, username: 'bob_u'),
-    ]);
+    await repository.saveLocalContact(
+      userId: _alice,
+      username: 'alice_u',
+      localDeviceId: _device,
+      ownUserId: auth.userId,
+    );
+    await repository.saveLocalContact(
+      userId: _bob,
+      username: 'bob_u',
+      localDeviceId: _device,
+      ownUserId: auth.userId,
+    );
     await repository.writeProfile(
       _alice,
       ProfileCiphertext(blob: Uint8List(1024), version: 1),
@@ -166,6 +177,35 @@ void main() {
     },
   );
 
+  test('co-member names appear and disappear with the cache', () async {
+    final testRig = await rig();
+    final request = GroupMemberNamesRequest([_carol]);
+    expect((await namesWhen(testRig, request)).nameOf(_carol), isNull);
+    await database
+        .into(database.coMemberNames)
+        .insert(
+          CoMemberNamesCompanion.insert(userId: _carol, username: 'kept_carol'),
+        );
+    expect(
+      (await namesWhen(
+        testRig,
+        request,
+        done: (names) => names.nameOf(_carol) != null,
+      )).nameOf(_carol),
+      'kept_carol',
+    );
+
+    await repository.pruneCoMemberNames(ownUserId: auth.userId);
+    expect(
+      (await namesWhen(
+        testRig,
+        request,
+        done: (names) => names.nameOf(_carol) == null,
+      )).nameOf(_carol),
+      isNull,
+    );
+  });
+
   test(
     'a member added to the store later is named without any directory read',
     () async {
@@ -178,11 +218,12 @@ void main() {
       expect(initial.nameOf(_carol), isNull);
       expect(rig_.directory.reads, 0);
 
-      await repository.replaceDirectory(const [
-        DirectoryUser(userId: _alice, username: 'alice_u'),
-        DirectoryUser(userId: _bob, username: 'bob_u'),
-        DirectoryUser(userId: _carol, username: 'carol_u'),
-      ]);
+      await repository.saveLocalContact(
+        userId: _carol,
+        username: 'carol_u',
+        localDeviceId: _device,
+        ownUserId: auth.userId,
+      );
       final updated = await namesWhen(
         rig_,
         GroupMemberNamesRequest([_alice, _carol]),
@@ -204,16 +245,19 @@ final class _Rig {
   final _Directory directory;
 }
 
-final class _Directory implements DirectoryRemotePort {
+final class _Directory implements UserLookupRemotePort {
   _Directory(this.users);
 
   final List<DirectoryUser> users;
   var reads = 0;
 
   @override
-  Future<Result<List<DirectoryUser>>> fetchActivatedUsers() async {
+  Future<Result<DirectoryUser>> lookupUsername(String username) async {
     reads += 1;
-    return Result.success(users);
+    final match = users.where((u) => u.username == username).firstOrNull;
+    return match == null
+        ? const Result.failure(BackendFailure(BackendFailureCode.notFound))
+        : Result.success(match);
   }
 }
 

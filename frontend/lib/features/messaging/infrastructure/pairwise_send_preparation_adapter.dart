@@ -1,3 +1,4 @@
+import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_orchestration_ports.dart';
@@ -20,6 +21,8 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
   const PairwiseSendPreparationAdapter(
     this.coordinator, {
     this.audience,
+    this.isBlocked,
+    this.isDirectMutual,
     this.onPreparedForPeer,
   });
 
@@ -28,6 +31,8 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
   /// Names the members of a group the event was written into. A direct or
   /// saved conversation resolves to nobody beyond its own peer.
   final PairwiseSendAudiencePort? audience;
+  final Future<bool> Function(String userId)? isBlocked;
+  final Future<bool> Function(String userId)? isDirectMutual;
 
   /// Records that this peer is now owed device-log gossip.
   ///
@@ -58,6 +63,14 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
       }
       audienceUserIds = (resolved as Success<Set<String>?>).value;
     }
+    if (audienceUserIds == null &&
+        preparation.peerUserId != preparation.localUserId &&
+        ((await isBlocked?.call(preparation.peerUserId) ?? false) ||
+            !(await isDirectMutual?.call(preparation.peerUserId) ?? true))) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
+    }
     final prepared = await coordinator.prepareOwedSend(
       OwedSendPreparation(
         operationId: preparation.operationId,
@@ -71,7 +84,8 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
     if (prepared case FailureResult(failure: final failure)) {
       return Result.failure(failure);
     }
-    if (audienceUserIds == null) {
+    if (audienceUserIds == null &&
+        preparation.peerUserId != preparation.localUserId) {
       onPreparedForPeer?.call(preparation.peerUserId);
     }
     return const Result.success(null);

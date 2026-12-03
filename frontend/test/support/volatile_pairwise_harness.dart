@@ -41,6 +41,7 @@ final class FakeRatchetCrypto implements PairwiseSessionCryptoPort {
   int encryptCalls = 0;
   int decryptCalls = 0;
   int initiateCalls = 0;
+  int unverifiedNoticeProbeCalls = 0;
 
   /// The payload of a repair request, as the durable path would carry it.
   static final repairControl = Uint8List.fromList('CPRRV001'.codeUnits);
@@ -101,6 +102,34 @@ final class FakeRatchetCrypto implements PairwiseSessionCryptoPort {
     recipientDeviceId: recipientDeviceId,
     inner: inner,
   );
+
+  @override
+  Future<Result<UnverifiedInitialNoticeInspection>>
+  inspectUnverifiedInitialNotice({
+    required Uint8List deviceState,
+    required int unixDay,
+    required Uint8List recipientDeviceId,
+    required Uint8List recipientUserId,
+    required Uint8List envelope,
+    required PairwiseInitialSenderProjection probe,
+    required Uint8List senderUserId,
+    required PeerPublicDevice senderDevice,
+    required Uint8List senderUserSigningPublic,
+  }) async {
+    unverifiedNoticeProbeCalls += 1;
+    final parsed = _Parsed.of(envelope);
+    if (parsed == null ||
+        !parsed.initial ||
+        !_same(parsed.recipientDevice, recipientDeviceId) ||
+        !_same(parsed.senderIdentity!, senderDevice.identityPublic)) {
+      return _refused(CryptoCoreFailureCode.authenticationFailed);
+    }
+    const magic = [0x43, 0x50, 0x43, 0x54, 0x56, 0x30, 0x30, 0x31, 0x03];
+    if (parsed.inner.length != 140 || !_startsWith(parsed.inner, magic)) {
+      return Result.success(UnverifiedInitialNoticeInspection(null));
+    }
+    return Result.success(UnverifiedInitialNoticeInspection(parsed.inner));
+  }
 
   @override
   Future<Result<PairwisePublicHeaderInspection>> inspectPublicHeader({

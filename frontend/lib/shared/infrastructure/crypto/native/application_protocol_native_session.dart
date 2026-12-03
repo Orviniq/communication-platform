@@ -10,13 +10,21 @@ final class ApplicationProtocolNativeSession {
 
   final ApplicationProtocolNativeApi api;
 
+  static bool supportsOperation(int operation) =>
+      operation >= 1 && operation <= 15;
+
   Result<Uint8List> operation(int operation, Uint8List input) {
-    if (operation < 1 || operation > 13 || input.length > 262144) {
+    if (!supportsOperation(operation) || input.length > 262144) {
       return const Result.failure(
         ValidationFailure(ValidationFailureKind.invalidInput),
       );
     }
     final native = api.operation(operation, input);
+    if (operation == 15 && native.statusCode == 9) {
+      return const Result.failure(
+        UnsupportedProtocolFailure(UnsupportedProtocolFailureKind.eventKind),
+      );
+    }
     if (native.statusCode != 0) {
       return Result.failure(
         cryptoCoreFailureFromNativeStatus(native.statusCode),

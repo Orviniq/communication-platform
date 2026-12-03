@@ -9,6 +9,7 @@ import 'package:communication_platform/core/protocol/identity_protocol_model.dar
 import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/groups/application/group_inbound_coordinator.dart';
 import 'package:communication_platform/features/groups/application/ports/group_ports.dart';
 import 'package:communication_platform/features/messaging/application/ports/conversation_ports.dart';
@@ -20,6 +21,7 @@ import 'package:communication_platform/features/voice/application/ports/room_por
 import 'package:communication_platform/features/voice/application/room_inbound_coordinator.dart';
 
 import 'application_event_harness.dart';
+import 'contact_control_harness.dart';
 import 'local_send_harness.dart';
 import 'volatile_pairwise_harness.dart';
 
@@ -50,6 +52,8 @@ final class HeldInboundHarness {
   final InboundSenders senders;
   final CountingRatchet crypto;
   final DecodedEvents protocol;
+  final contactCrypto = RecordingContactCrypto();
+  late final contacts = DriftContactRepository(device.database);
 
   late final PairwiseOpaqueEnvelopeInspector inspector =
       PairwiseOpaqueEnvelopeInspector(
@@ -59,6 +63,9 @@ final class HeldInboundHarness {
         crypto: crypto,
         applicationProtocol: protocol,
         deviceControlCrypto: const _Unused(),
+        contactControlCrypto: contactCrypto,
+        isBlocked: (id) async =>
+            (await contacts.readBlockedPeer(id))?.blocked ?? false,
         conversationResolver: const DirectConversations(),
         currentUserId: localUserId,
         clock: clock,

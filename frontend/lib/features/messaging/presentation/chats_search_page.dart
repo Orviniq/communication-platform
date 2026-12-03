@@ -8,6 +8,7 @@ import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_list_row.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
@@ -58,6 +59,7 @@ class _ChatsSearchPageState extends ConsumerState<ChatsSearchPage>
       contacts: contacts.value ?? const <ContactProjection>[],
       now: mutedAsOf,
       strings: strings,
+      rtl: Directionality.of(context) == TextDirection.rtl,
     );
     // The query belongs to the field. Rebuilding the page for it would
     // re-map every conversation on every keystroke, for a list that had not
@@ -295,12 +297,16 @@ class _ContactResultRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
-    final trust = contact.isVerified
-        ? strings.contactsVerified
-        : strings.contactsUnverified;
+    final name = contact.presentationNameOr(strings.userUnknown);
+    final username = contact.username;
+    final status = contactTrustStatus(strings, contact);
     return Semantics(
       button: true,
-      label: '${contact.presentationName}, @${contact.username}, $trust',
+      label: [
+        name,
+        if (username.isNotEmpty) '@$username',
+        status.label,
+      ].join(', '),
       // The tile's own tap action goes with `excludeSemantics`, so the node
       // carries it.
       onTap: onTap,
@@ -310,25 +316,24 @@ class _ContactResultRow extends StatelessWidget {
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.x4),
         leading: ContactAvatar(
           username: contact.username,
+          placeholderUserId: contact.userId,
           authenticatedSeed: contact.authenticatedAvatarSeed,
-          semanticLabel: contact.presentationName,
+          semanticLabel: name,
         ),
-        title: Text(
-          contact.presentationName,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: Text(
-          '@${contact.username}',
-          textDirection: TextDirection.ltr,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        trailing: contact.isVerified
+        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: username.isEmpty
+            ? null
+            : Text(
+                '@${contact.username}',
+                textDirection: TextDirection.ltr,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+        trailing: contact.isMutual
             ? AppIcon(
                 AppIcons.security,
                 decorative: false,
-                semanticLabel: strings.contactsVerified,
+                semanticLabel: status.label,
                 color: context.tokens.colors.success,
               )
             : null,
