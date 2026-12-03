@@ -13,6 +13,7 @@ import 'package:communication_platform/features/contacts/application/mutual_trus
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_sync.dart';
+import 'package:communication_platform/features/contacts/infrastructure/pairwise_profile_key_distribution_adapter.dart';
 import 'package:communication_platform/features/devices/application/owed_device_log_gossip.dart';
 import 'package:communication_platform/features/devices/infrastructure/device_log_gossip_coordinator.dart';
 import 'package:communication_platform/features/devices/infrastructure/prekey_maintenance_providers.dart';
@@ -128,8 +129,19 @@ final durableSyncEngineProvider =
       // Foreground and headless authenticated owners both pass this boundary.
       // A startup interruption rolls back the marker with the owed sends.
       await mutualMigration.run();
+      final profileKeys = PairwiseProfileKeyDistributionAdapter(
+        transport: contactSync.transport,
+        contacts: contacts,
+        crypto: ref.watch(profileCryptoProvider),
+        protocol: ref.watch(applicationProtocolProvider),
+        ownUserId: scope.userId,
+        deviceId: scope.deviceId,
+      );
+      final grants = profileKeys.watchGrants().listen((_) {});
+      ref.onDispose(grants.cancel);
       final store = DriftSyncStore(
         database,
+        mayDeliverProfileKey: profileKeys.mayDeliver,
         config: ref.watch(serverConfigSnapshotProvider),
         identityCrypto: ref.watch(identityCryptoProvider),
         clock: ref.watch(timeSourceProvider),
@@ -254,6 +266,7 @@ final durableSyncEngineProvider =
               deviceId: scope.deviceId,
             )).future,
           ),
+          prepareProfileKey: profileKeys.prepare,
           isBlocked: (userId) async =>
               (await contacts.readBlockedPeer(userId))?.blocked ?? false,
           isDirectMutual: (userId) async =>

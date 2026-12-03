@@ -73,6 +73,14 @@ final class DriftPairwiseTransportStore
   final int maximumLocalApplications;
   final int maximumPendingSendPreparations;
 
+  Future<Uint8List?> readLocalDevicePackage() async {
+    final secret =
+        await (database.select(database.secureSecrets)
+              ..where((row) => row.secretId.equals(_deviceStateSecretId)))
+            .getSingleOrNull();
+    return secret?.wrappedCiphertextOrOpaqueHandle;
+  }
+
   @override
   Future<Result<PairwisePreparationContext>> readPreparationContext({
     required String localDeviceId,

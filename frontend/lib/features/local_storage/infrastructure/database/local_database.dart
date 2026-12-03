@@ -184,6 +184,49 @@ class PeerNoticeStates extends Table {
   Set<Column<Object>> get primaryKey => {peerUserId};
 }
 
+class ProfileKeys extends Table {
+  TextColumn get ownerUserId => text()();
+  IntColumn get profileVersion =>
+      integer().check(profileVersion.isBiggerThanValue(0))();
+  BlobColumn get keyBytes => blob()();
+
+  /// Used only on the own key. Tying grants to the key allows a sibling to
+  /// share an admitted version before it has fetched the matching profile.
+  TextColumn get grantedRoutes => text().withDefault(const Constant('{}'))();
+  @override
+  Set<Column<Object>> get primaryKey => {ownerUserId};
+  @override
+  List<String> get customConstraints => [
+    "CHECK (owner_user_id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')",
+    'CHECK (length(key_bytes) = 32)',
+  ];
+}
+
+class OwnProfileStates extends Table {
+  IntColumn get singletonId =>
+      integer().withDefault(const Constant(1)).check(singletonId.equals(1))();
+  IntColumn get profileVersion =>
+      integer().check(profileVersion.isBiggerThanValue(0))();
+  BlobColumn get recordHash => blob()();
+  TextColumn get displayName => text()();
+  IntColumn get avatarSeed =>
+      integer().check(avatarSeed.isBetweenValues(0, 7))();
+  IntColumn get convergenceUtcDay => integer().nullable()();
+  IntColumn get convergenceCount => integer()
+      .withDefault(const Constant(0))
+      .check(convergenceCount.isBetweenValues(0, 4))();
+  BoolColumn get pendingRotation =>
+      boolean().withDefault(const Constant(false))();
+  IntColumn get pendingTargetVersion => integer().nullable()();
+  @override
+  Set<Column<Object>> get primaryKey => {singletonId};
+  @override
+  List<String> get customConstraints => [
+    'CHECK (length(record_hash) = 32)',
+    'CHECK (pending_target_version > 0)',
+  ];
+}
+
 class Profiles extends Table {
   @override
   String get tableName => 'profiles';
@@ -1381,6 +1424,8 @@ class StorageMigrationHooks {
     EnrollmentIntents,
     Users,
     Profiles,
+    ProfileKeys,
+    OwnProfileStates,
     Devices,
     DeviceLogRecords,
     DeviceLogMutations,
@@ -1435,7 +1480,7 @@ final class LocalDatabase extends _$LocalDatabase {
   LocalDatabase(super.executor, {StorageMigrationHooks? migrationHooks})
     : _migrationHooks = migrationHooks ?? const StorageMigrationHooks();
 
-  static const currentSchemaVersion = 28;
+  static const currentSchemaVersion = 29;
   final StorageMigrationHooks _migrationHooks;
 
   @override
@@ -2180,6 +2225,10 @@ final class LocalDatabase extends _$LocalDatabase {
           await migrator.createTable(peerVerificationClaims);
           await migrator.createTable(carriedOverConfirmations);
           await migrator.createTable(peerNoticeStates);
+        }
+        if (from < 29) {
+          await migrator.createTable(profileKeys);
+          await migrator.createTable(ownProfileStates);
         }
         await _migrationHooks.afterUpgrade(from, to);
       });

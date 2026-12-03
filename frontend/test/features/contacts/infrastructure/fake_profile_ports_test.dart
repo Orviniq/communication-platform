@@ -20,8 +20,17 @@ void main() {
         revision: 4,
       );
       final value =
-          (sealed as Success<(ProfileCiphertext, ProfileKeyMaterial)>).value;
-      final opened = await protection.open(ciphertext: value.$1, key: value.$2);
+          (sealed
+                  as Success<
+                    (ProfileCiphertext, ProfileKeyMaterial, Uint8List)
+                  >)
+              .value;
+      final opened = await protection.open(
+        ownerUserId: 'owner',
+        liveSigners: const [],
+        ciphertext: value.$1,
+        key: value.$2,
+      );
 
       expect(protection.isProductionReady, isFalse);
       expect(value.$1.blob, hasLength(1024));
@@ -42,7 +51,8 @@ void main() {
       revision: 1,
     );
     final value =
-        (sealed as Success<(ProfileCiphertext, ProfileKeyMaterial)>).value;
+        (sealed as Success<(ProfileCiphertext, ProfileKeyMaterial, Uint8List)>)
+            .value;
     final substitutedBlob = Uint8List.fromList(value.$1.blob)..[40] ^= 1;
     final tamperedBlob = ProfileCiphertext(
       blob: substitutedBlob,
@@ -52,11 +62,21 @@ void main() {
     final wrongKey = ProfileKeyMaterial(substitutedKey);
 
     expect(
-      await protection.open(ciphertext: tamperedBlob, key: value.$2),
+      await protection.open(
+        ownerUserId: 'owner',
+        liveSigners: const [],
+        ciphertext: tamperedBlob,
+        key: value.$2,
+      ),
       isA<FailureResult<OpenedProfile>>(),
     );
     expect(
-      await protection.open(ciphertext: value.$1, key: wrongKey),
+      await protection.open(
+        ownerUserId: 'owner',
+        liveSigners: const [],
+        ciphertext: value.$1,
+        key: wrongKey,
+      ),
       isA<FailureResult<OpenedProfile>>(),
     );
   });

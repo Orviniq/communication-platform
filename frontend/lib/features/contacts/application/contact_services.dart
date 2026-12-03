@@ -1,4 +1,8 @@
+import 'dart:typed_data';
+
+import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
@@ -174,24 +178,46 @@ final class ProfileService {
       profileVersion: ciphertext.version,
     );
     if (keyResult case FailureResult(failure: final failure)) {
-      await local.writeProfile(userId, ciphertext, null);
       return Result.failure(failure);
     }
     final key = (keyResult as Success<ProfileKeyMaterial?>).value;
     if (key == null) {
+      // A newer version may arrive before its key. Keep the authenticated row.
+      return local.retainLiveProfile(userId, {
+        for (final device in peer.devices)
+          if (!device.isUnsigned) device.deviceId,
+      });
+    }
+    final List<ProfileSigner> signers;
+    try {
+      signers = [
+        for (final device in peer.devices)
+          if (!device.isUnsigned)
+            ProfileSigner(
+              deviceId: protocolUuidBytes(device.deviceId),
+              signingPublic: device.identityPublic.sublist(0, 32),
+            ),
+      ];
+    } on FormatException {
       await local.writeProfile(userId, ciphertext, null);
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.unauthenticatedInput),
       );
     }
-    final opened = await protection.open(ciphertext: ciphertext, key: key);
+    final opened = await protection.open(
+      ciphertext: ciphertext,
+      key: key,
+      ownerUserId: userId,
+      liveSigners: signers,
+    );
     if (opened case FailureResult(failure: final failure)) {
       await local.writeProfile(userId, ciphertext, null);
       return Result.failure(failure);
     }
     final profile = (opened as Success<OpenedProfile>).value;
     final liveSigner = peer.devices.any(
-      (device) => device.deviceId == profile.authorDeviceId,
+      (device) =>
+          !device.isUnsigned && device.deviceId == profile.authorDeviceId,
     );
     if (profile.authorUserId != userId ||
         profile.revision != ciphertext.version ||
@@ -240,7 +266,7 @@ final class ProfileService {
     }
     var revision =
         ((current as Success<ProfileCiphertext?>).value?.version ?? 0) + 1;
-    for (var attempt = 0; attempt < 2; attempt += 1) {
+    for (var attempt = 0; attempt <= 3; attempt += 1) {
       final sealed = await protection.seal(
         profile: draft,
         authorUserId: account.userId,
@@ -250,17 +276,30 @@ final class ProfileService {
       if (sealed case FailureResult(failure: final failure)) {
         return Result.failure(failure);
       }
-      final (ciphertext, key) =
-          (sealed as Success<(ProfileCiphertext, ProfileKeyMaterial)>).value;
+      final (
+        ciphertext,
+        key,
+        recordHash,
+      ) = (sealed
+              as Success<(ProfileCiphertext, ProfileKeyMaterial, Uint8List)>)
+          .value;
       final published = await remote.publishOwnProfile(ciphertext);
       if (published case FailureResult(
         failure: BackendFailure(code: BackendFailureCode.staleVersion),
       )) {
+        if (attempt == 3) return Result.failure(published.failure);
         final latest = await remote.fetchOwnProfile();
-        if (latest case Success<ProfileCiphertext?>(:final value)) {
-          revision = (value?.version ?? revision) + 1;
-          continue;
+        if (latest case FailureResult(:final failure)) {
+          return Result.failure(failure);
         }
+        final winner = (latest as Success<ProfileCiphertext?>).value;
+        if (winner == null || winner.version < revision) {
+          return const Result.failure(
+            SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+          );
+        }
+        revision = winner.version + 1;
+        continue;
       }
       if (published case FailureResult(failure: final failure)) {
         return Result.failure(failure);
@@ -269,6 +308,8 @@ final class ProfileService {
         ownerUserId: account.userId,
         profileVersion: revision,
         key: key,
+        recordHash: recordHash,
+        draft: draft,
       );
       if (distributed case FailureResult(failure: final failure)) {
         return Result.failure(failure);

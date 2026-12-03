@@ -37,7 +37,7 @@ production-code regression cannot silently rewrite its own expected values.
 
 ## `profile-v1.json` — signed account profile and key announcements
 
-These project vectors freeze the four [ADR-104 §5](../../../docs/architecture/decisions/104-profile-publishing.md) operation frames as hexadecimal bytes. The seal fixture uses the public RFC 8032 test seed and fixed entropy specified there. The test device package uses ML-KEM material from the first two key-generation cases in the checked-in ACVP file.
+These project vectors freeze the four [ADR-107 §5](../../../docs/architecture/decisions/107-profile-publishing.md) operation frames as hexadecimal bytes. The seal fixture uses the public RFC 8032 test seed and fixed entropy specified there. The test device package uses ML-KEM material from the first two key-generation cases in the checked-in ACVP file.
 
 The canonical maps and frames were assembled independently of the Rust encoder. Python's cryptography library signed the unsigned map and encrypted the padded record with the published HChaCha20 subkey and IETF ChaCha20-Poly1305. The unsigned record, signed record and complete blob reproduce all three ADR digests. The own, direct and group payloads are the published [contacts and trust §6.6 vectors](../../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#66-golden-vectors).
 

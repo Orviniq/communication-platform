@@ -1427,6 +1427,35 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   }
 
   @override
+  Future<Result<AuthenticatedProfile?>> retainLiveProfile(
+    String userId,
+    Set<String> liveDeviceIds,
+  ) async {
+    try {
+      return await database.writeTransaction(() async {
+        final query = database.select(database.profiles)
+          ..where((p) => p.userId.equals(userId));
+        final stored = await query.getSingleOrNull();
+        if (stored == null || stored.verificationState != 1) {
+          return const Result.success(null);
+        }
+        final profile = _decodeProfile(stored.profileCiphertext).$2;
+        if (profile != null && liveDeviceIds.contains(profile.authorDeviceId)) {
+          return Result.success(profile);
+        }
+        await (database.update(database.profiles)
+              ..where((p) => p.userId.equals(userId)))
+            .write(const ProfilesCompanion(verificationState: Value(0)));
+        return const Result.success(null);
+      });
+    } on Exception {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
+
+  @override
   Future<Result<void>> writeProfile(
     String userId,
     ProfileCiphertext ciphertext,

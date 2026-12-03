@@ -139,7 +139,7 @@ int32_t cp_crypto_v1_pairwise_operation(
     uint8_t* output,
     uintptr_t output_len,
     uintptr_t* written);
-/* Profile operations in the application dispatcher (ADR-104).
+/* Profile operations in the application dispatcher (ADR-107).
  * Requests and successful responses may contain secrets. Clear caller buffers.
  */
 enum cp_profile_operation {

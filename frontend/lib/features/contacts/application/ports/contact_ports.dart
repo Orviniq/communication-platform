@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:communication_platform/core/application/ports/port.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 
@@ -133,6 +134,12 @@ abstract interface class ContactLocalPort implements Port {
   Future<Result<void>> appendVerifiedLogRecords(
     String userId,
     List<VerifiedDeviceLogRecord> records,
+  );
+
+  /// Returns the last authenticated projection if its author is still live.
+  Future<Result<AuthenticatedProfile?>> retainLiveProfile(
+    String userId,
+    Set<String> liveDeviceIds,
   );
 
   Future<Result<void>> writeProfile(
@@ -312,7 +319,7 @@ final class VerifiedDeviceLogRecord {
 abstract interface class ProfileProtectionPort implements Port {
   bool get isProductionReady;
 
-  Future<Result<(ProfileCiphertext, ProfileKeyMaterial)>> seal({
+  Future<Result<(ProfileCiphertext, ProfileKeyMaterial, Uint8List)>> seal({
     required ProfileDraft profile,
     required String authorUserId,
     required String authorDeviceId,
@@ -321,6 +328,8 @@ abstract interface class ProfileProtectionPort implements Port {
 
   Future<Result<OpenedProfile>> open({
     required ProfileCiphertext ciphertext,
+    required String ownerUserId,
+    required List<ProfileSigner> liveSigners,
     required ProfileKeyMaterial key,
   });
 }
@@ -332,6 +341,8 @@ abstract interface class ProfileKeyDistributionPort implements Port {
     required String ownerUserId,
     required int profileVersion,
     required ProfileKeyMaterial key,
+    required ProfileDraft draft,
+    required Uint8List recordHash,
   });
 
   Future<Result<ProfileKeyMaterial?>> receive({

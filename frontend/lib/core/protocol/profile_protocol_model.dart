@@ -5,7 +5,7 @@ abstract final class ProfileProtocolV1 {
   static const maxRevision = 0x7fffffff;
   static const maxRecords = 256;
 
-  // ADR-104 fixes the trim set across Dart SDKs and native platforms.
+  // ADR-107 fixes the trim set across Dart SDKs and native platforms.
   static const _trimChars =
       r'\u0009-\u000d \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
   static final _edges = RegExp('^[$_trimChars]+|[$_trimChars]+\$');

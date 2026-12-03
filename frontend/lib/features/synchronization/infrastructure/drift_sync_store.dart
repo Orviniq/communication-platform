@@ -40,6 +40,7 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
     this.identityCrypto,
     this.clock,
     this.verificationObserver,
+    this.mayDeliverProfileKey,
     this.maximumInboxEntries = 10000,
     this.maximumOutboxTargets = 50000,
     this.maximumHeldPerSender = HeldEnvelopePolicy.maximumPerSender,
@@ -55,6 +56,8 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
   final IdentityCryptoPort? identityCrypto;
   final TimeSource? clock;
   final PeerVerificationObserver? verificationObserver;
+  final Future<bool> Function(String operationId, String peer)?
+  mayDeliverProfileKey;
 
   /// The deployment's ceilings, which this store measures the server's answers
   /// against and cuts its own batches to.
@@ -1727,6 +1730,31 @@ WHERE chat.kind = ${ConversationKind.direct.index}
             .toList(growable: false);
         if (dueRows.isEmpty) {
           return null;
+        }
+        if (first.operationId.startsWith('profile-key:')) {
+          final peer = first.recipientUserId;
+          if (dueRows.any((row) => row.recipientUserId != peer) ||
+              !(await mayDeliverProfileKey?.call(first.operationId, peer) ??
+                  false)) {
+            await (database.update(database.outboxOperations)..where(
+                  (row) =>
+                      row.operationId.equals(first!.operationId) &
+                      row.attemptState.isNotIn([
+                        OutboxAttemptState.accepted.index,
+                        OutboxAttemptState.permanentlyFailed.index,
+                      ]),
+                ))
+                .write(
+                  OutboxOperationsCompanion(
+                    attemptState: Value(
+                      OutboxAttemptState.permanentlyFailed.index,
+                    ),
+                    terminalAt: Value(now),
+                    nextAttemptAt: const Value(null),
+                  ),
+                );
+            return null;
+          }
         }
         final ids = dueRows
             .map((row) => row.recipientDeviceId)

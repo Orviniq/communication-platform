@@ -33,3 +33,9 @@ abstract interface class ProfileCryptoPort implements Port {
     Uint8List payload,
   );
 }
+
+extension ProfileKeyBatchEncoding on ProfileCryptoPort {
+  Future<Result<Uint8List>> encodeProfileKeyBatch(
+    List<ProfileKeyRecord> records,
+  ) => encodeProfilePublish(records);
+}

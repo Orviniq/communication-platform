@@ -1,4 +1,4 @@
-//! ADR-104 account profiles and the CPCTV001 kind-5 key announcement.
+//! ADR-107 account profiles and the CPCTV001 kind-5 key announcement.
 use std::collections::BTreeMap;
 
 use minicbor::{Decoder, Encoder};

@@ -21,12 +21,18 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
   const PairwiseSendPreparationAdapter(
     this.coordinator, {
     this.audience,
+    this.prepareProfileKey,
     this.isBlocked,
     this.isDirectMutual,
     this.onPreparedForPeer,
   });
 
   final PairwiseFanoutCoordinator coordinator;
+  final Future<Result<void>> Function(
+    PendingSendPreparation,
+    PairwiseFanoutCoordinator,
+  )?
+  prepareProfileKey;
 
   /// Names the members of a group the event was written into. A direct or
   /// saved conversation resolves to nobody beyond its own peer.
@@ -51,6 +57,15 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
 
   @override
   Future<Result<void>> prepare(PendingSendPreparation preparation) async {
+    if (preparation.operationId.startsWith('profile-key:')) {
+      final prepareKey = prepareProfileKey;
+      if (prepareKey == null) {
+        return const Result.failure(
+          SecurityFailure(SecurityFailureKind.policyBlocked),
+        );
+      }
+      return prepareKey(preparation, coordinator);
+    }
     Set<String>? audienceUserIds;
     final resolver = audience;
     if (resolver != null) {
