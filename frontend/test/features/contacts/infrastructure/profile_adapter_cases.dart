@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:communication_platform/core/application/ports/profile_crypto_port.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
@@ -14,6 +15,7 @@ import 'package:communication_platform/features/local_storage/infrastructure/dat
 import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
 import 'package:communication_platform/shared/infrastructure/crypto/crypto_core_runtime.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -349,6 +351,143 @@ void registerProfileAdapterTests(
         await distribution.mayDeliver(grants.single.operationId, unverified),
         isFalse,
       );
+    },
+  );
+
+  test(
+    'native adapter exposes recordHash, accepts explicit previousHash, and preserves convergenceCount',
+    () async {
+      final package = newDevice(protocolUuidBytes(owner));
+      final signer = ProfileSigner(
+        deviceId: protocolUuidBytes(device),
+        signingPublic: package.public.ikPub.sublist(0, 32),
+      );
+      await db
+          .into(db.secureSecrets)
+          .insert(
+            SecureSecretsCompanion.insert(
+              secretId: 'current-device-key-state-v1',
+              kind: 0,
+              formatVersion: 1,
+              wrappedCiphertextOrOpaqueHandle: package.opaqueBytes,
+            ),
+          );
+      final adapter = NativeProfileProtectionAdapter(
+        transport: store,
+        crypto: runtime(),
+        maxDevicesPerUser: 4,
+      );
+      final (v1Blob, v1Key, v1Hash) = _ok(
+        await adapter.seal(
+          profile: draft,
+          authorUserId: owner,
+          authorDeviceId: device,
+          revision: 1,
+        ),
+      );
+      _ok(
+        await distribution.publish(
+          ownerUserId: owner,
+          profileVersion: 1,
+          key: v1Key,
+          draft: draft,
+          recordHash: v1Hash,
+        ),
+      );
+      await (db.update(
+        db.ownProfileStates,
+      )..where((r) => r.singletonId.equals(1))).write(
+        const OwnProfileStatesCompanion(
+          convergenceUtcDay: Value(20400),
+          convergenceCount: Value(3),
+          pendingRotation: Value(true),
+          pendingTargetVersion: Value(2),
+        ),
+      );
+
+      final opened = _ok(
+        await adapter.open(
+          ciphertext: v1Blob,
+          ownerUserId: owner,
+          liveSigners: [signer],
+          key: v1Key,
+        ),
+      );
+      expect(opened.recordHash, isNotNull);
+      expect(_same(opened.recordHash!, v1Hash), isTrue);
+
+      // Simulate sibling device ahead at v2: sealing v3 with explicit previousHash succeeds.
+      final (v3Blob, v3Key, v3Hash) = _ok(
+        await adapter.seal(
+          profile: draft,
+          authorUserId: owner,
+          authorDeviceId: device,
+          revision: 3,
+          previousHash: opened.recordHash,
+        ),
+      );
+      final openedV3 = _ok(
+        await adapter.open(
+          ciphertext: v3Blob,
+          ownerUserId: owner,
+          liveSigners: [signer],
+          key: v3Key,
+        ),
+      );
+      expect(openedV3.revision, 3);
+      expect(_same(openedV3.recordHash!, v3Hash), isTrue);
+
+      _ok(
+        await distribution.publish(
+          ownerUserId: owner,
+          profileVersion: 3,
+          key: v3Key,
+          draft: draft,
+          recordHash: v3Hash,
+        ),
+      );
+      final state = await db.select(db.ownProfileStates).getSingle();
+      expect(state.profileVersion, 3);
+      expect(state.convergenceUtcDay, 20400);
+      expect(state.convergenceCount, 3);
+      expect(state.pendingRotation, isFalse);
+      expect(state.pendingTargetVersion, isNull);
+    },
+  );
+
+  test(
+    'native encodeProfileKeyBatch / decodeProfileKeyBatch round-trips CPCTV001 kind 5',
+    () async {
+      final batchBytes = _ok(
+        await runtime().encodeProfileKeyBatch([
+          ProfileKeyRecord(
+            ownerId: protocolUuidBytes(owner),
+            version: 4,
+            key: Uint8List.fromList(List<int>.generate(32, (i) => i + 1)),
+            scope: ProfileKeyScope.own,
+            audience: [protocolUuidBytes(direct), protocolUuidBytes(shared)],
+          ),
+        ]),
+      );
+      expect(ProfileProtocolV1.matches(batchBytes), isTrue);
+      final decoded = _ok(await runtime().decodeProfileKeyBatch(batchBytes));
+      expect(decoded, hasLength(1));
+      expect(decoded.single.version, 4);
+      expect(decoded.single.scope, ProfileKeyScope.own);
+      expect(decoded.single.audience.map(protocolUuidString).toList(), [
+        direct,
+        shared,
+      ]);
+
+      final zeroHashRejection = await runtime().openProfile(
+        ownerId: protocolUuidBytes(owner),
+        version: 2,
+        key: Uint8List(32),
+        blob: Uint8List(1024),
+        liveSigners: const [],
+        maxDevicesPerUser: 4,
+      );
+      expect(zeroHashRejection, isA<FailureResult<VerifiedAccountProfile>>());
     },
   );
 }

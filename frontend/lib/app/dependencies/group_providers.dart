@@ -153,12 +153,23 @@ final groupUseCasesProvider = FutureProvider<GroupUseCases>((ref) async {
   final sender = ConversationGroupMessageSender(
     await ref.watch(sendConversationEventsProvider(scope).future),
   );
+  final container = ref.container;
+  Future<void> grantAddedMembers(Iterable<String> userIds) async {
+    final distribution = await container.read(
+      durableProfileKeyDistributionProvider(scope).future,
+    );
+    for (final peerId in userIds) {
+      await distribution.grantCurrentKeyToPeerIfEligible(peerId);
+    }
+  }
+
   return GroupUseCases(
     create: CreateGroup(
       repository: repository,
       crypto: crypto,
       identity: identity,
       clock: clock,
+      onMembersAdded: grantAddedMembers,
     ),
     mutate: MutateGroup(
       repository: repository,
@@ -166,6 +177,7 @@ final groupUseCasesProvider = FutureProvider<GroupUseCases>((ref) async {
       identity: identity,
       clock: clock,
       removalSweep: _AttachmentRemovalSweep(ref.watch(attachmentSweepProvider)),
+      onMembersAdded: grantAddedMembers,
     ),
     sendMessage: SendGroupMessage(repository: repository, sender: sender),
     retryMessage: RetryGroupMessage(repository: repository, sender: sender),

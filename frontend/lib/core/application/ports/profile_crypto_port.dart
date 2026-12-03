@@ -38,4 +38,8 @@ extension ProfileKeyBatchEncoding on ProfileCryptoPort {
   Future<Result<Uint8List>> encodeProfileKeyBatch(
     List<ProfileKeyRecord> records,
   ) => encodeProfilePublish(records);
+
+  Future<Result<List<ProfileKeyRecord>>> decodeProfileKeyBatch(
+    Uint8List payload,
+  ) => decodeProfilePublish(payload);
 }

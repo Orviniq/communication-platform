@@ -324,6 +324,7 @@ abstract interface class ProfileProtectionPort implements Port {
     required String authorUserId,
     required String authorDeviceId,
     required int revision,
+    Uint8List? previousHash,
   });
 
   Future<Result<OpenedProfile>> open({
@@ -349,4 +350,16 @@ abstract interface class ProfileKeyDistributionPort implements Port {
     required String ownerUserId,
     required int profileVersion,
   });
+}
+
+abstract interface class ProfileRotationStatePort implements Port {
+  Future<Result<void>> markPendingRotation({int? targetVersion});
+
+  Future<Result<void>> clearPendingRotation();
+
+  Future<Result<bool>> hasPendingRotation();
+
+  Future<Result<void>> grantCurrentKeyToPeerIfEligible(String peerUserId);
+
+  Future<Result<void>> reconcileGrants();
 }

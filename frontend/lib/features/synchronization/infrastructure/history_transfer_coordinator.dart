@@ -4,9 +4,11 @@ import 'package:communication_platform/core/application/ports/application_protoc
 import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/profile_crypto_port.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
@@ -16,6 +18,7 @@ import 'package:communication_platform/features/devices/domain/linked_device_mod
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
     hide BlockedPeers, CarriedOverConfirmations, ContactEntries;
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
+import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
 import 'package:communication_platform/features/synchronization/domain/history_transfer_model.dart';
 import 'package:drift/drift.dart';
@@ -37,6 +40,7 @@ final class HistoryTransferCoordinator {
     required this.currentUserId,
     required this.currentDeviceId,
     this.identityCrypto,
+    this.profileCrypto,
   });
 
   final LocalDatabase database;
@@ -44,6 +48,7 @@ final class HistoryTransferCoordinator {
   final DeviceControlCryptoPort controlCrypto;
   final ContactControlCryptoPort contactCrypto;
   final IdentityCryptoPort? identityCrypto;
+  final ProfileCryptoPort? profileCrypto;
   final PairwiseFanoutCoordinator fanout;
   final LinkedDeviceLocalPort local;
   final String currentUserId;
@@ -516,6 +521,81 @@ final class HistoryTransferCoordinator {
           return Result<void>.failure(failure);
         }
         batches.add((result as Success<Uint8List>).value);
+      }
+
+      final keyRows = await (database.select(
+        database.profileKeys,
+      )..orderBy([(row) => OrderingTerm.asc(row.ownerUserId)])).get();
+      if (keyRows.isNotEmpty) {
+        final profileCodec = profileCrypto;
+        if (profileCodec == null) {
+          return const Result<void>.failure(
+            UnsupportedProtocolFailure(
+              UnsupportedProtocolFailureKind.capability,
+            ),
+          );
+        }
+        final ownUserIdLower =
+            localIdentityResult is Success<LocalAccountIdentity> &&
+                _uuid(localIdentityResult.value.userId.toLowerCase())
+            ? localIdentityResult.value.userId.toLowerCase()
+            : currentUserId.toLowerCase();
+        var ownRecord = <ProfileKeyRecord>[];
+        final peerRecords = <ProfileKeyRecord>[];
+        for (final keyRow in keyRows) {
+          final owner = keyRow.ownerUserId.toLowerCase();
+          if (!_uuid(owner)) {
+            continue;
+          }
+          if (owner == ownUserIdLower) {
+            final routesResult = await DriftPairwiseTransportStore(
+              database,
+              identityCrypto: identityCrypto,
+            ).computeEligibleAudience(ownUserIdLower, contacts: contacts);
+            if (routesResult case FailureResult(:final failure)) {
+              return Result<void>.failure(failure);
+            }
+            final routes =
+                (routesResult as Success<Map<String, String?>>).value;
+            ownRecord = [
+              ProfileKeyRecord(
+                ownerId: protocolUuidBytes(owner),
+                version: keyRow.profileVersion,
+                key: keyRow.keyBytes,
+                scope: ProfileKeyScope.own,
+                audience: routes.keys.map(protocolUuidBytes).toList(),
+              ),
+            ];
+          } else {
+            peerRecords.add(
+              ProfileKeyRecord(
+                ownerId: protocolUuidBytes(owner),
+                version: keyRow.profileVersion,
+                key: keyRow.keyBytes,
+                scope: ProfileKeyScope.own,
+                audience: const [],
+              ),
+            );
+          }
+        }
+        final profileRecords = [...ownRecord, ...peerRecords];
+        for (
+          var start = 0;
+          start < profileRecords.length;
+          start += ProfileProtocolV1.maxRecords
+        ) {
+          final end = (start + ProfileProtocolV1.maxRecords).clamp(
+            0,
+            profileRecords.length,
+          );
+          final encodedKeys = await profileCodec.encodeProfileKeyBatch(
+            profileRecords.sublist(start, end),
+          );
+          if (encodedKeys case FailureResult(:final failure)) {
+            return Result<void>.failure(failure);
+          }
+          batches.add((encodedKeys as Success<Uint8List>).value);
+        }
       }
       final saved = await _savePendingControl(row: row, exactControl: exact);
       if (saved case FailureResult<void>()) return saved;

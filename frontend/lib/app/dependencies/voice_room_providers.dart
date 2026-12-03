@@ -182,18 +182,30 @@ final roomUseCasesProvider = FutureProvider<RoomUseCases>((ref) async {
   final crypto = await ref.watch(roomControlCryptoProvider(scope).future);
   final clock = ref.watch(timeSourceProvider);
   final identity = NativeRoomIdentity(ref.watch(applicationProtocolProvider));
+  final container = ref.container;
+  Future<void> grantAddedMembers(Iterable<String> userIds) async {
+    final distribution = await container.read(
+      durableProfileKeyDistributionProvider(scope).future,
+    );
+    for (final peerId in userIds) {
+      await distribution.grantCurrentKeyToPeerIfEligible(peerId);
+    }
+  }
+
   return RoomUseCases(
     create: CreateRoom(
       repository: repository,
       crypto: crypto,
       identity: identity,
       clock: clock,
+      onMembersAdded: grantAddedMembers,
     ),
     mutate: MutateRoom(
       repository: repository,
       crypto: crypto,
       identity: identity,
       clock: clock,
+      onMembersAdded: grantAddedMembers,
     ),
   );
 });

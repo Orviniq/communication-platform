@@ -1,13 +1,22 @@
+import 'dart:collection';
+import 'dart:convert';
+
+import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
+import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
 import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
+import 'package:communication_platform/features/groups/domain/group_model.dart';
+import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
     hide BlockedPeers, CarriedOverConfirmations, ContactEntries;
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
@@ -16,9 +25,16 @@ import 'package:communication_platform/features/pairwise/application/ports/pairw
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_volatile_store.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
 import 'package:communication_platform/features/server_config/application/server_config_snapshot.dart';
+import 'package:communication_platform/features/synchronization/domain/history_transfer_model.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/held_inbox_rows.dart';
+import 'package:communication_platform/features/voice/domain/room_model.dart';
+import 'package:communication_platform/features/voice/infrastructure/drift_room_repository.dart';
 import 'package:drift/drift.dart';
+
+final Uint8List _terminalHistoryManifest = Uint8List.fromList(
+  utf8.encode('opaque-transfer-terminal-v1'),
+);
 
 final class DriftPairwiseTransportStore
     implements PairwiseTransportStore, PairwiseVolatileStore {
@@ -26,6 +42,8 @@ final class DriftPairwiseTransportStore
     this.database, {
     this.config = const FixedServerConfig.fallback(),
     this.identityCrypto,
+    this.contactControlCrypto,
+    this.applicationProtocol,
     this.clock,
     this.maximumOutboxTargets = 50000,
     this.maximumReplayMarkers = 50000,
@@ -45,7 +63,13 @@ final class DriftPairwiseTransportStore
   /// refuse with `400 bad_bucket`, so it must not reach the outbox.
   final ServerConfigSnapshot config;
   final IdentityCryptoPort? identityCrypto;
+  final ContactControlCryptoPort? contactControlCrypto;
+  final ApplicationProtocolPort? applicationProtocol;
   final TimeSource? clock;
+
+  static const String pendingProfileRefreshPrefix = 'profile.pending_refresh.';
+  static const String pendingUnknownRotationKey =
+      'profile.pending_rotation_unknown';
 
   static const int maximumSkippedKeysPerSession = 2000;
   static const int maximumSkippedKeysPerAccount = 20000;
@@ -79,6 +103,73 @@ final class DriftPairwiseTransportStore
               ..where((row) => row.secretId.equals(_deviceStateSecretId)))
             .getSingleOrNull();
     return secret?.wrappedCiphertextOrOpaqueHandle;
+  }
+
+  Future<({int profileVersion, Uint8List keyBytes})?> readProfileKeyRecord(
+    String ownerUserId,
+  ) async {
+    final row =
+        await (database.select(database.profileKeys)..where(
+              (item) => item.ownerUserId.equals(ownerUserId.toLowerCase()),
+            ))
+            .getSingleOrNull();
+    if (row == null) {
+      return null;
+    }
+    return (
+      profileVersion: row.profileVersion,
+      keyBytes: Uint8List.fromList(row.keyBytes),
+    );
+  }
+
+  Future<bool> hasActiveInboundHistoryTransferFrom(
+    String sourceDeviceId, {
+    required String localDeviceId,
+  }) async {
+    final rows =
+        await (database.select(database.historyTransfers)..where(
+              (row) =>
+                  row.direction.equals(0) &
+                  row.sourceDeviceId.equals(sourceDeviceId.toLowerCase()) &
+                  row.targetDeviceId.equals(localDeviceId.toLowerCase()),
+            ))
+            .get();
+    return rows.any(
+      (row) =>
+          row.state != HistoryTransferState.noSource.index &&
+          !_bytesEqual(row.manifestCiphertext, _terminalHistoryManifest),
+    );
+  }
+
+  Future<bool> isActiveGroupOrRoomCoMember({
+    required String groupOrRoomId,
+    required String currentUserId,
+    required String senderUserId,
+  }) async {
+    final normalizedId = groupOrRoomId.toLowerCase();
+    final own = currentUserId.toLowerCase();
+    final sender = senderUserId.toLowerCase();
+    final groupResult = await DriftGroupRepository(
+      database,
+    ).readStoredGroup(normalizedId);
+    if (groupResult case Success(:final value?)) {
+      if (value.lifecycle == GroupLifecycle.active &&
+          value.member(own)?.isActive == true &&
+          value.member(sender)?.isActive == true) {
+        return true;
+      }
+    }
+    final roomResult = await DriftRoomRepository(
+      database,
+    ).readStoredRoom(normalizedId);
+    if (roomResult case Success(:final value?)) {
+      if (value.lifecycle == RoomLifecycle.active &&
+          value.member(own)?.isActive == true &&
+          value.member(sender)?.isActive == true) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @override
@@ -890,6 +981,7 @@ final class DriftPairwiseTransportStore
             break;
         }
         await _commitDeviceControl(commit);
+        await _commitProfilePublishPlan(commit);
         await additionalCommit?.call();
         await (database.update(
           database.inboxEnvelopes,
@@ -906,6 +998,10 @@ final class DriftPairwiseTransportStore
     } on _PairwiseReplay {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.integrityCheckFailed),
+      );
+    } on _PairwiseUnauthenticated {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.unauthenticatedInput),
       );
     } on _PairwiseDeviceStateHeld {
       // Nothing about the envelope is wrong: the plan completes or is resumed
@@ -1215,6 +1311,7 @@ final class DriftPairwiseTransportStore
           database.historyTransfers,
         )..where((row) => row.transferId.equals(transferId))).write(
           HistoryTransfersCompanion(
+            manifestCiphertext: Value(_terminalHistoryManifest),
             state: const Value(7),
             updatedAt: Value(DateTime.now().toUtc()),
           ),
@@ -1236,6 +1333,7 @@ final class DriftPairwiseTransportStore
           database.historyTransfers,
         )..where((row) => row.transferId.equals(transferId))).write(
           HistoryTransfersCompanion(
+            manifestCiphertext: Value(_terminalHistoryManifest),
             state: Value(
               reason == HistoryUnavailableReason.sourcePartial ? 3 : 4,
             ),
@@ -1243,6 +1341,370 @@ final class DriftPairwiseTransportStore
           ),
         );
     }
+  }
+
+  Future<void> _commitProfilePublishPlan(PairwiseReceiveCommit commit) async {
+    final plan = commit.profilePublishPlan;
+    if (plan == null) {
+      return;
+    }
+    if (plan.entries.isEmpty) {
+      if (!commit.discardOpenedPayload) {
+        throw const _PairwiseIntegrity();
+      }
+      return;
+    }
+    final ownUserId = plan.ownUserId.toLowerCase();
+    final senderUserId = plan.senderUserId.toLowerCase();
+    final isOwnSender = senderUserId == ownUserId;
+    for (final entry in plan.entries) {
+      switch (entry.scope) {
+        case ProfileKeyScope.own:
+          if (!isOwnSender) {
+            throw const _PairwiseUnauthenticated();
+          }
+          if (entry.ownerUserId != ownUserId &&
+              !await hasActiveInboundHistoryTransferFrom(
+                plan.senderDeviceId,
+                localDeviceId: commit.sessionTransition.localDeviceId,
+              )) {
+            throw const _PairwiseUnauthenticated();
+          }
+        case ProfileKeyScope.direct:
+        case ProfileKeyScope.groupOrRoom:
+          if (isOwnSender ||
+              entry.ownerUserId != senderUserId ||
+              entry.audienceUserIds.isNotEmpty) {
+            throw const _PairwiseUnauthenticated();
+          }
+      }
+      final existing =
+          await (database.select(database.profileKeys)
+                ..where((row) => row.ownerUserId.equals(entry.ownerUserId)))
+              .getSingleOrNull();
+      if (existing != null) {
+        if (entry.profileVersion < existing.profileVersion) {
+          continue;
+        }
+        if (entry.profileVersion == existing.profileVersion) {
+          if (_bytesEqual(existing.keyBytes, entry.keyBytes)) {
+            continue;
+          }
+          throw const _PairwiseUnauthenticated();
+        }
+      }
+
+      if (entry.scope == ProfileKeyScope.own &&
+          entry.ownerUserId == ownUserId) {
+        await _admitOwnScopeZeroKey(
+          commit: commit,
+          plan: plan,
+          entry: entry,
+          ownUserId: ownUserId,
+        );
+      } else {
+        await database
+            .into(database.profileKeys)
+            .insertOnConflictUpdate(
+              ProfileKeysCompanion.insert(
+                ownerUserId: entry.ownerUserId,
+                profileVersion: entry.profileVersion,
+                keyBytes: entry.keyBytes,
+              ),
+            );
+        await _queuePeerProfileRefreshInsideTransaction(
+          ownerUserId: entry.ownerUserId,
+          profileVersion: entry.profileVersion,
+          scheduledAtUtcMs: plan.receivedAtUtcMs,
+        );
+      }
+    }
+  }
+
+  Future<void> _admitOwnScopeZeroKey({
+    required PairwiseReceiveCommit commit,
+    required ProfilePublishCommitPlan plan,
+    required AdmittedProfileKeyEntry entry,
+    required String ownUserId,
+  }) async {
+    final blockedRows = {
+      for (final row in await database.select(database.blockedPeers).get())
+        if (row.blocked) row.userId.toLowerCase(): row,
+    };
+    final removedRows = {
+      for (final row in await database.select(database.contactEntries).get())
+        if (row.state != 1) row.userId.toLowerCase(): row,
+    };
+    final activeCoMembers = {
+      for (final id in await database.readActiveCoMemberIds(ownUserId))
+        id.toLowerCase(),
+    };
+    final routesResult = await computeEligibleAudience(
+      ownUserId,
+      blockedUserIds: blockedRows.keys.toSet(),
+    );
+    final routes = switch (routesResult) {
+      Success(:final value) => value,
+      FailureResult() => throw const _PairwiseIntegrity(),
+    };
+
+    final contradictedPeers = <String>{};
+    final blockReconcile = <BlockedPeerRecord>[];
+    final contactReconcile = <ContactEntryRecord>[];
+    final seenPeers = <String>{};
+    for (final rawPeer in entry.audienceUserIds) {
+      final peer = rawPeer.toLowerCase();
+      if (peer == ownUserId || !seenPeers.add(peer)) {
+        continue;
+      }
+      final blocked = blockedRows[peer];
+      final removed = removedRows[peer];
+      final removedWithoutRoster =
+          removed != null && !activeCoMembers.contains(peer);
+      if (blocked == null && !removedWithoutRoster) {
+        continue;
+      }
+      contradictedPeers.add(peer);
+      if (blocked != null) {
+        blockReconcile.add(
+          BlockedPeerRecord(
+            targetUserId: protocolUuidBytes(peer),
+            revision: blocked.revision,
+            authorDeviceId: protocolUuidBytes(blocked.authorDeviceId),
+            blocked: true,
+          ),
+        );
+      }
+      if (removedWithoutRoster) {
+        contactReconcile.add(
+          ContactEntryRecord(
+            targetUserId: protocolUuidBytes(peer),
+            revision: removed.revision,
+            authorDeviceId: protocolUuidBytes(removed.authorDeviceId),
+            present: false,
+          ),
+        );
+      }
+    }
+
+    final granted = SplayTreeMap<String, String?>();
+    for (final peer in seenPeers) {
+      if (!contradictedPeers.contains(peer) && routes.containsKey(peer)) {
+        granted[peer] = routes[peer];
+      }
+    }
+    await database
+        .into(database.profileKeys)
+        .insertOnConflictUpdate(
+          ProfileKeysCompanion.insert(
+            ownerUserId: ownUserId,
+            profileVersion: entry.profileVersion,
+            keyBytes: entry.keyBytes,
+            grantedRoutes: Value(jsonEncode(granted)),
+          ),
+        );
+
+    if (contradictedPeers.isEmpty) {
+      return;
+    }
+
+    await _stageConvergenceControlInsideTransaction(
+      ownUserId: ownUserId,
+      localDeviceId: commit.sessionTransition.localDeviceId,
+      blocks: blockReconcile,
+      contacts: contactReconcile,
+    );
+
+    final todayUtcDay = MutualVerificationPolicy.utcDayOf(
+      DateTime.fromMillisecondsSinceEpoch(plan.receivedAtUtcMs, isUtc: true),
+    );
+    final head = await database
+        .select(database.ownProfileStates)
+        .getSingleOrNull();
+    final previousCount = (head?.convergenceUtcDay == todayUtcDay)
+        ? (head?.convergenceCount ?? 0)
+        : 0;
+    final shouldRotate = previousCount < 4;
+    final nextCount = shouldRotate ? previousCount + 1 : 4;
+    if (head != null) {
+      await (database.update(
+        database.ownProfileStates,
+      )..where((row) => row.singletonId.equals(head.singletonId))).write(
+        OwnProfileStatesCompanion(
+          convergenceUtcDay: Value(todayUtcDay),
+          convergenceCount: Value(nextCount),
+          pendingRotation: Value(shouldRotate || head.pendingRotation),
+          pendingTargetVersion: Value(
+            shouldRotate ? entry.profileVersion + 1 : head.pendingTargetVersion,
+          ),
+        ),
+      );
+    } else {
+      await database
+          .into(database.ownProfileStates)
+          .insert(
+            OwnProfileStatesCompanion.insert(
+              singletonId: const Value(1),
+              profileVersion: entry.profileVersion,
+              recordHash: Uint8List(32),
+              displayName: '',
+              avatarSeed: 0,
+              convergenceUtcDay: Value(todayUtcDay),
+              convergenceCount: Value(nextCount),
+              pendingRotation: Value(shouldRotate),
+              pendingTargetVersion: Value(
+                shouldRotate ? entry.profileVersion + 1 : null,
+              ),
+            ),
+          );
+    }
+  }
+
+  Future<Result<Map<String, String?>>> computeEligibleAudience(
+    String ownUserId, {
+    ContactLocalPort? contacts,
+    Set<String>? blockedUserIds,
+  }) async {
+    try {
+      final owner = ownUserId.toLowerCase();
+      final blocked =
+          blockedUserIds ??
+          {
+            for (final row
+                in await database.select(database.blockedPeers).get())
+              if (row.blocked) row.userId.toLowerCase(),
+          };
+      final contactRepo =
+          contacts ??
+          DriftContactRepository(
+            database,
+            crypto: identityCrypto,
+            clock: clock?.now,
+          );
+      final routes = SplayTreeMap<String, String?>();
+      for (final entry in await (database.select(
+        database.contactEntries,
+      )..where((row) => row.state.equals(1))).get()) {
+        final peer = entry.userId.toLowerCase();
+        if (peer != owner &&
+            !blocked.contains(peer) &&
+            await contactRepo.readDirectConversationTrustState(peer) ==
+                DirectConversationTrustState.mutual) {
+          routes[peer] = null;
+        }
+      }
+      void addRoster(String id, Iterable<String> members) {
+        if (!members.contains(owner)) return;
+        for (final rawPeer in members) {
+          final peer = rawPeer.toLowerCase();
+          if (peer == owner || blocked.contains(peer)) continue;
+          final previous = routes[peer];
+          if (!routes.containsKey(peer) ||
+              (previous != null && id.compareTo(previous) < 0)) {
+            routes[peer] = id;
+          }
+        }
+      }
+
+      final groups = DriftGroupRepository(database);
+      for (final row in await database.select(database.groupStates).get()) {
+        final groupResult = await groups.readGroup(row.groupId);
+        if (groupResult case FailureResult(:final failure)) {
+          return Result.failure(failure);
+        }
+        final group = (groupResult as Success<GroupState?>).value;
+        if (group != null && group.lifecycle == GroupLifecycle.active) {
+          addRoster(
+            group.groupId,
+            group.activeMembers.map((member) => member.userId.toLowerCase()),
+          );
+        }
+      }
+      final rooms = DriftRoomRepository(database);
+      for (final row in await database.select(database.roomStates).get()) {
+        final roomResult = await rooms.readRoom(row.roomId);
+        if (roomResult case FailureResult(:final failure)) {
+          return Result.failure(failure);
+        }
+        final room = (roomResult as Success<RoomState?>).value;
+        if (room != null && room.lifecycle == RoomLifecycle.active) {
+          addRoster(
+            room.roomId,
+            room.activeMembers.map((member) => member.userId.toLowerCase()),
+          );
+        }
+      }
+      return Result.success(routes);
+    } on Exception {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
+
+  Future<void> _stageConvergenceControlInsideTransaction({
+    required String ownUserId,
+    required String localDeviceId,
+    required List<BlockedPeerRecord> blocks,
+    required List<ContactEntryRecord> contacts,
+  }) async {
+    final encoder = contactControlCrypto;
+    final protocol = applicationProtocol;
+    if (encoder == null || protocol == null) {
+      return;
+    }
+    final payloads = <ContactControlPayload>[
+      ...contactControlBatches(blocks, BlockedPeers.new),
+      ...contactControlBatches(contacts, ContactEntries.new),
+    ];
+    for (final payload in payloads) {
+      final encoded = await encoder.encodeContactControl(payload);
+      final eventBytes = await protocol.generateEventId();
+      if (encoded case Success(
+        value: final bytes,
+      ) when eventBytes is Success<Uint8List>) {
+        await stageOwnControlInsideTransaction(
+          eventId: protocolBytesToHex(eventBytes.value),
+          currentUserId: ownUserId,
+          currentDeviceId: localDeviceId,
+          bytes: bytes,
+        );
+      } else {
+        throw const _PairwiseIntegrity();
+      }
+    }
+  }
+
+  Future<void> _queuePeerProfileRefreshInsideTransaction({
+    required String ownerUserId,
+    required int profileVersion,
+    required int scheduledAtUtcMs,
+  }) async {
+    final key = '$pendingProfileRefreshPrefix${ownerUserId.toLowerCase()}';
+    final existing = await (database.select(
+      database.localPreferences,
+    )..where((row) => row.preferenceKey.equals(key))).getSingleOrNull();
+    if (existing != null && existing.valueVersion > profileVersion) {
+      return;
+    }
+    final payload = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'version': profileVersion,
+          'attempts': 0,
+          'next_retry_ms': scheduledAtUtcMs,
+        }),
+      ),
+    );
+    await database
+        .into(database.localPreferences)
+        .insertOnConflictUpdate(
+          LocalPreferencesCompanion.insert(
+            preferenceKey: key,
+            valueCiphertext: payload,
+            valueVersion: profileVersion,
+          ),
+        );
   }
 
   @override
@@ -1963,6 +2425,20 @@ SELECT
         !(application != null && unsupported != null) &&
         (commit.deviceControlEvent == null ||
             (application == null && unsupported == null)) &&
+        (commit.profilePublishPlan == null ||
+            (application == null &&
+                unsupported == null &&
+                commit.deviceControlEvent == null &&
+                commit.contactControl == null &&
+                commit.contactControlPlan == null &&
+                _isUuid(commit.profilePublishPlan!.ownUserId) &&
+                commit.profilePublishPlan!.entries.every(
+                  (entry) =>
+                      _isUuid(entry.ownerUserId) &&
+                      entry.profileVersion > 0 &&
+                      entry.keyBytes.length == 32 &&
+                      entry.audienceUserIds.every(_isUuid),
+                ))) &&
         (commit.historyApplicationEvents.isEmpty ||
             (commit.deviceControlEvent is HistoryTransferBatchEvent &&
                 commit.historyApplicationEvents.length ==
@@ -2194,6 +2670,10 @@ final class _PairwiseReplay implements Exception {
 
 final class _PairwiseIntegrity implements Exception {
   const _PairwiseIntegrity();
+}
+
+final class _PairwiseUnauthenticated implements Exception {
+  const _PairwiseUnauthenticated();
 }
 
 bool _bytesEqual(List<int> left, List<int> right) {

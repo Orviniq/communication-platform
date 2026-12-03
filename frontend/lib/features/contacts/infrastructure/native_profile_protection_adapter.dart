@@ -29,14 +29,30 @@ final class NativeProfileProtectionAdapter implements ProfileProtectionPort {
     required String authorUserId,
     required String authorDeviceId,
     required int revision,
+    Uint8List? previousHash,
   }) async {
     final db = transport.database;
     try {
-      final head = await db.select(db.ownProfileStates).getSingleOrNull();
-      if (revision != (head?.profileVersion ?? 0) + 1) {
-        return const Result.failure(
-          SecurityFailure(SecurityFailureKind.policyBlocked),
-        );
+      final Uint8List resolvedPreviousHash;
+      if (previousHash != null) {
+        if (previousHash.length != 32 ||
+            revision < 1 ||
+            (revision == 1 && previousHash.any((byte) => byte != 0)) ||
+            (revision > 1 && previousHash.every((byte) => byte == 0))) {
+          return const Result.failure(
+            SecurityFailure(SecurityFailureKind.policyBlocked),
+          );
+        }
+        resolvedPreviousHash = Uint8List.fromList(previousHash);
+      } else {
+        final head = await db.select(db.ownProfileStates).getSingleOrNull();
+        if (revision != (head?.profileVersion ?? 0) + 1 ||
+            (head != null && head.recordHash.every((byte) => byte == 0))) {
+          return const Result.failure(
+            SecurityFailure(SecurityFailureKind.policyBlocked),
+          );
+        }
+        resolvedPreviousHash = head?.recordHash ?? Uint8List(32);
       }
       final package = await transport.readLocalDevicePackage();
       if (package == null) {
@@ -49,7 +65,7 @@ final class NativeProfileProtectionAdapter implements ProfileProtectionPort {
         ownerId: protocolUuidBytes(authorUserId),
         deviceId: protocolUuidBytes(authorDeviceId),
         version: revision,
-        previousHash: head?.recordHash ?? Uint8List(32),
+        previousHash: resolvedPreviousHash,
         displayName: profile.trimmedName,
         avatarSeed: profile.avatarSeed,
       );
@@ -99,6 +115,7 @@ final class NativeProfileProtectionAdapter implements ProfileProtectionPort {
             authorUserId: protocolUuidString(value.ownerId),
             authorDeviceId: protocolUuidString(value.deviceId),
             revision: value.version,
+            recordHash: Uint8List.fromList(value.recordHash),
           ),
         ),
       );

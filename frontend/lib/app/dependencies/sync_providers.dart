@@ -39,6 +39,7 @@ import 'package:communication_platform/features/synchronization/infrastructure/d
 import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/history_transfer_coordinator.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/pairwise_opaque_envelope_inspector.dart';
+import 'package:communication_platform/features/synchronization/infrastructure/profile_post_inbox_work.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/stale_device_refresh_adapter.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/sync_platform_adapters.dart';
 import 'package:communication_platform/features/voice/application/room_outbound_dispatcher.dart';
@@ -139,11 +140,16 @@ final durableSyncEngineProvider =
       );
       final grants = profileKeys.watchGrants().listen((_) {});
       ref.onDispose(grants.cancel);
+      final profileService = await ref.watch(
+        durableProfileServiceProvider(scope).future,
+      );
       final store = DriftSyncStore(
         database,
         mayDeliverProfileKey: profileKeys.mayDeliver,
         config: ref.watch(serverConfigSnapshotProvider),
         identityCrypto: ref.watch(identityCryptoProvider),
+        contactControlCrypto: ref.watch(contactControlCryptoProvider),
+        applicationProtocol: ref.watch(applicationProtocolProvider),
         clock: ref.watch(timeSourceProvider),
         verificationObserver: authentication.verificationObserver,
       );
@@ -161,6 +167,7 @@ final durableSyncEngineProvider =
         controlCrypto: ref.watch(deviceControlCryptoProvider),
         contactCrypto: ref.watch(contactControlCryptoProvider),
         identityCrypto: ref.watch(identityCryptoProvider),
+        profileCrypto: ref.watch(profileCryptoProvider),
         fanout: await ref.watch(
           pairwiseFanoutCoordinatorProvider((
             userId: scope.userId,
@@ -177,6 +184,8 @@ final durableSyncEngineProvider =
           database,
           config: ref.watch(serverConfigSnapshotProvider),
           identityCrypto: ref.watch(identityCryptoProvider),
+          contactControlCrypto: ref.watch(contactControlCryptoProvider),
+          applicationProtocol: ref.watch(applicationProtocolProvider),
           clock: ref.watch(timeSourceProvider),
         ),
         liveDevices: ContactPairwiseLiveDeviceResolverAdapter(
@@ -187,6 +196,7 @@ final durableSyncEngineProvider =
         applicationProtocol: ref.watch(applicationProtocolProvider),
         deviceControlCrypto: ref.watch(deviceControlCryptoProvider),
         contactControlCrypto: ref.watch(contactControlCryptoProvider),
+        profileCrypto: ref.watch(profileCryptoProvider),
         isBlocked: (userId) async =>
             (await contacts.readBlockedPeer(userId))?.blocked ?? false,
         contacts: contacts,
@@ -317,6 +327,12 @@ final durableSyncEngineProvider =
           _MutualTrustMigrationWork(mutualMigration),
           _ContactNoticePostInboxWork(authentication, store),
           HistoryTransferPostInboxWork(historyTransfer),
+          ProfilePostInboxWork(
+            store: store,
+            profileService: profileService,
+            rotationState: profileKeys,
+            clock: ref.watch(timeSourceProvider),
+          ),
           // Last, so that nothing this device owes somebody else can stand in
           // front of work it owes itself.
           DeviceLogGossipPostInboxWork(owedGossip),

@@ -4,6 +4,19 @@ abstract final class ProfileProtocolV1 {
   static const bucketBytes = 1024;
   static const maxRevision = 0x7fffffff;
   static const maxRecords = 256;
+  static const kindProfilePublish = 5;
+
+  static const _magic = [0x43, 0x50, 0x43, 0x54, 0x56, 0x30, 0x30, 0x31];
+
+  static bool matches(List<int> bytes) {
+    if (bytes.length < _magic.length + 1 || bytes[8] != kindProfilePublish) {
+      return false;
+    }
+    for (var index = 0; index < _magic.length; index++) {
+      if (bytes[index] != _magic[index]) return false;
+    }
+    return true;
+  }
 
   // ADR-107 fixes the trim set across Dart SDKs and native platforms.
   static const _trimChars =

@@ -14,6 +14,8 @@ import 'package:communication_platform/features/contacts/infrastructure/dio_cont
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_sync.dart';
 import 'package:communication_platform/features/contacts/infrastructure/fake_profile_ports.dart';
+import 'package:communication_platform/features/contacts/infrastructure/native_profile_protection_adapter.dart';
+import 'package:communication_platform/features/contacts/infrastructure/pairwise_profile_key_distribution_adapter.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/pairwise_verification_notice_dispatcher.dart';
@@ -63,17 +65,76 @@ final contactSyncProvider =
       );
     });
 
+final durableProfileKeyDistributionProvider =
+    FutureProvider.family<
+      PairwiseProfileKeyDistributionAdapter,
+      ContactAccountScope
+    >((ref, scope) async {
+      final local = await ref.watch(contactLocalProvider.future);
+      final sync = await ref.watch(contactSyncProvider(scope).future);
+      return PairwiseProfileKeyDistributionAdapter(
+        transport: sync.transport,
+        contacts: local,
+        crypto: ref.watch(profileCryptoProvider),
+        protocol: ref.watch(applicationProtocolProvider),
+        ownUserId: scope.userId,
+        deviceId: scope.deviceId,
+      );
+    });
+
+final durableProfileServiceProvider =
+    FutureProvider.family<ProfileService, ContactAccountScope>((
+      ref,
+      scope,
+    ) async {
+      final local = await ref.watch(contactLocalProvider.future);
+      final sync = await ref.watch(contactSyncProvider(scope).future);
+      final authentication = await ref.watch(
+        peerAuthenticationServiceProvider.future,
+      );
+      final keyDistribution = await ref.watch(
+        durableProfileKeyDistributionProvider(scope).future,
+      );
+      return ProfileService(
+        remote: ref.watch(contactRemoteProvider),
+        local: local,
+        authentication: authentication,
+        protection: NativeProfileProtectionAdapter(
+          crypto: ref.watch(profileCryptoProvider),
+          transport: sync.transport,
+          maxDevicesPerUser: ref
+              .watch(serverConfigSnapshotProvider)
+              .current
+              .maxDevicesPerUser,
+        ),
+        keyDistribution: keyDistribution,
+      );
+    });
+
 final contactManagementProvider =
     FutureProvider.family<ContactManagementService, ContactAccountScope>((
       ref,
       scope,
     ) async {
       final local = await ref.watch(contactLocalProvider.future);
+      final container = ref.container;
       return ContactManagementService(
         local: local,
         sync: await ref.watch(contactSyncProvider(scope).future),
         userId: scope.userId,
         deviceId: scope.deviceId,
+        onAudienceRevoked: () async {
+          final service = await container.read(
+            durableProfileServiceProvider(scope).future,
+          );
+          return service.rotateOwn();
+        },
+        onPeerEligible: (peerUserId) async {
+          final distribution = await container.read(
+            durableProfileKeyDistributionProvider(scope).future,
+          );
+          return distribution.grantCurrentKeyToPeerIfEligible(peerUserId);
+        },
       );
     });
 
@@ -198,6 +259,18 @@ peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
         ),
         clock: ref.watch(timeSourceProvider),
       ),
+      onMutualCompleted: (peerUserId) async {
+        final identity = await local.readLocalIdentity();
+        if (identity case Success(:final value)) {
+          final distribution = await container.read(
+            durableProfileKeyDistributionProvider((
+              userId: value.userId,
+              deviceId: value.deviceId,
+            )).future,
+          );
+          await distribution.grantCurrentKeyToPeerIfEligible(peerUserId);
+        }
+      },
       controlCrypto: ref.watch(contactControlCryptoProvider),
       applicationProtocol: ref.watch(applicationProtocolProvider),
       noticeDispatch: PairwiseVerificationNoticeDispatcher(

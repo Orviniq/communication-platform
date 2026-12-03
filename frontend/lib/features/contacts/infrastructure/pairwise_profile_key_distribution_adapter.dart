@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:convert';
 
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
@@ -9,21 +8,17 @@ import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
-import 'package:communication_platform/features/groups/domain/group_model.dart';
-import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
-import 'package:communication_platform/features/voice/domain/room_model.dart';
-import 'package:communication_platform/features/voice/infrastructure/drift_room_repository.dart';
 import 'package:drift/drift.dart';
 
 /// The own-device delivery is implicit. External routes are sorted by UUID.
 /// A null roster denotes a direct grant, otherwise the value is its scope-2 ID.
 final class PairwiseProfileKeyDistributionAdapter
-    implements ProfileKeyDistributionPort {
+    implements ProfileKeyDistributionPort, ProfileRotationStatePort {
   const PairwiseProfileKeyDistributionAdapter({
     required this.transport,
     required this.contacts,
@@ -50,48 +45,9 @@ final class PairwiseProfileKeyDistributionAdapter
         SecurityFailure(SecurityFailureKind.policyBlocked),
       );
     }
-    final blocked = {
-      for (final row in await db.select(db.blockedPeers).get())
-        if (row.blocked) row.userId,
-    };
-    final routes = SplayTreeMap<String, String?>();
-    for (final entry in await (db.select(
-      db.contactEntries,
-    )..where((c) => c.state.equals(1))).get()) {
-      if (entry.userId != owner &&
-          !blocked.contains(entry.userId) &&
-          await contacts.readDirectConversationTrustState(entry.userId) ==
-              DirectConversationTrustState.mutual) {
-        routes[entry.userId] = null;
-      }
-    }
-    void addRoster(String id, Iterable<String> members) {
-      if (!members.contains(owner)) return;
-      for (final peer in members) {
-        if (peer == owner || blocked.contains(peer)) continue;
-        final previous = routes[peer];
-        if (!routes.containsKey(peer) ||
-            (previous != null && id.compareTo(previous) < 0)) {
-          routes[peer] = id;
-        }
-      }
-    }
-
-    final groups = DriftGroupRepository(db);
-    for (final row in await db.select(db.groupStates).get()) {
-      final group = _value(await groups.readGroup(row.groupId));
-      if (group != null && group.lifecycle == GroupLifecycle.active) {
-        addRoster(group.groupId, group.activeMembers.map((m) => m.userId));
-      }
-    }
-    final rooms = DriftRoomRepository(db);
-    for (final row in await db.select(db.roomStates).get()) {
-      final room = _value(await rooms.readRoom(row.roomId));
-      if (room != null && room.lifecycle == RoomLifecycle.active) {
-        addRoster(room.roomId, room.activeMembers.map((m) => m.userId));
-      }
-    }
-    return routes;
+    return _value(
+      await transport.computeEligibleAudience(owner, contacts: contacts),
+    );
   }
 
   @override
@@ -113,6 +69,9 @@ final class PairwiseProfileKeyDistributionAdapter
         ValidationFailure(ValidationFailureKind.conflict),
       );
     }
+    final existingState = await db
+        .select(db.ownProfileStates)
+        .getSingleOrNull();
     await db
         .into(db.profileKeys)
         .insertOnConflictUpdate(
@@ -132,8 +91,18 @@ final class PairwiseProfileKeyDistributionAdapter
             recordHash: recordHash,
             displayName: draft.trimmedName,
             avatarSeed: draft.avatarSeed,
+            convergenceUtcDay: Value(existingState?.convergenceUtcDay),
+            convergenceCount: Value(existingState?.convergenceCount ?? 0),
+            pendingRotation: const Value(false),
+            pendingTargetVersion: const Value(null),
           ),
         );
+    await (db.delete(db.localPreferences)..where(
+          (row) => row.preferenceKey.equals(
+            DriftPairwiseTransportStore.pendingUnknownRotationKey,
+          ),
+        ))
+        .go();
     await _stage(ownUserId, profileVersion, key.bytes, routes);
     for (final peer in routes.keys) {
       await _stage(peer, profileVersion, key.bytes, routes);
@@ -163,8 +132,105 @@ final class PairwiseProfileKeyDistributionAdapter
     }
   }
 
+  @override
   Future<Result<void>> grantCurrentKeyToPeerIfEligible(String peerUserId) =>
       _reconcile(peerUserId.toLowerCase());
+
+  @override
+  Future<Result<void>> reconcileGrants() => _reconcile();
+
+  @override
+  Future<Result<void>> markPendingRotation({int? targetVersion}) =>
+      _atomic(() async {
+        final head = await db.select(db.ownProfileStates).getSingleOrNull();
+        if (head != null) {
+          await (db.update(
+            db.ownProfileStates,
+          )..where((row) => row.singletonId.equals(head.singletonId))).write(
+            OwnProfileStatesCompanion(
+              pendingRotation: const Value(true),
+              pendingTargetVersion: Value(
+                targetVersion ??
+                    head.pendingTargetVersion ??
+                    (head.profileVersion + 1),
+              ),
+            ),
+          );
+          return;
+        }
+        final ownKey = await _key(ownUserId);
+        if (ownKey != null) {
+          await db
+              .into(db.ownProfileStates)
+              .insertOnConflictUpdate(
+                OwnProfileStatesCompanion.insert(
+                  singletonId: const Value(1),
+                  profileVersion: ownKey.profileVersion,
+                  recordHash: Uint8List(32),
+                  displayName: '',
+                  avatarSeed: 0,
+                  pendingRotation: const Value(true),
+                  pendingTargetVersion: Value(
+                    targetVersion ?? (ownKey.profileVersion + 1),
+                  ),
+                ),
+              );
+          return;
+        }
+        await db
+            .into(db.localPreferences)
+            .insertOnConflictUpdate(
+              LocalPreferencesCompanion.insert(
+                preferenceKey:
+                    DriftPairwiseTransportStore.pendingUnknownRotationKey,
+                valueCiphertext: Uint8List(0),
+                valueVersion: targetVersion ?? 1,
+              ),
+            );
+      });
+
+  @override
+  Future<Result<void>> clearPendingRotation() => _atomic(() async {
+    final head = await db.select(db.ownProfileStates).getSingleOrNull();
+    if (head != null) {
+      await (db.update(
+        db.ownProfileStates,
+      )..where((row) => row.singletonId.equals(head.singletonId))).write(
+        const OwnProfileStatesCompanion(
+          pendingRotation: Value(false),
+          pendingTargetVersion: Value(null),
+        ),
+      );
+    }
+    await (db.delete(db.localPreferences)..where(
+          (row) => row.preferenceKey.equals(
+            DriftPairwiseTransportStore.pendingUnknownRotationKey,
+          ),
+        ))
+        .go();
+  });
+
+  @override
+  Future<Result<bool>> hasPendingRotation() async {
+    try {
+      final head = await db.select(db.ownProfileStates).getSingleOrNull();
+      if (head?.pendingRotation == true) {
+        return const Result.success(true);
+      }
+      final marker =
+          await (db.select(db.localPreferences)..where(
+                (row) => row.preferenceKey.equals(
+                  DriftPairwiseTransportStore.pendingUnknownRotationKey,
+                ),
+              ))
+              .getSingleOrNull();
+      return Result.success(marker != null);
+    } on Exception {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
 
   Future<Result<void>> _reconcile([String? onlyPeer]) => _atomic(() async {
     final key = await _key(ownUserId);

@@ -527,12 +527,14 @@ final class OpenedProfile {
     required this.authorUserId,
     required this.authorDeviceId,
     required this.revision,
+    this.recordHash,
   });
 
   final ProfileDraft draft;
   final String authorUserId;
   final String authorDeviceId;
   final int revision;
+  final Uint8List? recordHash;
 }
 
 /// What `GET /api/v1/users/{user_id}/identity` answered.

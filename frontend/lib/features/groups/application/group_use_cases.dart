@@ -17,6 +17,7 @@ final class CreateGroup {
     required this.identity,
     required this.clock,
     this.stateMachine = const GroupControlStateMachine(),
+    this.onMembersAdded,
   });
 
   final GroupRepositoryPort repository;
@@ -24,6 +25,7 @@ final class CreateGroup {
   final GroupIdentityPort identity;
   final TimeSource clock;
   final GroupControlStateMachine stateMachine;
+  final Future<void> Function(Iterable<String> userIds)? onMembersAdded;
 
   Future<Result<GroupState>> call({
     required String currentUserId,
@@ -88,7 +90,7 @@ final class CreateGroup {
         ValidationFailure(ValidationFailureKind.invalidInput),
       );
     }
-    return _signApplyAndCommit(
+    final committed = await _signApplyAndCommit(
       repository: repository,
       crypto: crypto,
       stateMachine: stateMachine,
@@ -96,6 +98,19 @@ final class CreateGroup {
       event: event,
       localUserId: currentUserId,
     );
+    if (committed case Success(
+      :final value,
+    ) when value.lifecycle == GroupLifecycle.active) {
+      try {
+        await onMembersAdded?.call([
+          for (final member in value.activeMembers)
+            if (member.userId != currentUserId.toLowerCase()) member.userId,
+        ]);
+      } on Object {
+        // Group grant reconciliation runs in sync post-inbox as backup.
+      }
+    }
+    return committed;
   }
 }
 
@@ -110,6 +125,7 @@ final class MutateGroup {
     required this.clock,
     this.stateMachine = const GroupControlStateMachine(),
     this.removalSweep,
+    this.onMembersAdded,
   });
 
   final GroupRepositoryPort repository;
@@ -121,6 +137,7 @@ final class MutateGroup {
   /// Asked once a change that took this account out of the group commits:
   /// the commit deleted the group's history from this phone (ADR-096 D1).
   final GroupRemovalSweepPort? removalSweep;
+  final Future<void> Function(Iterable<String> userIds)? onMembersAdded;
 
   Future<Result<GroupState>> call({
     required String groupId,
@@ -185,6 +202,18 @@ final class MutateGroup {
         when value.lifecycle == GroupLifecycle.left ||
             value.lifecycle == GroupLifecycle.removed) {
       await removalSweep?.sweepAfterGroupRemoval();
+    } else if (committed case Success(:final value)
+        when value.lifecycle == GroupLifecycle.active &&
+            operation is AddGroupMembersOperation) {
+      try {
+        await onMembersAdded?.call([
+          for (final member in operation.members)
+            if (member.userId.toLowerCase() != actorUserId.toLowerCase())
+              member.userId.toLowerCase(),
+        ]);
+      } on Object {
+        // Group grant reconciliation runs in sync post-inbox as backup.
+      }
     }
     return committed;
   }

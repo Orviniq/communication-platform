@@ -6,6 +6,7 @@ import 'package:communication_platform/core/application/ports/contact_control_cr
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/pairwise_session_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/profile_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/application/signal_router.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
@@ -15,6 +16,7 @@ import 'package:communication_platform/core/protocol/identity_protocol_model.dar
 import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart'
     as native;
 import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
@@ -27,6 +29,7 @@ import 'package:communication_platform/features/messaging/domain/conversation_mo
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_orchestration_ports.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_transport_store.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
+import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
 import 'package:communication_platform/features/voice/application/room_inbound_coordinator.dart';
@@ -50,12 +53,16 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     required this.roomInbound,
     required this.heldSessions,
     this.contactControlCrypto,
+    this.profileCrypto,
     this.isBlocked,
     this.contacts,
     this.identityCrypto,
     this.peerIdentityRemote,
     this.ownDeviceVerification,
     this.isAuthorizedGroupContext,
+    this.isActiveGroupOrRoomCoMember,
+    this.isSnapshotSourceDevice,
+    this.readStoredProfileKey,
   });
 
   final String localDeviceId;
@@ -65,6 +72,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
   final ApplicationProtocolPort applicationProtocol;
   final DeviceControlCryptoPort deviceControlCrypto;
   final ContactControlCryptoPort? contactControlCrypto;
+  final ProfileCryptoPort? profileCrypto;
   final Future<bool> Function(String userId)? isBlocked;
   final ContactLocalPort? contacts;
   final IdentityCryptoPort? identityCrypto;
@@ -75,6 +83,16 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     required String senderUserId,
   })?
   isAuthorizedGroupContext;
+  final Future<bool> Function({
+    required String groupOrRoomId,
+    required String senderUserId,
+  })?
+  isActiveGroupOrRoomCoMember;
+  final Future<bool> Function(String senderDeviceId)? isSnapshotSourceDevice;
+  final Future<({int profileVersion, Uint8List keyBytes})?> Function(
+    String ownerUserId,
+  )?
+  readStoredProfileKey;
   final ApplicationConversationResolverPort conversationResolver;
   final String currentUserId;
   final TimeSource clock;
@@ -237,6 +255,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       deviceControlEvent: prepared.deviceControlEvent,
       contactControl: prepared.contactControl,
       contactControlPlan: prepared.contactControlPlan,
+      profilePublishPlan: prepared.profilePublishPlan,
       discardOpenedPayload: prepared.discardOpenedPayload,
       historyApplicationEvents: prepared.historyApplicationEvents,
     );
@@ -533,6 +552,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       deviceControlEvent: prepared.deviceControlEvent,
       contactControl: prepared.contactControl,
       contactControlPlan: prepared.contactControlPlan,
+      profilePublishPlan: prepared.profilePublishPlan,
       discardOpenedPayload: prepared.discardOpenedPayload,
       historyApplicationEvents: prepared.historyApplicationEvents,
     );
@@ -561,6 +581,14 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     required String senderDeviceId,
     required Uint8List openedPayload,
   }) async {
+    if (ProfileProtocolV1.matches(openedPayload)) {
+      return _prepareProfilePublish(
+        envelopeId: envelopeId,
+        senderUserId: senderUserId,
+        senderDeviceId: senderDeviceId,
+        bytes: openedPayload,
+      );
+    }
     if (ContactControlProtocolV1.matches(openedPayload)) {
       return _prepareContactControl(envelopeId, senderUserId, openedPayload);
     }
@@ -652,6 +680,203 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         ),
       },
     );
+  }
+
+  Future<Result<_PreparedApplication>> _prepareProfilePublish({
+    required String envelopeId,
+    required String senderUserId,
+    required String senderDeviceId,
+    required Uint8List bytes,
+  }) async {
+    const refused = SecurityFailure(SecurityFailureKind.unauthenticatedInput);
+    final decoder = profileCrypto;
+    if (decoder == null) {
+      return const Result.failure(
+        UnsupportedProtocolFailure(UnsupportedProtocolFailureKind.capability),
+      );
+    }
+    final decoded = await decoder.decodeProfileKeyBatch(bytes);
+    if (decoded case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    final records = (decoded as Success<List<ProfileKeyRecord>>).value;
+    if (records.isEmpty || records.length > ProfileProtocolV1.maxRecords) {
+      return const Result.failure(refused);
+    }
+
+    final normalizedSender = senderUserId.toLowerCase();
+    final normalizedSenderDevice = senderDeviceId.toLowerCase();
+    final normalizedOwn = currentUserId.toLowerCase();
+    final isOwnSender = normalizedSender == normalizedOwn;
+
+    bool? blocked;
+    bool? snapshotActive;
+    final admitted = <AdmittedProfileKeyEntry>[];
+    final seenInBatch = <String, ({int version, Uint8List key})>{};
+    var anyAdvance = false;
+
+    for (final record in records) {
+      final String ownerId;
+      final List<String> audienceUserIds;
+      try {
+        ownerId = protocolUuidString(record.ownerId);
+        audienceUserIds = [
+          for (final id in record.audience) protocolUuidString(id),
+        ];
+      } on FormatException {
+        return const Result.failure(refused);
+      }
+      if (record.version <= 0 || record.key.length != 32) {
+        return const Result.failure(refused);
+      }
+      final prevInBatch = seenInBatch[ownerId];
+      if (prevInBatch != null) {
+        if (prevInBatch.version == record.version &&
+            !_same(prevInBatch.key, record.key)) {
+          return const Result.failure(refused);
+        }
+        if (record.version > prevInBatch.version) {
+          seenInBatch[ownerId] = (version: record.version, key: record.key);
+        }
+      } else {
+        seenInBatch[ownerId] = (version: record.version, key: record.key);
+      }
+
+      switch (record.scope) {
+        case ProfileKeyScope.own:
+          if (!isOwnSender || record.groupOrRoomId != null) {
+            return const Result.failure(refused);
+          }
+          if (ownerId != normalizedOwn) {
+            if (audienceUserIds.isNotEmpty) {
+              return const Result.failure(refused);
+            }
+            snapshotActive ??= await _isSnapshotSource(normalizedSenderDevice);
+            if (!snapshotActive) {
+              return const Result.failure(refused);
+            }
+          }
+        case ProfileKeyScope.direct:
+          if (isOwnSender ||
+              ownerId != normalizedSender ||
+              audienceUserIds.isNotEmpty ||
+              record.groupOrRoomId != null) {
+            return const Result.failure(refused);
+          }
+          blocked ??= await isBlocked?.call(normalizedSender) ?? false;
+          if (blocked) {
+            return _discardBlocked(envelopeId);
+          }
+          if (!await _isDirectPeerMutual(normalizedSender, blocked: false)) {
+            return _dropAdmission(envelopeId);
+          }
+        case ProfileKeyScope.groupOrRoom:
+          if (isOwnSender ||
+              ownerId != normalizedSender ||
+              audienceUserIds.isNotEmpty ||
+              record.groupOrRoomId == null ||
+              record.groupOrRoomId!.length != 32) {
+            return const Result.failure(refused);
+          }
+          blocked ??= await isBlocked?.call(normalizedSender) ?? false;
+          if (blocked) {
+            return _discardBlocked(envelopeId);
+          }
+          final groupOrRoomId = protocolBytesToHex(record.groupOrRoomId!);
+          if (!await _isActiveCoMember(
+            groupOrRoomId: groupOrRoomId,
+            senderUserId: normalizedSender,
+          )) {
+            return _dropAdmission(envelopeId);
+          }
+      }
+
+      final existingKey = await _readProfileKey(ownerId);
+      if (existingKey != null) {
+        if (record.version == existingKey.profileVersion &&
+            !_same(existingKey.keyBytes, record.key)) {
+          return const Result.failure(refused);
+        }
+        if (record.version > existingKey.profileVersion) {
+          anyAdvance = true;
+        }
+      } else {
+        anyAdvance = true;
+      }
+
+      admitted.add(
+        AdmittedProfileKeyEntry(
+          ownerUserId: ownerId,
+          profileVersion: record.version,
+          keyBytes: record.key,
+          scope: record.scope,
+          audienceUserIds: audienceUserIds,
+        ),
+      );
+    }
+
+    return Result.success(
+      _PreparedApplication(
+        opaqueEventId: 'profile-publish:$envelopeId',
+        discardOpenedPayload: !anyAdvance,
+        profilePublishPlan: ProfilePublishCommitPlan(
+          ownUserId: normalizedOwn,
+          fromSnapshot: snapshotActive == true,
+          senderUserId: normalizedSender,
+          senderDeviceId: normalizedSenderDevice,
+          receivedAtUtcMs: clock.now().toUtc().millisecondsSinceEpoch,
+          entries: admitted,
+        ),
+      ),
+    );
+  }
+
+  Future<bool> _isSnapshotSource(String senderDeviceId) async {
+    final override = isSnapshotSourceDevice;
+    if (override != null) {
+      return override(senderDeviceId);
+    }
+    final activeStore = store;
+    if (activeStore is DriftPairwiseTransportStore) {
+      return activeStore.hasActiveInboundHistoryTransferFrom(
+        senderDeviceId,
+        localDeviceId: localDeviceId,
+      );
+    }
+    return false;
+  }
+
+  Future<bool> _isActiveCoMember({
+    required String groupOrRoomId,
+    required String senderUserId,
+  }) async {
+    final override = isActiveGroupOrRoomCoMember;
+    if (override != null) {
+      return override(groupOrRoomId: groupOrRoomId, senderUserId: senderUserId);
+    }
+    final activeStore = store;
+    if (activeStore is DriftPairwiseTransportStore) {
+      return activeStore.isActiveGroupOrRoomCoMember(
+        groupOrRoomId: groupOrRoomId,
+        currentUserId: currentUserId,
+        senderUserId: senderUserId,
+      );
+    }
+    return false;
+  }
+
+  Future<({int profileVersion, Uint8List keyBytes})?> _readProfileKey(
+    String ownerUserId,
+  ) async {
+    final override = readStoredProfileKey;
+    if (override != null) {
+      return override(ownerUserId);
+    }
+    final activeStore = store;
+    if (activeStore is DriftPairwiseTransportStore) {
+      return activeStore.readProfileKeyRecord(ownerUserId);
+    }
+    return null;
   }
 
   Future<Result<_PreparedApplication>> _prepareContactControl(
@@ -1531,6 +1756,7 @@ final class _PreparedApplication {
     this.deviceControlEvent,
     this.contactControl,
     this.contactControlPlan,
+    this.profilePublishPlan,
     this.discardOpenedPayload = false,
     this.droppedByAdmissionPolicy = false,
     this.historyApplicationEvents = const [],
@@ -1545,6 +1771,7 @@ final class _PreparedApplication {
   final DeviceControlEvent? deviceControlEvent;
   final ContactControlPayload? contactControl;
   final ContactControlCommitPlan? contactControlPlan;
+  final ProfilePublishCommitPlan? profilePublishPlan;
   final bool discardOpenedPayload;
   final bool droppedByAdmissionPolicy;
   final List<ApplicationEventCommit> historyApplicationEvents;

@@ -29,6 +29,7 @@ final class DevelopmentFakeProfileProtection implements ProfileProtectionPort {
     required String authorUserId,
     required String authorDeviceId,
     required int revision,
+    Uint8List? previousHash,
   }) async {
     if (!profile.isValid || revision <= 0) {
       return const Result.failure(
@@ -218,6 +219,7 @@ final class UnsupportedProfileProtection implements ProfileProtectionPort {
     required String authorUserId,
     required String authorDeviceId,
     required int revision,
+    Uint8List? previousHash,
   }) => _blocked();
 
   Future<Result<T>> _blocked<T>() async => const Result.failure(

@@ -4,6 +4,7 @@ import 'package:communication_platform/core/protocol/application_message_model.d
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 
 /// Primitive-only prepared transition crossing from pairwise crypto into sync.
 /// All byte fields remain opaque to Dart and are committed by Drift under CAS.
@@ -82,6 +83,7 @@ final class PairwiseSyncReceiveCommit {
     this.deviceControlEvent,
     this.contactControl,
     this.contactControlPlan,
+    this.profilePublishPlan,
     this.discardOpenedPayload = false,
     List<ApplicationEventCommit> historyApplicationEvents = const [],
   }) : replayMarker = Uint8List.fromList(replayMarker),
@@ -110,6 +112,7 @@ final class PairwiseSyncReceiveCommit {
   final DeviceControlEvent? deviceControlEvent;
   final ContactControlPayload? contactControl;
   final ContactControlCommitPlan? contactControlPlan;
+  final ProfilePublishCommitPlan? profilePublishPlan;
   final bool discardOpenedPayload;
   final List<ApplicationEventCommit> historyApplicationEvents;
 }
@@ -201,4 +204,46 @@ final class RecordProtocolNoticePlan extends ContactControlCommitPlan {
 
   @override
   String toString() => 'RecordProtocolNoticePlan(<redacted>)';
+}
+
+/// Verified inbound `CPCTV001` kind-5 (`profile.publish`) commit actions.
+final class ProfilePublishCommitPlan {
+  ProfilePublishCommitPlan({
+    required this.ownUserId,
+    required this.fromSnapshot,
+    required this.senderUserId,
+    required this.senderDeviceId,
+    required this.receivedAtUtcMs,
+    List<AdmittedProfileKeyEntry> entries = const [],
+  }) : entries = List.unmodifiable(entries);
+
+  final String ownUserId;
+  final bool fromSnapshot;
+  final String senderUserId;
+  final String senderDeviceId;
+  final int receivedAtUtcMs;
+  final List<AdmittedProfileKeyEntry> entries;
+
+  @override
+  String toString() => 'ProfilePublishCommitPlan(<redacted>)';
+}
+
+final class AdmittedProfileKeyEntry {
+  AdmittedProfileKeyEntry({
+    required this.ownerUserId,
+    required this.profileVersion,
+    required Uint8List keyBytes,
+    required this.scope,
+    List<String> audienceUserIds = const [],
+  }) : keyBytes = Uint8List.fromList(keyBytes),
+       audienceUserIds = List.unmodifiable(audienceUserIds);
+
+  final String ownerUserId;
+  final int profileVersion;
+  final Uint8List keyBytes;
+  final ProfileKeyScope scope;
+  final List<String> audienceUserIds;
+
+  @override
+  String toString() => 'AdmittedProfileKeyEntry(<redacted>)';
 }
