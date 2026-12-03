@@ -1094,6 +1094,36 @@ abstract class AppLocalizations {
   /// **'Identity not verified'**
   String get contactsUnverified;
 
+  /// No description provided for @contactStatusMutual.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified each other'**
+  String get contactStatusMutual;
+
+  /// No description provided for @contactStatusAwaitingPeer.
+  ///
+  /// In en, this message translates to:
+  /// **'You verified'**
+  String get contactStatusAwaitingPeer;
+
+  /// No description provided for @contactStatusPeerSaysVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'Says they verified you'**
+  String get contactStatusPeerSaysVerified;
+
+  /// No description provided for @contactStatusUnverified.
+  ///
+  /// In en, this message translates to:
+  /// **'Not verified'**
+  String get contactStatusUnverified;
+
+  /// No description provided for @contactStatusKeyChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'Safety number changed'**
+  String get contactStatusKeyChanged;
+
   /// No description provided for @contactsUsernameFallback.
   ///
   /// In en, this message translates to:
@@ -1358,6 +1388,18 @@ abstract class AppLocalizations {
   /// **'Out-of-band comparison is required before confirmation.'**
   String get safetyConfirmationRequired;
 
+  /// No description provided for @safetyVerifiedYouVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'You verified {peer}.'**
+  String safetyVerifiedYouVerified(String peer);
+
+  /// No description provided for @safetyVerifiedAwaitingPeer.
+  ///
+  /// In en, this message translates to:
+  /// **'You verified {peer}. Messages start once {peer} verifies you too.'**
+  String safetyVerifiedAwaitingPeer(String peer);
+
   /// No description provided for @chatsTitle.
   ///
   /// In en, this message translates to:
@@ -1544,11 +1586,95 @@ abstract class AppLocalizations {
   /// **'Open the safety number'**
   String get chatsHeldSenderHint;
 
-  /// The line under the newest own direct message that no receipt has answered for an hour (ADR-093 D19). {sender} is '@username', or userUnknown when this phone has no name for the peer. A phone that is only off costs the reader one line of advice that does not apply.
+  /// No description provided for @chatsClaimSenderLine.
   ///
   /// In en, this message translates to:
-  /// **'Not delivered yet. If {sender} has not verified you, ask them to.'**
-  String chatUndeliveredHint(String sender);
+  /// **'{peer} says they verified you. Verify them to start messaging.'**
+  String chatsClaimSenderLine(String peer);
+
+  /// No description provided for @chatsClaimKeyChangedLine.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s safety number changed. {peer} says they verified you again.'**
+  String chatsClaimKeyChangedLine(String peer);
+
+  /// No description provided for @chatsPreviewNotVerified.
+  ///
+  /// In en, this message translates to:
+  /// **'Not verified yet'**
+  String get chatsPreviewNotVerified;
+
+  /// No description provided for @chatsPreviewWaitingForPeer.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for {peer} to verify you'**
+  String chatsPreviewWaitingForPeer(String peer);
+
+  /// No description provided for @chatsPreviewSafetyNumberChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'Safety number changed'**
+  String get chatsPreviewSafetyNumberChanged;
+
+  /// No description provided for @chatMutualUnverifiedPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages start once you and {peer} have verified each other. Compare safety numbers in person or on another trusted channel.'**
+  String chatMutualUnverifiedPanel(String peer);
+
+  /// No description provided for @chatMutualPeerSaysVerifiedPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer} says they verified you. Messages start once you verify {peer} too.'**
+  String chatMutualPeerSaysVerifiedPanel(String peer);
+
+  /// No description provided for @chatMutualAwaitingPeerPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'You verified {peer}. Messages start once {peer} verifies you too. If {peer} already has, their app needs the update that sends that confirmation.'**
+  String chatMutualAwaitingPeerPanel(String peer);
+
+  /// No description provided for @chatMutualKeyChangedPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s safety number changed. Messages stop until you verify {peer} again.'**
+  String chatMutualKeyChangedPanel(String peer);
+
+  /// No description provided for @chatMutualKeyChangedWithClaimPanel.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s safety number changed. Messages stop until you verify {peer} again. {peer} says they verified you again.'**
+  String chatMutualKeyChangedWithClaimPanel(String peer);
+
+  /// No description provided for @chatMutualCompareSafetyNumbers.
+  ///
+  /// In en, this message translates to:
+  /// **'Compare safety numbers'**
+  String get chatMutualCompareSafetyNumbers;
+
+  /// No description provided for @chatMutualNotifyAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Notify again'**
+  String get chatMutualNotifyAgain;
+
+  /// No description provided for @chatMutualSentToday.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent today'**
+  String get chatMutualSentToday;
+
+  /// No description provided for @chatProtocolNoticeNewer.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s app uses a newer protocol version. Update this app to match.'**
+  String chatProtocolNoticeNewer(String peer);
+
+  /// No description provided for @chatProtocolNoticeOlder.
+  ///
+  /// In en, this message translates to:
+  /// **'{peer}\'s app uses an older protocol version and may need an update.'**
+  String chatProtocolNoticeOlder(String peer);
 
   /// Display label for a user outside groups whose name is not in the local contacts store.
   ///

@@ -10,18 +10,23 @@ import 'package:communication_platform/core/protocol/contact_control_model.dart'
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/application/contact_services.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_profile_page.dart';
 import 'package:communication_platform/features/contacts/presentation/contacts_new_page.dart';
 import 'package:communication_platform/features/contacts/presentation/edit_profile_page.dart';
 import 'package:communication_platform/features/contacts/presentation/safety_number_page.dart';
+import 'package:communication_platform/features/settings/presentation/safety_numbers_page.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+
+import '../support/authentication_harness.dart';
 
 void main() {
   testWidgets('profile confirms remove and private block in Persian RTL', (
@@ -479,6 +484,257 @@ void main() {
     expect(find.byType(Checkbox), findsNothing);
   });
 
+  testWidgets(
+    'Safety Number shows one-way awaiting message after confirm and hides confirm when blocked',
+    (tester) async {
+      final identity = _identity();
+      final trust = ContactTrustRecord(
+        userId: _peerId,
+        state: ContactTrustState.unverified,
+        identity: identity,
+        logHeadSequence: 0,
+        logHeadHash: Uint8List(32),
+      );
+      final authentication = _SafetyAuthentication(trust);
+      final local = _TrustLocal(
+        trust,
+        username: 'peer_name',
+        directTrustState: DirectConversationTrustState.awaitingPeer,
+      );
+
+      await _pump(
+        tester,
+        SafetyNumberPage(
+          userId: _peerId,
+          authentication: authentication,
+          local: local,
+        ),
+      );
+
+      final confirm = find.byKey(const ValueKey('safety-confirm'));
+      await tester.drag(find.byType(ListView), const Offset(0, -700));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox));
+      await tester.pump();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, 700));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'You verified @peer_name. Messages start once @peer_name verifies you too.',
+        ),
+        findsOneWidget,
+      );
+
+      final mutualAuth = _SafetyAuthentication(trust);
+      final mutualLocal = _TrustLocal(
+        trust,
+        username: 'peer_name',
+        directTrustState: DirectConversationTrustState.mutual,
+      );
+      await _pump(
+        tester,
+        SafetyNumberPage(
+          key: const ValueKey('safety-mutual'),
+          userId: _peerId,
+          authentication: mutualAuth,
+          local: mutualLocal,
+        ),
+      );
+      await tester.drag(find.byType(ListView), const Offset(0, -700));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('safety-confirm')));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, 700));
+      await tester.pumpAndSettle();
+      expect(find.text('You verified @peer_name.'), findsOneWidget);
+
+      final blockedLocal = _TrustLocal(
+        trust,
+        username: 'peer_name',
+        blocked: true,
+        directTrustState: DirectConversationTrustState.blocked,
+      );
+      await _pump(
+        tester,
+        SafetyNumberPage(
+          key: const ValueKey('safety-blocked'),
+          userId: _peerId,
+          authentication: _SafetyAuthentication(trust),
+          local: blockedLocal,
+        ),
+      );
+      expect(
+        find.text('You blocked this person. Unblock them to send messages.'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('safety-confirm')), findsNothing);
+      expect(find.byType(Checkbox), findsNothing);
+    },
+  );
+
+  for (final locale in const [Locale('en'), Locale('fa')]) {
+    testWidgets(
+      '§5.11 contact trust status labels render on ContactsNew, ContactProfile, and SafetyNumbers (${locale.languageCode})',
+      (tester) async {
+        final contacts = const [
+          ContactProjection(
+            userId: 'u-mutual',
+            username: 'u_mutual',
+            trustState: ContactTrustState.verified,
+            directTrustState: DirectConversationTrustState.mutual,
+          ),
+          ContactProjection(
+            userId: 'u-awaiting',
+            username: 'u_awaiting',
+            trustState: ContactTrustState.verified,
+            directTrustState: DirectConversationTrustState.awaitingPeer,
+          ),
+          ContactProjection(
+            userId: 'u-claim',
+            username: 'u_claim',
+            trustState: ContactTrustState.unverified,
+            hasUnauthenticatedClaim: true,
+            directTrustState: DirectConversationTrustState.peerSaysVerified,
+          ),
+          ContactProjection(
+            userId: 'u-unverified',
+            username: 'u_unverified',
+            trustState: ContactTrustState.unverified,
+            directTrustState: DirectConversationTrustState.unverified,
+          ),
+          ContactProjection(
+            userId: 'u-changed',
+            username: 'u_changed',
+            trustState: ContactTrustState.masterKeyChanged,
+            directTrustState: DirectConversationTrustState.keyChanged,
+          ),
+          ContactProjection(
+            userId: 'u-blocked',
+            username: 'u_blocked',
+            trustState: ContactTrustState.unverified,
+            isBlocked: true,
+            directTrustState: DirectConversationTrustState.blocked,
+          ),
+        ];
+
+        final remote = _FakeLookupRemote();
+        final service = DirectoryService(
+          remote: remote,
+          local: _RecordingContactLocal(),
+        );
+
+        await _pump(
+          tester,
+          ContactsNewPage(
+            ownUserId: 'self',
+            localDeviceId: 'self-device',
+            contacts: Stream.value(contacts),
+            directoryService: service,
+          ),
+          locale: locale,
+          contactManagement: ContactManagementService(
+            local: _RecordingContactLocal(),
+            sync: const _TestContactSync(),
+            userId: 'self',
+            deviceId: 'self-device',
+          ),
+        );
+        final strings = AppLocalizations.of(
+          tester.element(find.byType(ContactsNewPage)),
+        );
+        for (final label in [
+          strings.contactStatusMutual,
+          strings.contactStatusAwaitingPeer,
+          strings.contactStatusPeerSaysVerified,
+          strings.contactStatusUnverified,
+          strings.contactStatusKeyChanged,
+          strings.contactBlocked,
+        ]) {
+          final target = find.text(label);
+          await tester.scrollUntilVisible(
+            target,
+            150,
+            scrollable: find.byType(Scrollable).first,
+          );
+          expect(target, findsOneWidget);
+        }
+        expect(tester.takeException(), isNull);
+
+        final harness = AuthenticationHarness();
+        addTearDown(harness.close);
+        final container = ProviderContainer(
+          overrides: [
+            authenticationUseCasesProvider.overrideWithValue(harness.useCases),
+            contactListProvider.overrideWith(
+              (ref, userId) => Stream.value(contacts),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container
+            .read(authenticationControllerProvider.notifier)
+            .login(username: 'reader', password: 'correct horse battery');
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              locale: locale,
+              theme: AppTheme.light(),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              builder: (context, child) =>
+                  AppDesignSystem(child: child ?? const SizedBox.shrink()),
+              home: const SafetyNumbersPage(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final label in [
+          strings.contactStatusMutual,
+          strings.contactStatusAwaitingPeer,
+          strings.contactStatusPeerSaysVerified,
+          strings.contactStatusUnverified,
+          strings.contactStatusKeyChanged,
+          strings.contactBlocked,
+        ]) {
+          final target = find.text(label);
+          await tester.scrollUntilVisible(
+            target,
+            150,
+            scrollable: find.byType(Scrollable).first,
+          );
+          expect(target, findsOneWidget);
+        }
+        expect(
+          tester
+              .widget<ListTile>(
+                find.byKey(const ValueKey('safety-number-u-blocked')),
+              )
+              .onTap,
+          isNull,
+        );
+        expect(tester.takeException(), isNull);
+
+        await _pump(
+          tester,
+          ContactProfilePage(userId: 'u-blocked', contact: contacts[5]),
+          locale: locale,
+        );
+        expect(find.text(strings.contactBlocked), findsWidgets);
+        final verifyRow = tester.widget<ActionRow>(
+          find.byKey(const ValueKey('contact-verify-action')),
+        );
+        expect(verifyRow.onTap, isNull);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('Edit Profile is localized and remains usable in RTL', (
     tester,
   ) async {
@@ -718,13 +974,49 @@ final class _RecordingContactLocal extends _UnusedLocal {
 }
 
 final class _TrustLocal extends _UnusedLocal {
-  const _TrustLocal(this.trust);
+  const _TrustLocal(
+    this.trust, {
+    this.blocked = false,
+    this.username,
+    this.directTrustState = DirectConversationTrustState.awaitingPeer,
+  });
 
   final ContactTrustRecord trust;
+  final bool blocked;
+  final String? username;
+  final DirectConversationTrustState directTrustState;
 
   @override
   Future<Result<ContactTrustRecord?>> readTrust(String userId) async =>
       Result.success(trust);
+
+  @override
+  Future<BlockedPeerRecord?> readBlockedPeer(String userId) async => blocked
+      ? BlockedPeerRecord(
+          targetUserId: Uint8List(16)..[15] = 1,
+          authorDeviceId: Uint8List(16)..[15] = 2,
+          revision: 1,
+          blocked: true,
+        )
+      : null;
+
+  @override
+  Future<ContactEntryRecord?> readContactEntry(String userId) async =>
+      switch (username) {
+        final name? => ContactEntryRecord(
+          targetUserId: Uint8List(16)..[15] = 1,
+          authorDeviceId: Uint8List(16)..[15] = 2,
+          revision: 1,
+          present: true,
+          username: name,
+        ),
+        null => null,
+      };
+
+  @override
+  Future<DirectConversationTrustState> readDirectConversationTrustState(
+    String userId,
+  ) async => blocked ? DirectConversationTrustState.blocked : directTrustState;
 }
 
 final class _SafetyAuthentication implements PeerAuthenticationService {

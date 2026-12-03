@@ -263,6 +263,11 @@
   "contactsLoadMore": "Load more contacts",
   "contactsVerified": "Identity verified",
   "contactsUnverified": "Identity not verified",
+  "contactStatusMutual": "Verified each other",
+  "contactStatusAwaitingPeer": "You verified",
+  "contactStatusPeerSaysVerified": "Says they verified you",
+  "contactStatusUnverified": "Not verified",
+  "contactStatusKeyChanged": "Safety number changed",
   "contactsUsernameFallback": "Backend username shown until the encrypted profile and identity are authenticated.",
   "contactProfileTitle": "Contact profile",
   "contactMessageAction": "Message",
@@ -314,6 +319,18 @@
   "safetyRefreshing": "Verifying identity, devices, prekeys, and device log…",
   "safetyRetryAction": "Retry verification",
   "safetyConfirmationRequired": "Out-of-band comparison is required before confirmation.",
+  "safetyVerifiedYouVerified": "You verified {peer}.",
+  "@safetyVerifiedYouVerified": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "safetyVerifiedAwaitingPeer": "You verified {peer}. Messages start once {peer} verifies you too.",
+  "@safetyVerifiedAwaitingPeer": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
   "chatsTitle": "Chats",
   "chatsSearchAction": "Search chats",
   "chatsClearSearchAction": "Clear search",
@@ -368,11 +385,69 @@
   "@chatsHeldSenderHint": {
     "description": "The screen-reader hint of the held-sender row: where a tap leads."
   },
-  "chatUndeliveredHint": "Not delivered yet. If {sender} has not verified you, ask them to.",
-  "@chatUndeliveredHint": {
-    "description": "The line under the newest own direct message that no receipt has answered for an hour (ADR-093 D19). {sender} is '@username', or userUnknown when this phone has no name for the peer. A phone that is only off costs the reader one line of advice that does not apply.",
+  "chatsClaimSenderLine": "{peer} says they verified you. Verify them to start messaging.",
+  "@chatsClaimSenderLine": {
     "placeholders": {
-      "sender": {"type": "String"}
+      "peer": {"type": "String"}
+    }
+  },
+  "chatsClaimKeyChangedLine": "{peer}'s safety number changed. {peer} says they verified you again.",
+  "@chatsClaimKeyChangedLine": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatsPreviewNotVerified": "Not verified yet",
+  "chatsPreviewWaitingForPeer": "Waiting for {peer} to verify you",
+  "@chatsPreviewWaitingForPeer": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatsPreviewSafetyNumberChanged": "Safety number changed",
+  "chatMutualUnverifiedPanel": "Messages start once you and {peer} have verified each other. Compare safety numbers in person or on another trusted channel.",
+  "@chatMutualUnverifiedPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualPeerSaysVerifiedPanel": "{peer} says they verified you. Messages start once you verify {peer} too.",
+  "@chatMutualPeerSaysVerifiedPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualAwaitingPeerPanel": "You verified {peer}. Messages start once {peer} verifies you too. If {peer} already has, their app needs the update that sends that confirmation.",
+  "@chatMutualAwaitingPeerPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualKeyChangedPanel": "{peer}'s safety number changed. Messages stop until you verify {peer} again.",
+  "@chatMutualKeyChangedPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualKeyChangedWithClaimPanel": "{peer}'s safety number changed. Messages stop until you verify {peer} again. {peer} says they verified you again.",
+  "@chatMutualKeyChangedWithClaimPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualCompareSafetyNumbers": "Compare safety numbers",
+  "chatMutualNotifyAgain": "Notify again",
+  "chatMutualSentToday": "Sent today",
+  "chatProtocolNoticeNewer": "{peer}'s app uses a newer protocol version. Update this app to match.",
+  "@chatProtocolNoticeNewer": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatProtocolNoticeOlder": "{peer}'s app uses an older protocol version and may need an update.",
+  "@chatProtocolNoticeOlder": {
+    "placeholders": {
+      "peer": {"type": "String"}
     }
   },
   "userUnknown": "Unknown user",

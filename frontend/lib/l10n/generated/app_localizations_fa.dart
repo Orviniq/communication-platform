@@ -588,6 +588,21 @@ class AppLocalizationsFa extends AppLocalizations {
   String get contactsUnverified => 'هویت تأیید نشده';
 
   @override
+  String get contactStatusMutual => 'تأیید دوطرفه';
+
+  @override
+  String get contactStatusAwaitingPeer => 'شما تأیید کرده‌اید';
+
+  @override
+  String get contactStatusPeerSaysVerified => 'می‌گوید شما را تأیید کرده است';
+
+  @override
+  String get contactStatusUnverified => 'تأیید نشده';
+
+  @override
+  String get contactStatusKeyChanged => 'شمارهٔ امنیتی تغییر کرده است';
+
+  @override
   String get contactsUsernameFallback =>
       'تا احراز هویت و پروفایل رمزنگاری‌شده، نام کاربری سرور نمایش داده می‌شود.';
 
@@ -739,6 +754,16 @@ class AppLocalizationsFa extends AppLocalizations {
       'پیش از تأیید، مقایسه خارج از برنامه الزامی است.';
 
   @override
+  String safetyVerifiedYouVerified(String peer) {
+    return 'شما $peer را تأیید کردید.';
+  }
+
+  @override
+  String safetyVerifiedAwaitingPeer(String peer) {
+    return 'شما $peer را تأیید کردید. ارسال پیام زمانی آغاز می‌شود که $peer هم شما را تأیید کند.';
+  }
+
+  @override
   String get chatsTitle => 'گفت‌وگوها';
 
   @override
@@ -849,8 +874,68 @@ class AppLocalizationsFa extends AppLocalizations {
   String get chatsHeldSenderHint => 'شمارهٔ امنیتی را باز کنید';
 
   @override
-  String chatUndeliveredHint(String sender) {
-    return 'هنوز تحویل نشده است. اگر $sender شما را تأیید نکرده است، از او بخواهید این کار را بکند.';
+  String chatsClaimSenderLine(String peer) {
+    return '$peer می‌گوید شما را تأیید کرده است. برای شروع پیام‌رسانی او را تأیید کنید.';
+  }
+
+  @override
+  String chatsClaimKeyChangedLine(String peer) {
+    return 'شمارهٔ امنیتی $peer تغییر کرده است. $peer می‌گوید دوباره شما را تأیید کرده است.';
+  }
+
+  @override
+  String get chatsPreviewNotVerified => 'هنوز تأیید نشده است';
+
+  @override
+  String chatsPreviewWaitingForPeer(String peer) {
+    return 'در انتظار تأیید شما توسط $peer';
+  }
+
+  @override
+  String get chatsPreviewSafetyNumberChanged => 'شمارهٔ امنیتی تغییر کرد';
+
+  @override
+  String chatMutualUnverifiedPanel(String peer) {
+    return 'ارسال پیام زمانی آغاز می‌شود که شما و $peer یکدیگر را تأیید کرده باشید. شماره‌های امنیتی را حضوری یا از یک راه مورد اعتماد دیگر مقایسه کنید.';
+  }
+
+  @override
+  String chatMutualPeerSaysVerifiedPanel(String peer) {
+    return '$peer می‌گوید شما را تأیید کرده است. ارسال پیام زمانی آغاز می‌شود که شما هم $peer را تأیید کنید.';
+  }
+
+  @override
+  String chatMutualAwaitingPeerPanel(String peer) {
+    return 'شما $peer را تأیید کرده‌اید. ارسال پیام زمانی آغاز می‌شود که $peer هم شما را تأیید کند. اگر $peer پیش‌تر تأیید کرده باشد، برنامهٔ او به به‌روزرسانی‌ای نیاز دارد که این تأییدیه را می‌فرستد.';
+  }
+
+  @override
+  String chatMutualKeyChangedPanel(String peer) {
+    return 'شمارهٔ امنیتی $peer تغییر کرده است. تا زمانی که $peer را دوباره تأیید نکنید، پیام‌ها متوقف می‌مانند.';
+  }
+
+  @override
+  String chatMutualKeyChangedWithClaimPanel(String peer) {
+    return 'شمارهٔ امنیتی $peer تغییر کرده است. تا زمانی که $peer را دوباره تأیید نکنید، پیام‌ها متوقف می‌مانند. $peer می‌گوید دوباره شما را تأیید کرده است.';
+  }
+
+  @override
+  String get chatMutualCompareSafetyNumbers => 'مقایسهٔ شماره‌های امنیتی';
+
+  @override
+  String get chatMutualNotifyAgain => 'اطلاع دوباره';
+
+  @override
+  String get chatMutualSentToday => 'امروز ارسال شد';
+
+  @override
+  String chatProtocolNoticeNewer(String peer) {
+    return 'برنامهٔ $peer از نسخهٔ جدیدتری از پروتکل استفاده می‌کند. برای هماهنگی این برنامه را به‌روزرسانی کنید.';
+  }
+
+  @override
+  String chatProtocolNoticeOlder(String peer) {
+    return 'برنامهٔ $peer از نسخهٔ قدیمی‌تری از پروتکل استفاده می‌کند و ممکن است به به‌روزرسانی نیاز داشته باشد.';
   }
 
   @override

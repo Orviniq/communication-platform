@@ -98,6 +98,27 @@ final blockedPeerIdsProvider = StreamProvider.autoDispose<Set<String>>((
       .distinct(setEquals);
 });
 
+final peerVerificationClaimsProvider =
+    StreamProvider.autoDispose<List<PeerVerificationClaim>>((ref) async* {
+      final database = await ref.watch(localDatabaseProvider.future);
+      yield* DriftContactRepository(
+        database,
+        crypto: ref.watch(identityCryptoProvider),
+        clock: ref.watch(timeSourceProvider).now,
+      ).watchAllVerificationClaims();
+    });
+
+final directPeerContactsProvider = StreamProvider.autoDispose
+    .family<List<ContactProjection>, String>((ref, sortedCsvIds) async* {
+      final ids = sortedCsvIds.split(',').where((id) => id.isNotEmpty).toSet();
+      if (ids.isEmpty) {
+        yield const <ContactProjection>[];
+        return;
+      }
+      final local = await ref.watch(contactLocalProvider.future);
+      yield* local.watchMemberContacts(ids);
+    });
+
 final profileProtectionProvider = Provider<ProfileProtectionPort>((ref) {
   final environment = ref.watch(appEnvironmentProvider);
   return environment == AppEnvironment.development

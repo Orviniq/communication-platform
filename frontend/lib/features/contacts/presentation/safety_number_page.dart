@@ -9,6 +9,7 @@ import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
+import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -34,6 +35,10 @@ class SafetyNumberPage extends ConsumerStatefulWidget {
 class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
   ContactTrustRecord? _trust;
   SafetyFingerprint? _fingerprint;
+  DirectConversationTrustState? _directTrustState;
+  String? _peerUsername;
+  var _isBlocked = false;
+  var _justConfirmed = false;
   var _busy = true;
   var _confirmedOutOfBand = false;
   var _failed = false;
@@ -60,6 +65,11 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
       requirePrekeys: false,
     );
     final trustResult = await local.readTrust(widget.userId);
+    final blockedRecord = await local.readBlockedPeer(widget.userId);
+    final contactEntry = await local.readContactEntry(widget.userId);
+    final directState = await local.readDirectConversationTrustState(
+      widget.userId,
+    );
     final fingerprintResult = await authentication.safetyFingerprint(
       widget.userId,
     );
@@ -70,6 +80,11 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
         Success<ContactTrustRecord?>(:final value) => value,
         _ => null,
       };
+      _isBlocked = blockedRecord?.blocked ?? false;
+      _peerUsername = contactEntry != null && contactEntry.present
+          ? contactEntry.username
+          : null;
+      _directTrustState = directState;
       _fingerprint = switch (fingerprintResult) {
         Success<SafetyFingerprint>(:final value) => value,
         _ => null,
@@ -81,7 +96,8 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
   Future<void> _confirm() async {
     final trust = _trust;
     final identity = trust?.identity;
-    if (!_confirmedOutOfBand ||
+    if (_isBlocked ||
+        !_confirmedOutOfBand ||
         identity == null ||
         !_canConfirm(trust!.state)) {
       return;
@@ -90,6 +106,8 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
     final PeerAuthenticationService authentication =
         widget.authentication ??
         await ref.read(peerAuthenticationServiceProvider.future);
+    final ContactLocalPort local =
+        widget.local ?? await ref.read(contactLocalProvider.future);
     final result = await authentication.confirmOutOfBand(
       userId: widget.userId,
       exactMasterPublic: identity.masterPublic,
@@ -97,9 +115,15 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
     if (!mounted) return;
     switch (result) {
       case Success(value: final verified):
+        final directState = await local.readDirectConversationTrustState(
+          widget.userId,
+        );
+        if (!mounted) return;
         setState(() {
           _busy = false;
           _trust = verified;
+          _directTrustState = directState;
+          _justConfirmed = true;
           _confirmedOutOfBand = false;
           _failed = false;
         });
@@ -115,9 +139,19 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final liveContact = widget.local == null
+        ? ref.watch(contactProvider(widget.userId)).value
+        : null;
+    final blocked = _isBlocked || (liveContact?.isBlocked ?? false);
     final trustState = _trust?.state ?? ContactTrustState.identityUnavailable;
+    final effectiveDirectState =
+        liveContact?.directTrustState ?? _directTrustState;
     final fingerprint = _fingerprint;
-    final canConfirm = _canConfirm(trustState);
+    final canConfirm = !blocked && _canConfirm(trustState);
+    final username = (liveContact?.username.isNotEmpty ?? false)
+        ? liveContact!.username
+        : (_peerUsername ?? '');
+    final peerLabel = username.isEmpty ? strings.userUnknown : '@$username';
     return Scaffold(
       appBar: AppBar(
         leading: AppIconButton(
@@ -135,12 +169,21 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
               children: [
                 Notice(
                   key: ValueKey('safety-state-${trustState.name}'),
-                  kind: trustState == ContactTrustState.verified
+                  kind: blocked
+                      ? AppStatusKind.danger
+                      : trustState == ContactTrustState.verified
                       ? AppStatusKind.success
                       : canConfirm
                       ? AppStatusKind.warning
                       : AppStatusKind.danger,
-                  message: _trustMessage(strings, trustState),
+                  message: _trustMessage(
+                    context,
+                    strings,
+                    trustState,
+                    blocked: blocked,
+                    directState: effectiveDirectState,
+                    peerLabel: peerLabel,
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.x4),
                 Text(strings.safetyInstructions),
@@ -210,16 +253,37 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
     );
   }
 
-  String _trustMessage(AppLocalizations strings, ContactTrustState state) =>
-      switch (state) {
-        ContactTrustState.unverified => strings.safetyUnverifiedState,
-        ContactTrustState.verified => strings.safetyVerifiedState,
-        ContactTrustState.masterKeyChanged => strings.safetyMasterChangedState,
-        ContactTrustState.invalidDevice => strings.safetyInvalidDeviceState,
-        ContactTrustState.deviceLogFork => strings.safetyForkState,
-        ContactTrustState.identityUnavailable =>
-          strings.safetyIdentityUnavailableState,
-      };
+  String _trustMessage(
+    BuildContext context,
+    AppLocalizations strings,
+    ContactTrustState state, {
+    required bool blocked,
+    required DirectConversationTrustState? directState,
+    required String peerLabel,
+  }) {
+    if (blocked) {
+      return strings.chatBlockedBanner;
+    }
+    if (state == ContactTrustState.verified) {
+      final peer = chatNameForSentence(context, peerLabel);
+      if (directState == DirectConversationTrustState.awaitingPeer) {
+        return strings.safetyVerifiedAwaitingPeer(peer);
+      }
+      if (_justConfirmed) {
+        return strings.safetyVerifiedYouVerified(peer);
+      }
+      return strings.safetyVerifiedState;
+    }
+    return switch (state) {
+      ContactTrustState.unverified => strings.safetyUnverifiedState,
+      ContactTrustState.verified => strings.safetyVerifiedState,
+      ContactTrustState.masterKeyChanged => strings.safetyMasterChangedState,
+      ContactTrustState.invalidDevice => strings.safetyInvalidDeviceState,
+      ContactTrustState.deviceLogFork => strings.safetyForkState,
+      ContactTrustState.identityUnavailable =>
+        strings.safetyIdentityUnavailableState,
+    };
+  }
 }
 
 class _SafetyValue extends StatelessWidget {

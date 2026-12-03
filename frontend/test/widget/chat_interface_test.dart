@@ -6,6 +6,7 @@ import 'package:communication_platform/app/design_system/app_emoji_picker.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_theme.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_conversation_view.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_message_builder.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_timeline_adapter.dart';
@@ -1162,6 +1163,195 @@ void main() {
       expect(tester.getRect(surface).top, greaterThanOrEqualTo(24));
       expect(tester.takeException(), isNull);
     });
+  });
+
+  group('§5.11 mutual verification composer replacement and notices', () {
+    for (final locale in const [Locale('en'), Locale('fa')]) {
+      testWidgets(
+        'replaces composer for every non-MUTUAL state in ${locale.languageCode}',
+        (tester) async {
+          for (final state in DirectConversationTrustState.values) {
+            if (state == DirectConversationTrustState.mutual) continue;
+            var compared = 0;
+            var unblocked = 0;
+            await _pump(
+              tester,
+              ChatConversationView(
+                model: _model(
+                  securityGate:
+                      state == DirectConversationTrustState.deviceProblem
+                      ? ChatSecurityGate.unverifiedDevice
+                      : ChatSecurityGate.ready,
+                ),
+                peerUserId: 'peer',
+                peerTrustLabel: '@alice',
+                isBlocked: state == DirectConversationTrustState.blocked,
+                directTrustState: state,
+                hasUnauthenticatedClaim:
+                    state == DirectConversationTrustState.keyChanged,
+                onCompareSafetyNumbers: () => compared += 1,
+                onUnblock: () => unblocked += 1,
+                onNotifyAgain: () => true,
+                onIntent: (_) {},
+              ),
+              locale: locale,
+            );
+
+            expect(
+              find.byKey(const ValueKey('chat-composer-field')),
+              findsNothing,
+            );
+            expect(_sendButton, findsNothing);
+
+            if (state == DirectConversationTrustState.blocked) {
+              final unblock = find.byKey(const ValueKey('chat-unblock'));
+              expect(unblock, findsOneWidget);
+              await tester.tap(unblock);
+              await tester.pumpAndSettle();
+              expect(unblocked, 1);
+            } else if (state == DirectConversationTrustState.awaitingPeer) {
+              expect(
+                find.byKey(ValueKey('chat-mutual-panel-${state.name}')),
+                findsOneWidget,
+              );
+              expect(
+                find.byKey(const ValueKey('chat-notify-again')),
+                findsOneWidget,
+              );
+            } else {
+              expect(
+                find.byKey(ValueKey('chat-mutual-panel-${state.name}')),
+                findsOneWidget,
+              );
+              final compare = find.byKey(
+                const ValueKey('chat-compare-safety-numbers'),
+              );
+              expect(compare, findsOneWidget);
+              await tester.tap(compare);
+              await tester.pumpAndSettle();
+              expect(compared, 1);
+            }
+            expect(tester.takeException(), isNull);
+          }
+        },
+      );
+    }
+
+    testWidgets(
+      'Notify again disables into Sent today after returning true and stays active on failure',
+      (tester) async {
+        var calls = 0;
+        var nextResult = false;
+        await _pump(
+          tester,
+          ChatConversationView(
+            model: _model(),
+            peerUserId: 'peer',
+            peerTrustLabel: '@alice',
+            directTrustState: DirectConversationTrustState.awaitingPeer,
+            onCompareSafetyNumbers: () {},
+            onNotifyAgain: () {
+              calls += 1;
+              return nextResult;
+            },
+            onIntent: (_) {},
+          ),
+        );
+
+        final buttonFinder = find.byKey(const ValueKey('chat-notify-again'));
+        expect(find.text('Notify again'), findsOneWidget);
+        expect(tester.widget<AppButton>(buttonFinder).onPressed, isNotNull);
+
+        await tester.tap(buttonFinder);
+        await tester.pumpAndSettle();
+        expect(calls, 1);
+        expect(find.text('Notify again'), findsOneWidget);
+        expect(tester.widget<AppButton>(buttonFinder).onPressed, isNotNull);
+
+        nextResult = true;
+        await tester.tap(buttonFinder);
+        await tester.pumpAndSettle();
+        expect(calls, 2);
+        expect(find.text('Sent today'), findsOneWidget);
+        expect(tester.widget<AppButton>(buttonFinder).onPressed, isNull);
+
+        await tester.tap(buttonFinder);
+        await tester.pumpAndSettle();
+        expect(calls, 2);
+      },
+    );
+
+    testWidgets(
+      'shows MUTUAL composer, keyChanged claim vs non-claim copy, and advisory protocol.notice',
+      (tester) async {
+        await _pump(
+          tester,
+          ChatConversationView(
+            model: _model(),
+            peerUserId: 'peer',
+            peerTrustLabel: '@alice',
+            directTrustState: DirectConversationTrustState.mutual,
+            onIntent: (_) {},
+          ),
+        );
+        expect(
+          find.byKey(const ValueKey('chat-composer-field')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('chat-protocol-notice')),
+          findsNothing,
+        );
+
+        await _pump(
+          tester,
+          ChatConversationView(
+            model: _model(),
+            peerUserId: 'peer',
+            peerTrustLabel: '@alice',
+            directTrustState: DirectConversationTrustState.keyChanged,
+            hasUnauthenticatedClaim: false,
+            peerProtocolNoticeVersion:
+                MutualVerificationPolicy.protocolVersion + 1,
+            onCompareSafetyNumbers: () {},
+            onIntent: (_) {},
+          ),
+        );
+        expect(
+          find.byKey(const ValueKey('chat-protocol-notice')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('newer protocol version'), findsOneWidget);
+        expect(
+          find.textContaining('Messages stop until you verify @alice again.'),
+          findsOneWidget,
+        );
+        final semantics = tester.getSemantics(
+          find.byKey(const ValueKey('chat-mutual-panel-keyChanged')),
+        );
+        expect(semantics.flagsCollection.isLiveRegion, isTrue);
+
+        await _pump(
+          tester,
+          ChatConversationView(
+            model: _model(),
+            peerUserId: 'peer',
+            peerTrustLabel: '@alice',
+            directTrustState: DirectConversationTrustState.keyChanged,
+            hasUnauthenticatedClaim: true,
+            peerProtocolNoticeVersion:
+                MutualVerificationPolicy.protocolVersion - 1,
+            onCompareSafetyNumbers: () {},
+            onIntent: (_) {},
+          ),
+        );
+        expect(find.textContaining('older protocol version'), findsOneWidget);
+        expect(
+          find.textContaining('@alice says they verified you again.'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }
 

@@ -848,6 +848,29 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
           .map((row) => row == null ? null : _claimFromRow(row))
           .distinct();
 
+  Stream<List<PeerVerificationClaim>> watchAllVerificationClaims() =>
+      (database.select(database.peerVerificationClaims)
+            ..orderBy([(entry) => OrderingTerm.asc(entry.peerUserId)]))
+          .watch()
+          .map(
+            (rows) => List<PeerVerificationClaim>.unmodifiable(
+              rows.map(_claimFromRow),
+            ),
+          )
+          .distinct(_sameClaimList);
+
+  static bool _sameClaimList(
+    List<PeerVerificationClaim> left,
+    List<PeerVerificationClaim> right,
+  ) {
+    if (identical(left, right)) return true;
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index += 1) {
+      if (left[index] != right[index]) return false;
+    }
+    return true;
+  }
+
   @override
   Future<void> storeVerificationClaim(PeerVerificationClaim claim) =>
       database.writeTransaction<void>(
