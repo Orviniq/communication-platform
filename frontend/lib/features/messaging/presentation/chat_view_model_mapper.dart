@@ -35,6 +35,7 @@ abstract final class ChatViewModelMapper {
     required String savedMessagesTitle,
     required String Function(String peerUserId) peerTitle,
     int? Function(String peerUserId)? peerAvatarSeed,
+    String? Function(String peerUserId)? directPreview,
   }) {
     final items = [
       for (final summary in summaries)
@@ -47,7 +48,13 @@ abstract final class ChatViewModelMapper {
               : summary.peerUserId == null
               ? summary.conversationId
               : peerTitle(summary.peerUserId!),
-          preview: summary.lastMessage ?? '',
+          preview:
+              (summary.kind == ConversationKind.direct &&
+                      summary.peerUserId != null
+                  ? directPreview?.call(summary.peerUserId!)
+                  : null) ??
+              summary.lastMessage ??
+              '',
           timestamp: DateTime.fromMillisecondsSinceEpoch(
             summary.lastActivityMs,
             isUtc: true,

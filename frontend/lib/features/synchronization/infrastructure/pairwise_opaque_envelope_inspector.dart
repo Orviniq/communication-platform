@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
+import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/pairwise_session_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/application/signal_router.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart'
@@ -44,6 +46,8 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     required this.groupInbound,
     required this.roomInbound,
     required this.heldSessions,
+    this.contactControlCrypto,
+    this.isBlocked,
   });
 
   final String localDeviceId;
@@ -52,6 +56,8 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
   final PairwiseSessionCryptoPort crypto;
   final ApplicationProtocolPort applicationProtocol;
   final DeviceControlCryptoPort deviceControlCrypto;
+  final ContactControlCryptoPort? contactControlCrypto;
+  final Future<bool> Function(String userId)? isBlocked;
   final ApplicationConversationResolverPort conversationResolver;
   final String currentUserId;
   final TimeSource clock;
@@ -218,6 +224,8 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
           applicationEvent: prepared.applicationEvent,
           unsupportedApplicationEvent: prepared.unsupportedApplicationEvent,
           deviceControlEvent: prepared.deviceControlEvent,
+          contactControl: prepared.contactControl,
+          discardOpenedPayload: prepared.discardOpenedPayload,
           historyApplicationEvents: prepared.historyApplicationEvents,
         ),
       ),
@@ -488,6 +496,8 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
           applicationEvent: prepared.applicationEvent,
           unsupportedApplicationEvent: prepared.unsupportedApplicationEvent,
           deviceControlEvent: prepared.deviceControlEvent,
+          contactControl: prepared.contactControl,
+          discardOpenedPayload: prepared.discardOpenedPayload,
           historyApplicationEvents: prepared.historyApplicationEvents,
         ),
       ),
@@ -500,10 +510,17 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     required String senderDeviceId,
     required Uint8List openedPayload,
   }) async {
+    if (ContactControlProtocolV1.matches(openedPayload)) {
+      return _prepareContactControl(envelopeId, senderUserId, openedPayload);
+    }
+    final blocked =
+        senderUserId.toLowerCase() != currentUserId.toLowerCase() &&
+        (await isBlocked?.call(senderUserId) ?? false);
     // A volatile channel's payload is accepted only from the channel it
     // belongs to, a `signal` frame, and never applied from the queue
     // (ADR-098 D1), as the typing event is not.
     if (SignalChannel.of(openedPayload) != null) {
+      if (blocked) return _discardBlocked(envelopeId);
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.unauthenticatedInput),
       );
@@ -522,6 +539,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         senderUserId: senderUserId,
         senderDeviceId: senderDeviceId,
         openedPayload: openedPayload,
+        blocked: blocked,
       );
     }
     // A group payload is an ordinary pairwise envelope whose plaintext names
@@ -585,11 +603,55 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     );
   }
 
+  Future<Result<_PreparedApplication>> _prepareContactControl(
+    String envelopeId,
+    String senderUserId,
+    Uint8List bytes,
+  ) async {
+    const refused = SecurityFailure(SecurityFailureKind.unauthenticatedInput);
+    final decoder = contactControlCrypto;
+    if (decoder == null ||
+        senderUserId.toLowerCase() != currentUserId.toLowerCase()) {
+      return const Result.failure(refused);
+    }
+    final decoded = await decoder.decodeContactControl(bytes);
+    if (decoded case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    final payload = (decoded as Success<ContactControlPayload>).value;
+    final targets = switch (payload) {
+      ContactEntries(:final records) => records.map((r) => r.targetUserId),
+      BlockedPeers(:final records) => records.map((r) => r.targetUserId),
+      _ => null,
+    };
+    if (targets == null ||
+        targets.any(
+          (id) => protocolUuidString(id) == currentUserId.toLowerCase(),
+        )) {
+      return const Result.failure(refused);
+    }
+    return Result.success(
+      _PreparedApplication(
+        opaqueEventId: 'contact-control:$envelopeId',
+        contactControl: payload,
+      ),
+    );
+  }
+
+  Result<_PreparedApplication> _discardBlocked(String envelopeId) =>
+      Result.success(
+        _PreparedApplication(
+          opaqueEventId: 'blocked-direct:$envelopeId',
+          discardOpenedPayload: true,
+        ),
+      );
+
   Future<Result<_PreparedApplication>> _prepareApplication({
     required String envelopeId,
     required String senderUserId,
     required String senderDeviceId,
     required Uint8List openedPayload,
+    required bool blocked,
   }) async {
     if (_isDeviceControl(openedPayload)) {
       final controlResult = await deviceControlCrypto.decodeDeviceControl(
@@ -646,10 +708,11 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     }
     final decodedResult = await applicationProtocol.decode(openedPayload);
     if (decodedResult case FailureResult(failure: final failure)) {
-      return Result.failure(failure);
+      return blocked ? _discardBlocked(envelopeId) : Result.failure(failure);
     }
     final decoded = (decodedResult as Success<DecodedApplicationEvent>).value;
     if (decoded is UnsupportedApplicationEvent) {
+      if (blocked) return _discardBlocked(envelopeId);
       final header = decoded.header;
       if (header != null &&
           (protocolUuidString(header.senderUserId) !=
@@ -687,6 +750,9 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     }
     final supported = decoded as SupportedApplicationEvent;
     final event = supported.event;
+    if (blocked && event.kind == ApplicationEventKind.typingSet) {
+      return _discardBlocked(envelopeId);
+    }
     if (protocolUuidString(event.senderUserId) != senderUserId.toLowerCase() ||
         protocolUuidString(event.senderDeviceId) !=
             senderDeviceId.toLowerCase() ||
@@ -704,6 +770,9 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     }
     final conversation =
         (conversationResult as Success<ResolvedApplicationConversation>).value;
+    if (blocked && conversation.kind == ConversationKind.direct) {
+      return _discardBlocked(envelopeId);
+    }
     final eventId = protocolBytesToHex(event.eventId);
     return Result.success(
       _PreparedApplication(
@@ -932,6 +1001,8 @@ final class _PreparedApplication {
     this.applicationEvent,
     this.unsupportedApplicationEvent,
     this.deviceControlEvent,
+    this.contactControl,
+    this.discardOpenedPayload = false,
     this.historyApplicationEvents = const [],
   });
 
@@ -942,6 +1013,8 @@ final class _PreparedApplication {
   final ApplicationEventCommit? applicationEvent;
   final UnsupportedApplicationCommit? unsupportedApplicationEvent;
   final DeviceControlEvent? deviceControlEvent;
+  final ContactControlPayload? contactControl;
+  final bool discardOpenedPayload;
   final List<ApplicationEventCommit> historyApplicationEvents;
 }
 

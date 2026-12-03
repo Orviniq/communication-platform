@@ -435,7 +435,7 @@ rooms pinned at top. The primary hub.
   because no conversation exists yet. It sorts among the conversations by its latest hold
   time, below the pinned ones. A tap opens that sender's safety number
   (`/contacts/:userId/safety`), whose out-of-band comparison is the verification. The row goes
-  when the envelopes are released, expire or are evicted. A screen reader meets one button with
+  when the envelopes are released, expire or are evicted. Blocking hides the sender row. A screen reader meets one button with
   the line and the hint "Open the safety number". The search page ([Search](#search-client-side-only)) lists no such row.
 - **Bottom (mobile):** the tab bar (Chats / Voice Rooms / Settings) + FAB. Both belong to
   this list: a screen it opens covers them ([Adaptive shell](#adaptive-shell)).
@@ -444,7 +444,7 @@ rooms pinned at top. The primary hub.
 **Each conversation item shows:**
 - Avatar (contact photo for DMs; group photo for groups — decrypted locally; id-seeded avatar for an unknown DM peer).
 - Title (contact/group name — decrypted locally; "Unknown user" when a DM peer is absent from contacts, waiting for the contacts store's first answer).
-- Last-message preview (decrypted locally).
+- Last-message preview (decrypted locally). Blocked direct conversations show **Blocked**.
 - Timestamp of last activity.
 - Unread count badge.
 - Mute icon if muted. A mute that expires while the list is on screen clears the icon at the
@@ -554,7 +554,9 @@ on submit (never on screen open or typing), validates `^[a-z0-9_]{3,32}$`
 locally first, shows one uniform no-match message for missing, inactive, and
 hidden accounts, rounds `429 Retry-After` waits up, surfaces transient errors
 with retry, and notes that a matched account still requires out-of-band safety
-number verification. `GET /api/v1/users` is retired and never called. The §4 QR
+number verification. **Add to contacts** saves it, and **Open chat** saves it before
+opening the conversation. The result shows saved and blocked status. Saved blocked
+contacts carry a **Blocked** badge. The §4 QR
 contact-code flow remains outstanding; see
 [discovery and contact status](../STATUS.md#platform-identity-and-content).
 
@@ -585,6 +587,7 @@ experience.
    - Tapping name/avatar → **Contact Profile** ([Contact Profile](#contact-profile--safety-number-verification)).
    - Right: overflow (**⋮**) → **Search in chat**, **Mute** ([Global Dialogs, Sheets & Menus](#global-dialogs-sheets--menus)), **Verify safety number**
      ([Safety Number screen](#safety-number-screen)), **Clear history** (→ confirm, honest wording), **Block/Unblock**.
+     A blocked DM keeps its history visible and presents a blocked banner and **Unblock** in place of the composer.
 2. **Message list (body):** scrollable oldest→newest, sticky date separators.
    - **Message bubble:** text (decrypted locally), timestamp, outgoing delivery/read state,
      an **edited** marker if edited, a reply-quote block if it's a reply, reaction chips
@@ -1050,11 +1053,13 @@ stopping the service, and the user lands where the session's end sends them.
    - **Shared media/files** → a media grid from this DM, decrypted locally ([Shared media screen](#shared-media-screen)). Not
      built: the row is drawn disabled.
    - **Clear history** → confirm, honest wording.
-   - **Block/Unblock** → confirm. The current block row is disabled. The required
-     behavior keeps private block state synchronized only to
-     the user's own devices. It suppresses display, receipts, presence, typing, and
-     notifications from the contact, but cannot prevent the sender from submitting
-     ciphertext to the backend; the client still safely drains and acknowledges it.
+   - **Add to contacts** saves an exact lookup result or opens the lookup flow.
+     **Remove from contacts** asks for confirmation and explains that chat history
+     and verification stay on this phone.
+   - **Block/Unblock** updates private state across the user's own devices.
+     The block confirmation explains that direct messages, receipts, alerts, and
+     online status are hidden, the other person receives no notice and can still
+     submit ciphertext, and shared groups continue to work.
 
 ### Safety Number screen
 

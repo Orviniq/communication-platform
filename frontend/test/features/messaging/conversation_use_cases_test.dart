@@ -24,8 +24,10 @@ void main() {
   late _Fanout fanout;
   late _Sweep sweep;
   late SendConversationEvents sender;
+  late Set<String> blocked;
 
   setUp(() {
+    blocked = {};
     repository = _Repository();
     protocol = _Protocol();
     fanout = _Fanout();
@@ -36,7 +38,31 @@ void main() {
       fanout: fanout,
       clock: const _Clock(),
       attachments: sweep,
+      isBlocked: (id) async => blocked.contains(id),
     );
+  });
+
+  test('a blocked direct target refuses a send and a retry', () async {
+    blocked.add(peerUser);
+    const target = DirectConversationTarget(peerUser);
+    final send = await sender.sendText(
+      currentUserId: currentUser,
+      currentDeviceId: currentDevice,
+      target: target,
+      text: 'message',
+    );
+    final retry = await sender.retrySend(
+      currentUserId: currentUser,
+      currentDeviceId: currentDevice,
+      target: target,
+      messageId: 'aabb',
+      text: 'message',
+    );
+    const refusal = SecurityFailure(SecurityFailureKind.policyBlocked);
+    expect((send as FailureResult<SendMessageOutcome>).failure, refusal);
+    expect((retry as FailureResult<void>).failure, refusal);
+    expect(fanout.events, isEmpty);
+    expect(fanout.rearmed, isEmpty);
   });
 
   test(

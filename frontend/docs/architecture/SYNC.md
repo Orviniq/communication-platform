@@ -423,10 +423,19 @@ existing online device snapshots locally held history into bounded transfer even
 encrypts each to the new device through ordinary hybrid pairwise envelopes, and records
 transfer progress by event ID. The receiver authenticates, stores, and deduplicates each
 event before acknowledging it. Transfer is resumable, may be partial when the source
-device has partial history, and excludes ratchet private state. The contact list,
-block list, verification and profile-key snapshot required by
-[client contract §G](../../../docs/client/CLIENT_CONTRACT.md#g-history-sync--changed-the-server-no-longer-stores-history)
-remains outstanding.
+device has partial history, and excludes ratchet private state. After history batches
+the source stages the contact and block snapshot and queues it to the transfer target
+before the terminal control. With no local history, it queues the same snapshot before
+the history-unavailable control. Snapshot batches include removed and unblocked
+registers with their original revisions. The receiver applies the same LWW rules as
+for live changes. Verification, privacy settings, and profile keys are outstanding
+snapshot sections. See [client contract §G](../../../docs/client/CLIENT_CONTRACT.md#g-history-sync--changed-the-server-no-longer-stores-history).
+
+The durable inspector checks `CPCTV001` before the application decoder. Only this
+account's devices can send kinds 1 and 2, and any record naming the current account
+causes the payload to be refused. Drift applies the registers in the transaction
+that commits the pairwise transition, replay marker, and inbox state. The volatile
+router accepts presence and voice magic only.
 
 No online existing device means no history transfer. The UI states that limitation and
 does not imply that the recovery secret or server can reconstruct content.

@@ -58,20 +58,31 @@ final class ContactProjection {
     required this.username,
     required this.trustState,
     this.authenticatedProfile,
+    this.isSavedContact = true,
+    this.isBlocked = false,
   });
 
   final String userId;
   final String username;
+  final bool isSavedContact;
+  final bool isBlocked;
   final ContactTrustState trustState;
   final AuthenticatedProfile? authenticatedProfile;
 
   bool get isVerified => trustState == ContactTrustState.verified;
+
+  bool get canInvite => isSavedContact && isVerified && !isBlocked;
 
   bool get canUseAuthenticatedProfile =>
       isVerified && authenticatedProfile != null;
 
   String get presentationName =>
       canUseAuthenticatedProfile ? authenticatedProfile!.displayName : username;
+
+  String presentationNameOr(String unknownName) {
+    final name = presentationName;
+    return name.isEmpty ? unknownName : name;
+  }
 
   int? get authenticatedAvatarSeed =>
       canUseAuthenticatedProfile ? authenticatedProfile!.avatarSeed : null;
@@ -340,10 +351,14 @@ final class PlaceholderAvatarStyle {
     required this.paletteIndex,
   });
 
-  factory PlaceholderAvatarStyle.fromUsername(String username) {
+  factory PlaceholderAvatarStyle.fromUsername(
+    String username, {
+    String? placeholderUserId,
+  }) {
     final normalized = username.trim().toLowerCase();
+    final seed = normalized.isEmpty ? placeholderUserId ?? '' : normalized;
     var hash = 0x811c9dc5;
-    for (final byte in 'chat:v1:placeholder-avatar:$normalized'.codeUnits) {
+    for (final byte in 'chat:v1:placeholder-avatar:$seed'.codeUnits) {
       hash ^= byte;
       hash = (hash * 0x01000193) & 0xffffffff;
     }

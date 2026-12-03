@@ -81,6 +81,20 @@ void main() {
     headerDevice: headerDevice,
   );
 
+  test(
+    'a blocked peer is excluded from presence and typing both ways',
+    () async {
+      rig.blocked.add(bob);
+      await rig.show(direct);
+      await watchFrom(direct);
+      await typingFrom(direct, active: true);
+      await rig.edit(direct);
+      expect(rig.sink.shown, isEmpty);
+      expect(rig.socket.sent, isEmpty);
+      expect(rig.status.isOnline(b1), isFalse);
+    },
+  );
+
   /// Every typing frame sealed to [device]: when, in seconds since t0, and
   /// whether it was active.
   List<(int, bool)> typingTo(String device) => [

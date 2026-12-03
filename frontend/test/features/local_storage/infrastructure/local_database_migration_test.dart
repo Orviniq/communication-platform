@@ -1704,6 +1704,93 @@ void main() {
     await upgraded.close();
   });
 
+  for (final stampedBack in [false, true]) {
+    test(
+      'schema 27 preserves existing data on ${stampedBack ? 'stamp-back' : 'upgrade'}',
+      () async {
+        final current = LocalDatabase(NativeDatabase(databaseFile));
+        await current
+            .into(current.users)
+            .insert(
+              UsersCompanion.insert(
+                userId: _userV19,
+                activated: true,
+                directoryEntryCiphertext: Uint8List.fromList([7]),
+                localState: 0,
+              ),
+            );
+        if (stampedBack) {
+          await current
+              .into(current.contactEntries)
+              .insert(
+                ContactEntriesCompanion.insert(
+                  userId: _userV19,
+                  revision: 7,
+                  authorDeviceId: _deviceV19,
+                  state: 1,
+                  username: const Value('saved_name'),
+                ),
+              );
+          await current
+              .into(current.blockedPeers)
+              .insert(
+                BlockedPeersCompanion.insert(
+                  userId: _userV19,
+                  revision: 2,
+                  authorDeviceId: _deviceV19,
+                  blocked: true,
+                ),
+              );
+          await current
+              .into(current.coMemberNames)
+              .insert(
+                CoMemberNamesCompanion.insert(
+                  userId: 'co_member',
+                  username: 'kept_name',
+                ),
+              );
+        }
+        await current.close();
+
+        final raw = sqlite3.open(databaseFile.path);
+        if (!stampedBack) {
+          raw
+            ..execute('DROP TABLE contact_entries')
+            ..execute('DROP TABLE blocked_peers')
+            ..execute('DROP TABLE co_member_names');
+        }
+        raw.execute('PRAGMA user_version = 26');
+        raw.close();
+
+        final upgraded = LocalDatabase(NativeDatabase(databaseFile));
+        addTearDown(upgraded.close);
+        final legacy = await upgraded.select(upgraded.users).getSingle();
+        expect(legacy.directoryEntryCiphertext, [7]);
+        expect(legacy.activated, isTrue);
+        final entries = await upgraded.select(upgraded.contactEntries).get();
+        final blocks = await upgraded.select(upgraded.blockedPeers).get();
+        final names = await upgraded.select(upgraded.coMemberNames).get();
+        if (stampedBack) {
+          expect(entries.single.username, 'saved_name');
+          expect(entries.single.revision, 7);
+          expect(blocks.single.blocked, isTrue);
+          expect(names.single.username, 'kept_name');
+        } else {
+          expect(entries, isEmpty);
+          expect(blocks, isEmpty);
+          expect(names, isEmpty);
+        }
+        expect(
+          await upgraded
+              .customSelect('PRAGMA user_version')
+              .map((row) => row.read<int>('user_version'))
+              .getSingle(),
+          27,
+        );
+      },
+    );
+  }
+
   test('a presence row holds at most four tokens and never a negative '
       'probe count', () async {
     final fresh = LocalDatabase(NativeDatabase.memory());

@@ -305,6 +305,7 @@ final class DriftGroupRepository extends DriftRepositoryBase
         currentUserId: prepared.localUserId,
       );
     }
+    await database.pruneCoMemberNames(prepared.localUserId);
     for (final control in prepared.controls) {
       final event = control.event;
       await database
@@ -436,6 +437,7 @@ final class DriftGroupRepository extends DriftRepositoryBase
           lifecycle: Value(lifecycle.index),
         ),
       );
+      await database.pruneCoMemberNames();
     }
     await database
         .into(database.quarantineRecords)

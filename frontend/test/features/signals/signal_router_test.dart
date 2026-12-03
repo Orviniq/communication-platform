@@ -82,14 +82,17 @@ void main() {
   test('an unknown magic is not committed and reaches nobody', () async {
     final room = opensAs(1, 'CPVRV001 room control');
     final event = opensAs(2, '\xa9 a durable event');
+    final contacts = opensAs(3, 'CPCTV001 contact control');
 
     socket
       ..deliver(blobOf(1))
-      ..deliver(blobOf(2));
+      ..deliver(blobOf(2))
+      ..deliver(blobOf(3));
     await settle();
 
-    expect(opener.opens, {1: 1, 2: 1});
+    expect(opener.opens, {1: 1, 2: 1, 3: 1});
     expect(room.commits, 0);
+    expect(contacts.commits, 0);
     expect(event.commits, 0);
     expect(voice, isEmpty);
     expect(presence, isEmpty);

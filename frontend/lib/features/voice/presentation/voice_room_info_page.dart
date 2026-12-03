@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_call_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_call_service_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_room_providers.dart';
@@ -48,7 +47,7 @@ class VoiceRoomInfoPage extends StatelessWidget {
         final room = ref.watch(voiceRoomProvider(normalized));
         final contacts = scope == null
             ? null
-            : ref.watch(contactListProvider(scope.userId));
+            : ref.watch(voiceRosterContactsProvider(normalized));
         if (scope == null ||
             (!room.hasValue && !room.hasError) ||
             contacts == null ||

@@ -25,9 +25,17 @@ List<ChatListItemViewModel> chatListItems(
   required List<ContactProjection> contacts,
   required DateTime now,
   required AppLocalizations strings,
+  Set<String> blocked = const {},
 }) {
+  final blockedIds = {
+    ...blocked,
+    for (final contact in contacts)
+      if (contact.isBlocked) contact.userId,
+  };
   final names = {
-    for (final contact in contacts) contact.userId: contact.presentationName,
+    for (final contact in contacts)
+      if (contact.presentationName.isNotEmpty)
+        contact.userId: contact.presentationName,
   };
   return ChatViewModelMapper.summaries(
     summaries,
@@ -35,6 +43,8 @@ List<ChatListItemViewModel> chatListItems(
     savedMessagesTitle: strings.savedMessagesTitle,
     peerTitle: (id) => names[id] ?? strings.userUnknown,
     peerAvatarSeed: (id) => names.containsKey(id) ? null : groupAvatarSeed(id),
+    directPreview: (id) =>
+        blockedIds.contains(id) ? strings.contactBlocked : null,
   );
 }
 
@@ -48,13 +58,19 @@ List<ChatHeldSenderViewModel> chatHeldSenderItems(
   List<HeldSender> held, {
   required List<ContactProjection> contacts,
   required String unknownUser,
+  Set<String> blocked = const {},
 }) {
   final usernames = {
-    for (final contact in contacts) contact.userId: contact.username,
+    for (final contact in contacts)
+      if (contact.username.isNotEmpty) contact.userId: contact.username,
   };
   return [
     for (final sender in held)
-      if (sender.count > 0)
+      if (sender.count > 0 &&
+          !blocked.contains(sender.userId) &&
+          !contacts.any(
+            (contact) => contact.isBlocked && contact.userId == sender.userId,
+          ))
         _heldSenderItem(sender, usernames[sender.userId], unknownUser),
   ];
 }

@@ -633,6 +633,37 @@ class AppLocalizationsEn extends AppLocalizations {
   String get contactBlockAction => 'Block';
 
   @override
+  String get contactUnblockAction => 'Unblock';
+
+  @override
+  String get contactActionFailed => 'Could not update this contact. Try again.';
+
+  @override
+  String get chatBlockedBanner =>
+      'You blocked this person. Unblock them to send messages.';
+
+  @override
+  String get contactBlocked => 'Blocked';
+
+  @override
+  String get contactAddAction => 'Add to contacts';
+
+  @override
+  String get contactAlreadySaved => 'In contacts';
+
+  @override
+  String get contactRemoveAction => 'Remove from contacts';
+
+  @override
+  String contactRemoveConfirmation(String name) {
+    return 'Remove $name from contacts? Your chat history and verification stay on this phone, and $name leaves your contact list.';
+  }
+
+  @override
+  String get contactBlockConfirmation =>
+      'Blocking hides their direct messages, receipts, alerts, and online status on all your devices. They are not told and can still send encrypted messages to the server. Shared groups remain unaffected.';
+
+  @override
   String get contactSensitiveBlocked =>
       'Messaging is withheld until this identity and every device pass verification.';
 
@@ -1772,7 +1803,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsDiscoverabilitySummary =>
-      'On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration.';
+      'On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration. Once contact codes are available, anyone you show your code to can still add you.';
 
   @override
   String get settingsDiscoverabilityLoading => 'Checking account setting…';

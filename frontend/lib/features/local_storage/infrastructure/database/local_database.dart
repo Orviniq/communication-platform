@@ -2,6 +2,8 @@
 
 import 'dart:convert';
 
+import 'package:communication_platform/features/groups/domain/group_model.dart';
+import 'package:communication_platform/features/voice/domain/room_model.dart';
 import 'package:drift/drift.dart';
 
 part 'local_database.g.dart';
@@ -106,6 +108,42 @@ class Users extends Table {
   BlobColumn get directoryEntryCiphertext => blob()();
   IntColumn get localState =>
       integer().check(localState.isBetweenValues(0, 7))();
+
+  @override
+  Set<Column<Object>> get primaryKey => {userId};
+}
+
+class ContactEntries extends Table {
+  TextColumn get userId => text()();
+  IntColumn get revision =>
+      integer().check(revision.isBetweenValues(1, 0xffffffff))();
+  TextColumn get authorDeviceId => text()();
+  IntColumn get state => integer().check(state.isBetweenValues(0, 1))();
+  TextColumn get username => text().nullable()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {userId};
+
+  @override
+  List<String> get customConstraints => [
+    "CHECK (state = 1 OR username IS NULL OR username = '')",
+  ];
+}
+
+class BlockedPeers extends Table {
+  TextColumn get userId => text()();
+  IntColumn get revision =>
+      integer().check(revision.isBetweenValues(1, 0xffffffff))();
+  TextColumn get authorDeviceId => text()();
+  BoolColumn get blocked => boolean()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {userId};
+}
+
+class CoMemberNames extends Table {
+  TextColumn get userId => text()();
+  TextColumn get username => text()();
 
   @override
   Set<Column<Object>> get primaryKey => {userId};
@@ -1350,13 +1388,16 @@ class StorageMigrationHooks {
     LocalPreferences,
     PresenceDevices,
     QuarantineRecords,
+    ContactEntries,
+    BlockedPeers,
+    CoMemberNames,
   ],
 )
 final class LocalDatabase extends _$LocalDatabase {
   LocalDatabase(super.executor, {StorageMigrationHooks? migrationHooks})
     : _migrationHooks = migrationHooks ?? const StorageMigrationHooks();
 
-  static const currentSchemaVersion = 26;
+  static const currentSchemaVersion = 27;
   final StorageMigrationHooks _migrationHooks;
 
   @override
@@ -2092,6 +2133,11 @@ final class LocalDatabase extends _$LocalDatabase {
           // version keeps the rows it has.
           await migrator.createTable(presenceDevices);
         }
+        if (from < 27) {
+          await migrator.createTable(contactEntries);
+          await migrator.createTable(blockedPeers);
+          await migrator.createTable(coMemberNames);
+        }
         await _migrationHooks.afterUpgrade(from, to);
       });
     },
@@ -2111,6 +2157,79 @@ final class LocalDatabase extends _$LocalDatabase {
 
   Future<T> writeTransaction<T>(Future<T> Function() operation) {
     return transaction(operation);
+  }
+
+  Future<void> ensureUserAnchor(String userId) async {
+    await into(users).insert(
+      UsersCompanion.insert(
+        userId: userId,
+        activated: false,
+        directoryEntryCiphertext: Uint8List(0),
+        localState: 0,
+      ),
+      mode: InsertMode.insertOrIgnore,
+    );
+  }
+
+  // Both stored control projections encode their roster as a JSON members
+  // array. Scope it to active states where this account is still a member.
+  String get _activeCoMemberIdsSql =>
+      '''
+WITH account(user_id) AS (
+  SELECT COALESCE(?1, (SELECT CAST(user_id_ciphertext AS TEXT) FROM account_session))
+)
+SELECT member.value ->> 'user_id' AS user_id
+FROM group_states state, json_each(
+  CAST(state.control_projection_ciphertext AS TEXT), '\$.members'
+) member
+WHERE state.lifecycle = ${GroupLifecycle.active.index}
+  AND member.value ->> 'membership' = ${GroupMembershipState.active.index}
+  AND member.value ->> 'user_id' IS NOT NULL
+  AND ((SELECT user_id FROM account) IS NULL OR EXISTS (
+    SELECT 1 FROM json_each(
+      CAST(state.control_projection_ciphertext AS TEXT), '\$.members'
+    ) own
+    WHERE own.value ->> 'user_id' = (SELECT user_id FROM account)
+      AND own.value ->> 'membership' = ${GroupMembershipState.active.index}
+  ))
+UNION
+SELECT member.value ->> 'user_id'
+FROM room_states state, json_each(
+  CAST(state.control_projection_ciphertext AS TEXT), '\$.members'
+) member
+WHERE state.lifecycle = ${RoomLifecycle.active.index}
+  AND member.value ->> 'membership' = ${RoomMembershipState.active.index}
+  AND member.value ->> 'user_id' IS NOT NULL
+  AND ((SELECT user_id FROM account) IS NULL OR EXISTS (
+    SELECT 1 FROM json_each(
+      CAST(state.control_projection_ciphertext AS TEXT), '\$.members'
+    ) own
+    WHERE own.value ->> 'user_id' = (SELECT user_id FROM account)
+      AND own.value ->> 'membership' = ${RoomMembershipState.active.index}
+  ))
+''';
+
+  Future<Set<String>> readActiveCoMemberIds(String ownUserId) async {
+    final rows = await customSelect(
+      _activeCoMemberIdsSql,
+      variables: [Variable(ownUserId)],
+      readsFrom: {groupStates, roomStates},
+    ).get();
+    return {for (final row in rows) row.read<String>('user_id')};
+  }
+
+  Future<void> pruneCoMemberNames([String? ownUserId]) async {
+    await customUpdate(
+      '''
+DELETE FROM co_member_names
+WHERE user_id = ?1
+   OR (user_id NOT IN (SELECT user_id FROM contact_entries WHERE state = 1)
+       AND user_id NOT IN ($_activeCoMemberIdsSql))
+''',
+      variables: [Variable<String>(ownUserId)],
+      updates: {coMemberNames},
+      updateKind: UpdateKind.delete,
+    );
   }
 
   Stream<List<Conversation>> watchConversationRows() {

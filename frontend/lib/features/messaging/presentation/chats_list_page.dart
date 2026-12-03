@@ -72,6 +72,7 @@ class _ChatsListPageState extends State<ChatsListPage> with ChatListMuteClock {
     // Senders with envelopes held for a verification (ADR-093 D18). A failed
     // read leaves them out: the conversations are the list's own content.
     final held = ref.watch(heldSendersProvider);
+    final blocked = ref.watch(blockedPeerIdsProvider).value ?? const <String>{};
     final strings = AppLocalizations.of(context);
     final model = summaries.when(
       data: (items) => contactsReady
@@ -79,6 +80,7 @@ class _ChatsListPageState extends State<ChatsListPage> with ChatListMuteClock {
               items: chatListItems(
                 items,
                 contacts: contactList,
+                blocked: blocked,
                 now: mutedAsOf,
                 strings: strings,
               ),
@@ -86,6 +88,7 @@ class _ChatsListPageState extends State<ChatsListPage> with ChatListMuteClock {
                 held.value ?? const <HeldSender>[],
                 contacts: contactList,
                 unknownUser: strings.userUnknown,
+                blocked: blocked,
               ),
               loading: false,
               failed: false,

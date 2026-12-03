@@ -5,6 +5,7 @@ import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/groups/domain/group_model.dart';
 import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
+import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_application_event_projector.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
@@ -730,6 +731,8 @@ WHERE c.singleton_id = 1
         applicationEvent: pairwise.applicationEvent,
         unsupportedApplicationEvent: pairwise.unsupportedApplicationEvent,
         deviceControlEvent: pairwise.deviceControlEvent,
+        contactControl: pairwise.contactControl,
+        discardOpenedPayload: pairwise.discardOpenedPayload,
         historyApplicationEvents: pairwise.historyApplicationEvents,
       );
       final pairwiseStore = DriftPairwiseTransportStore(
@@ -1116,10 +1119,14 @@ SELECT
   MAX(held_at) AS latest_held_at
 FROM inbox_envelopes
 WHERE held_sender_user_id IS NOT NULL AND processing_state IN (2, 3, 5)
+  AND NOT EXISTS (
+    SELECT 1 FROM blocked_peers b
+    WHERE b.user_id = held_sender_user_id AND b.blocked = 1
+  )
 GROUP BY held_sender_user_id
 ORDER BY held_sender_user_id
 ''',
-      readsFrom: {database.inboxEnvelopes},
+      readsFrom: {database.inboxEnvelopes, database.blockedPeers},
     );
     return query
         .watch()
@@ -1432,12 +1439,90 @@ ORDER BY held_sender_user_id
     ).refreshTransportForEventInsideTransaction(preparation.eventId);
   });
 
+  // Keep transfer completion behind its history and snapshot even when a
+  // prerequisite is waiting for a relay retry. Other transfers are independent.
+  Expression<bool> get _historyPrerequisitesAccepted =>
+      CustomExpression<bool>('''
+CASE
+  WHEN operation_id LIKE 'history-batch:%' OR
+       operation_id LIKE 'history-snapshot:%' OR
+       operation_id LIKE 'history-transfer-complete:%' OR
+       operation_id LIKE 'history-unavailable:%'
+  THEN NOT EXISTS (
+    SELECT 1 FROM outbox_operations prior
+    WHERE prior.recipient_device_id = outbox_operations.recipient_device_id
+      AND prior.attempt_state <> ${OutboxAttemptState.accepted.index}
+      AND (
+        (prior.operation_id LIKE 'history-batch:' ||
+            substr(outbox_operations.operation_id, instr(outbox_operations.operation_id, ':') + 1, 32) || ':%'
+          AND (outbox_operations.operation_id NOT LIKE 'history-batch:%' OR
+            CAST(substr(prior.operation_id, 48) AS INTEGER) <
+              CAST(substr(outbox_operations.operation_id, 48) AS INTEGER)))
+        OR (outbox_operations.operation_id NOT LIKE 'history-batch:%' AND
+            outbox_operations.operation_id NOT LIKE 'history-snapshot:%' AND
+            prior.operation_id LIKE 'history-snapshot:' ||
+              substr(outbox_operations.operation_id, instr(outbox_operations.operation_id, ':') + 1, 32) || ':%')
+      )
+  )
+  ELSE 1
+END
+''');
+
+  Future<void> _stopBlockedDirectOutbox(DateTime now) async {
+    final blocked = await database
+        .customSelect(
+          '''
+SELECT ob.operation_id, ob.event_id, ob.recipient_device_id
+FROM outbox_operations ob
+JOIN ${database.storedApplicationEvents.actualTableName} event ON event.event_id = ob.event_id
+JOIN conversations chat ON chat.conversation_id = event.conversation_id
+JOIN blocked_peers block ON block.user_id = ob.recipient_user_id
+WHERE chat.kind = ${ConversationKind.direct.index}
+  AND chat.peer_user_id = ob.recipient_user_id
+  AND block.blocked = 1
+  AND ob.attempt_state IN (${OutboxAttemptState.queued.index},
+    ${OutboxAttemptState.sending.index}, ${OutboxAttemptState.retryWait.index})
+''',
+          readsFrom: {
+            database.outboxOperations,
+            database.storedApplicationEvents,
+            database.conversations,
+            database.blockedPeers,
+          },
+        )
+        .get();
+    if (blocked.isEmpty) return;
+    final events = <String>{};
+    for (final row in blocked) {
+      await (database.update(database.outboxOperations)..where(
+            (item) =>
+                item.operationId.equals(row.read<String>('operation_id')) &
+                item.recipientDeviceId.equals(
+                  row.read<String>('recipient_device_id'),
+                ),
+          ))
+          .write(
+            OutboxOperationsCompanion(
+              attemptState: Value(OutboxAttemptState.permanentlyFailed.index),
+              terminalAt: Value(now),
+              nextAttemptAt: const Value(null),
+            ),
+          );
+      events.add(row.read<String>('event_id'));
+    }
+    final projector = DriftApplicationEventProjector(database);
+    for (final event in events) {
+      await projector.refreshTransportForEventInsideTransaction(event);
+    }
+  }
+
   @override
   Future<Result<OutboxBatch?>> beginNextOutboxBatch({
     required DateTime now,
   }) async {
     try {
       final batch = await database.writeTransaction(() async {
+        await _stopBlockedDirectOutbox(now);
         var first =
             await (database.select(database.outboxOperations)
                   ..where(
@@ -1463,7 +1548,8 @@ ORDER BY held_sender_user_id
                               OutboxAttemptState.retryWait.index,
                             )) &
                         (row.nextAttemptAt.isNull() |
-                            row.nextAttemptAt.isSmallerOrEqualValue(now)),
+                            row.nextAttemptAt.isSmallerOrEqualValue(now)) &
+                        _historyPrerequisitesAccepted,
                   )
                   ..orderBy([
                     (row) => OrderingTerm.asc(row.operationId),

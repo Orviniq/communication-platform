@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/application/ports/port.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
@@ -72,7 +73,49 @@ abstract interface class ContactLocalPort implements Port {
 
   Stream<ContactProjection?> watchContact(String userId);
 
-  Future<Result<void>> upsertContactUser(DirectoryUser user);
+  Stream<Map<String, String>> watchCoMemberNames();
+
+  Stream<List<ContactProjection>> watchMemberContacts(Set<String> userIds);
+
+  Future<List<ContactEntryRecord>> readAllContactEntries();
+
+  Future<List<BlockedPeerRecord>> readAllBlockedPeers();
+
+  Future<ContactEntryRecord?> readContactEntry(String userId);
+
+  Future<BlockedPeerRecord?> readBlockedPeer(String userId);
+
+  Future<Result<ContactEntryRecord>> saveLocalContact({
+    required String userId,
+    required String? username,
+    required String localDeviceId,
+    required String ownUserId,
+  });
+
+  Future<Result<ContactEntryRecord>> removeLocalContact({
+    required String userId,
+    required String localDeviceId,
+    required String ownUserId,
+  });
+
+  Future<Result<BlockedPeerRecord>> setLocalBlock({
+    required String userId,
+    required bool blocked,
+    required String localDeviceId,
+    required String ownUserId,
+  });
+
+  Future<void> applyContactEntryRecordsInsideTransaction(
+    List<ContactEntryRecord> records, {
+    required String ownUserId,
+  });
+
+  Future<void> applyBlockedPeerRecordsInsideTransaction(
+    List<BlockedPeerRecord> records, {
+    required String ownUserId,
+  });
+
+  Future<void> pruneCoMemberNames({String? ownUserId});
 
   Future<Result<ContactTrustRecord?>> readTrust(String userId);
 

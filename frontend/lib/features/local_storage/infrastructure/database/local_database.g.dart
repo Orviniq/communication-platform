@@ -26761,6 +26761,920 @@ class QuarantineRecordsCompanion extends UpdateCompanion<QuarantineRecord> {
   }
 }
 
+class $ContactEntriesTable extends ContactEntries
+    with TableInfo<$ContactEntriesTable, ContactEntry> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ContactEntriesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _revisionMeta = const VerificationMeta(
+    'revision',
+  );
+  @override
+  late final GeneratedColumn<int> revision = GeneratedColumn<int>(
+    'revision',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(revision).isBetweenValues(1, 0xffffffff),
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _authorDeviceIdMeta = const VerificationMeta(
+    'authorDeviceId',
+  );
+  @override
+  late final GeneratedColumn<String> authorDeviceId = GeneratedColumn<String>(
+    'author_device_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _stateMeta = const VerificationMeta('state');
+  @override
+  late final GeneratedColumn<int> state = GeneratedColumn<int>(
+    'state',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(state).isBetweenValues(0, 1),
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _usernameMeta = const VerificationMeta(
+    'username',
+  );
+  @override
+  late final GeneratedColumn<String> username = GeneratedColumn<String>(
+    'username',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    userId,
+    revision,
+    authorDeviceId,
+    state,
+    username,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'contact_entries';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<ContactEntry> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
+    }
+    if (data.containsKey('revision')) {
+      context.handle(
+        _revisionMeta,
+        revision.isAcceptableOrUnknown(data['revision']!, _revisionMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_revisionMeta);
+    }
+    if (data.containsKey('author_device_id')) {
+      context.handle(
+        _authorDeviceIdMeta,
+        authorDeviceId.isAcceptableOrUnknown(
+          data['author_device_id']!,
+          _authorDeviceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_authorDeviceIdMeta);
+    }
+    if (data.containsKey('state')) {
+      context.handle(
+        _stateMeta,
+        state.isAcceptableOrUnknown(data['state']!, _stateMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_stateMeta);
+    }
+    if (data.containsKey('username')) {
+      context.handle(
+        _usernameMeta,
+        username.isAcceptableOrUnknown(data['username']!, _usernameMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {userId};
+  @override
+  ContactEntry map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ContactEntry(
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      )!,
+      revision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}revision'],
+      )!,
+      authorDeviceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}author_device_id'],
+      )!,
+      state: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}state'],
+      )!,
+      username: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}username'],
+      ),
+    );
+  }
+
+  @override
+  $ContactEntriesTable createAlias(String alias) {
+    return $ContactEntriesTable(attachedDatabase, alias);
+  }
+}
+
+class ContactEntry extends DataClass implements Insertable<ContactEntry> {
+  final String userId;
+  final int revision;
+  final String authorDeviceId;
+  final int state;
+  final String? username;
+  const ContactEntry({
+    required this.userId,
+    required this.revision,
+    required this.authorDeviceId,
+    required this.state,
+    this.username,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['user_id'] = Variable<String>(userId);
+    map['revision'] = Variable<int>(revision);
+    map['author_device_id'] = Variable<String>(authorDeviceId);
+    map['state'] = Variable<int>(state);
+    if (!nullToAbsent || username != null) {
+      map['username'] = Variable<String>(username);
+    }
+    return map;
+  }
+
+  ContactEntriesCompanion toCompanion(bool nullToAbsent) {
+    return ContactEntriesCompanion(
+      userId: Value(userId),
+      revision: Value(revision),
+      authorDeviceId: Value(authorDeviceId),
+      state: Value(state),
+      username: username == null && nullToAbsent
+          ? const Value.absent()
+          : Value(username),
+    );
+  }
+
+  factory ContactEntry.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ContactEntry(
+      userId: serializer.fromJson<String>(json['userId']),
+      revision: serializer.fromJson<int>(json['revision']),
+      authorDeviceId: serializer.fromJson<String>(json['authorDeviceId']),
+      state: serializer.fromJson<int>(json['state']),
+      username: serializer.fromJson<String?>(json['username']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'userId': serializer.toJson<String>(userId),
+      'revision': serializer.toJson<int>(revision),
+      'authorDeviceId': serializer.toJson<String>(authorDeviceId),
+      'state': serializer.toJson<int>(state),
+      'username': serializer.toJson<String?>(username),
+    };
+  }
+
+  ContactEntry copyWith({
+    String? userId,
+    int? revision,
+    String? authorDeviceId,
+    int? state,
+    Value<String?> username = const Value.absent(),
+  }) => ContactEntry(
+    userId: userId ?? this.userId,
+    revision: revision ?? this.revision,
+    authorDeviceId: authorDeviceId ?? this.authorDeviceId,
+    state: state ?? this.state,
+    username: username.present ? username.value : this.username,
+  );
+  ContactEntry copyWithCompanion(ContactEntriesCompanion data) {
+    return ContactEntry(
+      userId: data.userId.present ? data.userId.value : this.userId,
+      revision: data.revision.present ? data.revision.value : this.revision,
+      authorDeviceId: data.authorDeviceId.present
+          ? data.authorDeviceId.value
+          : this.authorDeviceId,
+      state: data.state.present ? data.state.value : this.state,
+      username: data.username.present ? data.username.value : this.username,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ContactEntry(')
+          ..write('userId: $userId, ')
+          ..write('revision: $revision, ')
+          ..write('authorDeviceId: $authorDeviceId, ')
+          ..write('state: $state, ')
+          ..write('username: $username')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(userId, revision, authorDeviceId, state, username);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ContactEntry &&
+          other.userId == this.userId &&
+          other.revision == this.revision &&
+          other.authorDeviceId == this.authorDeviceId &&
+          other.state == this.state &&
+          other.username == this.username);
+}
+
+class ContactEntriesCompanion extends UpdateCompanion<ContactEntry> {
+  final Value<String> userId;
+  final Value<int> revision;
+  final Value<String> authorDeviceId;
+  final Value<int> state;
+  final Value<String?> username;
+  final Value<int> rowid;
+  const ContactEntriesCompanion({
+    this.userId = const Value.absent(),
+    this.revision = const Value.absent(),
+    this.authorDeviceId = const Value.absent(),
+    this.state = const Value.absent(),
+    this.username = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  ContactEntriesCompanion.insert({
+    required String userId,
+    required int revision,
+    required String authorDeviceId,
+    required int state,
+    this.username = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : userId = Value(userId),
+       revision = Value(revision),
+       authorDeviceId = Value(authorDeviceId),
+       state = Value(state);
+  static Insertable<ContactEntry> custom({
+    Expression<String>? userId,
+    Expression<int>? revision,
+    Expression<String>? authorDeviceId,
+    Expression<int>? state,
+    Expression<String>? username,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (userId != null) 'user_id': userId,
+      if (revision != null) 'revision': revision,
+      if (authorDeviceId != null) 'author_device_id': authorDeviceId,
+      if (state != null) 'state': state,
+      if (username != null) 'username': username,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  ContactEntriesCompanion copyWith({
+    Value<String>? userId,
+    Value<int>? revision,
+    Value<String>? authorDeviceId,
+    Value<int>? state,
+    Value<String?>? username,
+    Value<int>? rowid,
+  }) {
+    return ContactEntriesCompanion(
+      userId: userId ?? this.userId,
+      revision: revision ?? this.revision,
+      authorDeviceId: authorDeviceId ?? this.authorDeviceId,
+      state: state ?? this.state,
+      username: username ?? this.username,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
+    if (revision.present) {
+      map['revision'] = Variable<int>(revision.value);
+    }
+    if (authorDeviceId.present) {
+      map['author_device_id'] = Variable<String>(authorDeviceId.value);
+    }
+    if (state.present) {
+      map['state'] = Variable<int>(state.value);
+    }
+    if (username.present) {
+      map['username'] = Variable<String>(username.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ContactEntriesCompanion(')
+          ..write('userId: $userId, ')
+          ..write('revision: $revision, ')
+          ..write('authorDeviceId: $authorDeviceId, ')
+          ..write('state: $state, ')
+          ..write('username: $username, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $BlockedPeersTable extends BlockedPeers
+    with TableInfo<$BlockedPeersTable, BlockedPeer> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $BlockedPeersTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _revisionMeta = const VerificationMeta(
+    'revision',
+  );
+  @override
+  late final GeneratedColumn<int> revision = GeneratedColumn<int>(
+    'revision',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(revision).isBetweenValues(1, 0xffffffff),
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _authorDeviceIdMeta = const VerificationMeta(
+    'authorDeviceId',
+  );
+  @override
+  late final GeneratedColumn<String> authorDeviceId = GeneratedColumn<String>(
+    'author_device_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _blockedMeta = const VerificationMeta(
+    'blocked',
+  );
+  @override
+  late final GeneratedColumn<bool> blocked = GeneratedColumn<bool>(
+    'blocked',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("blocked" IN (0, 1))',
+    ),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    userId,
+    revision,
+    authorDeviceId,
+    blocked,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'blocked_peers';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<BlockedPeer> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
+    }
+    if (data.containsKey('revision')) {
+      context.handle(
+        _revisionMeta,
+        revision.isAcceptableOrUnknown(data['revision']!, _revisionMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_revisionMeta);
+    }
+    if (data.containsKey('author_device_id')) {
+      context.handle(
+        _authorDeviceIdMeta,
+        authorDeviceId.isAcceptableOrUnknown(
+          data['author_device_id']!,
+          _authorDeviceIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_authorDeviceIdMeta);
+    }
+    if (data.containsKey('blocked')) {
+      context.handle(
+        _blockedMeta,
+        blocked.isAcceptableOrUnknown(data['blocked']!, _blockedMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_blockedMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {userId};
+  @override
+  BlockedPeer map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return BlockedPeer(
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      )!,
+      revision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}revision'],
+      )!,
+      authorDeviceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}author_device_id'],
+      )!,
+      blocked: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}blocked'],
+      )!,
+    );
+  }
+
+  @override
+  $BlockedPeersTable createAlias(String alias) {
+    return $BlockedPeersTable(attachedDatabase, alias);
+  }
+}
+
+class BlockedPeer extends DataClass implements Insertable<BlockedPeer> {
+  final String userId;
+  final int revision;
+  final String authorDeviceId;
+  final bool blocked;
+  const BlockedPeer({
+    required this.userId,
+    required this.revision,
+    required this.authorDeviceId,
+    required this.blocked,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['user_id'] = Variable<String>(userId);
+    map['revision'] = Variable<int>(revision);
+    map['author_device_id'] = Variable<String>(authorDeviceId);
+    map['blocked'] = Variable<bool>(blocked);
+    return map;
+  }
+
+  BlockedPeersCompanion toCompanion(bool nullToAbsent) {
+    return BlockedPeersCompanion(
+      userId: Value(userId),
+      revision: Value(revision),
+      authorDeviceId: Value(authorDeviceId),
+      blocked: Value(blocked),
+    );
+  }
+
+  factory BlockedPeer.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return BlockedPeer(
+      userId: serializer.fromJson<String>(json['userId']),
+      revision: serializer.fromJson<int>(json['revision']),
+      authorDeviceId: serializer.fromJson<String>(json['authorDeviceId']),
+      blocked: serializer.fromJson<bool>(json['blocked']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'userId': serializer.toJson<String>(userId),
+      'revision': serializer.toJson<int>(revision),
+      'authorDeviceId': serializer.toJson<String>(authorDeviceId),
+      'blocked': serializer.toJson<bool>(blocked),
+    };
+  }
+
+  BlockedPeer copyWith({
+    String? userId,
+    int? revision,
+    String? authorDeviceId,
+    bool? blocked,
+  }) => BlockedPeer(
+    userId: userId ?? this.userId,
+    revision: revision ?? this.revision,
+    authorDeviceId: authorDeviceId ?? this.authorDeviceId,
+    blocked: blocked ?? this.blocked,
+  );
+  BlockedPeer copyWithCompanion(BlockedPeersCompanion data) {
+    return BlockedPeer(
+      userId: data.userId.present ? data.userId.value : this.userId,
+      revision: data.revision.present ? data.revision.value : this.revision,
+      authorDeviceId: data.authorDeviceId.present
+          ? data.authorDeviceId.value
+          : this.authorDeviceId,
+      blocked: data.blocked.present ? data.blocked.value : this.blocked,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BlockedPeer(')
+          ..write('userId: $userId, ')
+          ..write('revision: $revision, ')
+          ..write('authorDeviceId: $authorDeviceId, ')
+          ..write('blocked: $blocked')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(userId, revision, authorDeviceId, blocked);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is BlockedPeer &&
+          other.userId == this.userId &&
+          other.revision == this.revision &&
+          other.authorDeviceId == this.authorDeviceId &&
+          other.blocked == this.blocked);
+}
+
+class BlockedPeersCompanion extends UpdateCompanion<BlockedPeer> {
+  final Value<String> userId;
+  final Value<int> revision;
+  final Value<String> authorDeviceId;
+  final Value<bool> blocked;
+  final Value<int> rowid;
+  const BlockedPeersCompanion({
+    this.userId = const Value.absent(),
+    this.revision = const Value.absent(),
+    this.authorDeviceId = const Value.absent(),
+    this.blocked = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  BlockedPeersCompanion.insert({
+    required String userId,
+    required int revision,
+    required String authorDeviceId,
+    required bool blocked,
+    this.rowid = const Value.absent(),
+  }) : userId = Value(userId),
+       revision = Value(revision),
+       authorDeviceId = Value(authorDeviceId),
+       blocked = Value(blocked);
+  static Insertable<BlockedPeer> custom({
+    Expression<String>? userId,
+    Expression<int>? revision,
+    Expression<String>? authorDeviceId,
+    Expression<bool>? blocked,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (userId != null) 'user_id': userId,
+      if (revision != null) 'revision': revision,
+      if (authorDeviceId != null) 'author_device_id': authorDeviceId,
+      if (blocked != null) 'blocked': blocked,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  BlockedPeersCompanion copyWith({
+    Value<String>? userId,
+    Value<int>? revision,
+    Value<String>? authorDeviceId,
+    Value<bool>? blocked,
+    Value<int>? rowid,
+  }) {
+    return BlockedPeersCompanion(
+      userId: userId ?? this.userId,
+      revision: revision ?? this.revision,
+      authorDeviceId: authorDeviceId ?? this.authorDeviceId,
+      blocked: blocked ?? this.blocked,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
+    if (revision.present) {
+      map['revision'] = Variable<int>(revision.value);
+    }
+    if (authorDeviceId.present) {
+      map['author_device_id'] = Variable<String>(authorDeviceId.value);
+    }
+    if (blocked.present) {
+      map['blocked'] = Variable<bool>(blocked.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BlockedPeersCompanion(')
+          ..write('userId: $userId, ')
+          ..write('revision: $revision, ')
+          ..write('authorDeviceId: $authorDeviceId, ')
+          ..write('blocked: $blocked, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $CoMemberNamesTable extends CoMemberNames
+    with TableInfo<$CoMemberNamesTable, CoMemberName> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CoMemberNamesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _usernameMeta = const VerificationMeta(
+    'username',
+  );
+  @override
+  late final GeneratedColumn<String> username = GeneratedColumn<String>(
+    'username',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [userId, username];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'co_member_names';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<CoMemberName> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
+    }
+    if (data.containsKey('username')) {
+      context.handle(
+        _usernameMeta,
+        username.isAcceptableOrUnknown(data['username']!, _usernameMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_usernameMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {userId};
+  @override
+  CoMemberName map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CoMemberName(
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      )!,
+      username: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}username'],
+      )!,
+    );
+  }
+
+  @override
+  $CoMemberNamesTable createAlias(String alias) {
+    return $CoMemberNamesTable(attachedDatabase, alias);
+  }
+}
+
+class CoMemberName extends DataClass implements Insertable<CoMemberName> {
+  final String userId;
+  final String username;
+  const CoMemberName({required this.userId, required this.username});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['user_id'] = Variable<String>(userId);
+    map['username'] = Variable<String>(username);
+    return map;
+  }
+
+  CoMemberNamesCompanion toCompanion(bool nullToAbsent) {
+    return CoMemberNamesCompanion(
+      userId: Value(userId),
+      username: Value(username),
+    );
+  }
+
+  factory CoMemberName.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CoMemberName(
+      userId: serializer.fromJson<String>(json['userId']),
+      username: serializer.fromJson<String>(json['username']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'userId': serializer.toJson<String>(userId),
+      'username': serializer.toJson<String>(username),
+    };
+  }
+
+  CoMemberName copyWith({String? userId, String? username}) => CoMemberName(
+    userId: userId ?? this.userId,
+    username: username ?? this.username,
+  );
+  CoMemberName copyWithCompanion(CoMemberNamesCompanion data) {
+    return CoMemberName(
+      userId: data.userId.present ? data.userId.value : this.userId,
+      username: data.username.present ? data.username.value : this.username,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CoMemberName(')
+          ..write('userId: $userId, ')
+          ..write('username: $username')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(userId, username);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CoMemberName &&
+          other.userId == this.userId &&
+          other.username == this.username);
+}
+
+class CoMemberNamesCompanion extends UpdateCompanion<CoMemberName> {
+  final Value<String> userId;
+  final Value<String> username;
+  final Value<int> rowid;
+  const CoMemberNamesCompanion({
+    this.userId = const Value.absent(),
+    this.username = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  CoMemberNamesCompanion.insert({
+    required String userId,
+    required String username,
+    this.rowid = const Value.absent(),
+  }) : userId = Value(userId),
+       username = Value(username);
+  static Insertable<CoMemberName> custom({
+    Expression<String>? userId,
+    Expression<String>? username,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (userId != null) 'user_id': userId,
+      if (username != null) 'username': username,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  CoMemberNamesCompanion copyWith({
+    Value<String>? userId,
+    Value<String>? username,
+    Value<int>? rowid,
+  }) {
+    return CoMemberNamesCompanion(
+      userId: userId ?? this.userId,
+      username: username ?? this.username,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
+    if (username.present) {
+      map['username'] = Variable<String>(username.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CoMemberNamesCompanion(')
+          ..write('userId: $userId, ')
+          ..write('username: $username, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$LocalDatabase extends GeneratedDatabase {
   _$LocalDatabase(QueryExecutor e) : super(e);
   $LocalDatabaseManager get managers => $LocalDatabaseManager(this);
@@ -26857,6 +27771,9 @@ abstract class _$LocalDatabase extends GeneratedDatabase {
   );
   late final $QuarantineRecordsTable quarantineRecords =
       $QuarantineRecordsTable(this);
+  late final $ContactEntriesTable contactEntries = $ContactEntriesTable(this);
+  late final $BlockedPeersTable blockedPeers = $BlockedPeersTable(this);
+  late final $CoMemberNamesTable coMemberNames = $CoMemberNamesTable(this);
   late final Index messagesConversationOrdering = Index(
     'messages_conversation_ordering',
     'CREATE INDEX IF NOT EXISTS messages_conversation_ordering ON messages (conversation_id, ordering_ms, ordering_event_id, message_id)',
@@ -26946,6 +27863,9 @@ abstract class _$LocalDatabase extends GeneratedDatabase {
     localPreferences,
     presenceDevices,
     quarantineRecords,
+    contactEntries,
+    blockedPeers,
+    coMemberNames,
     messagesConversationOrdering,
     messagesPinnedByConversation,
     messagesUnreadByConversation,
@@ -43055,6 +43975,538 @@ typedef $$QuarantineRecordsTableProcessedTableManager =
       QuarantineRecord,
       PrefetchHooks Function()
     >;
+typedef $$ContactEntriesTableCreateCompanionBuilder =
+    ContactEntriesCompanion Function({
+      required String userId,
+      required int revision,
+      required String authorDeviceId,
+      required int state,
+      Value<String?> username,
+      Value<int> rowid,
+    });
+typedef $$ContactEntriesTableUpdateCompanionBuilder =
+    ContactEntriesCompanion Function({
+      Value<String> userId,
+      Value<int> revision,
+      Value<String> authorDeviceId,
+      Value<int> state,
+      Value<String?> username,
+      Value<int> rowid,
+    });
+
+class $$ContactEntriesTableFilterComposer
+    extends Composer<_$LocalDatabase, $ContactEntriesTable> {
+  $$ContactEntriesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get username => $composableBuilder(
+    column: $table.username,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$ContactEntriesTableOrderingComposer
+    extends Composer<_$LocalDatabase, $ContactEntriesTable> {
+  $$ContactEntriesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get username => $composableBuilder(
+    column: $table.username,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$ContactEntriesTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $ContactEntriesTable> {
+  $$ContactEntriesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<int> get revision =>
+      $composableBuilder(column: $table.revision, builder: (column) => column);
+
+  GeneratedColumn<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get state =>
+      $composableBuilder(column: $table.state, builder: (column) => column);
+
+  GeneratedColumn<String> get username =>
+      $composableBuilder(column: $table.username, builder: (column) => column);
+}
+
+class $$ContactEntriesTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $ContactEntriesTable,
+          ContactEntry,
+          $$ContactEntriesTableFilterComposer,
+          $$ContactEntriesTableOrderingComposer,
+          $$ContactEntriesTableAnnotationComposer,
+          $$ContactEntriesTableCreateCompanionBuilder,
+          $$ContactEntriesTableUpdateCompanionBuilder,
+          (
+            ContactEntry,
+            BaseReferences<_$LocalDatabase, $ContactEntriesTable, ContactEntry>,
+          ),
+          ContactEntry,
+          PrefetchHooks Function()
+        > {
+  $$ContactEntriesTableTableManager(
+    _$LocalDatabase db,
+    $ContactEntriesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ContactEntriesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$ContactEntriesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$ContactEntriesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> userId = const Value.absent(),
+                Value<int> revision = const Value.absent(),
+                Value<String> authorDeviceId = const Value.absent(),
+                Value<int> state = const Value.absent(),
+                Value<String?> username = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ContactEntriesCompanion(
+                userId: userId,
+                revision: revision,
+                authorDeviceId: authorDeviceId,
+                state: state,
+                username: username,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String userId,
+                required int revision,
+                required String authorDeviceId,
+                required int state,
+                Value<String?> username = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ContactEntriesCompanion.insert(
+                userId: userId,
+                revision: revision,
+                authorDeviceId: authorDeviceId,
+                state: state,
+                username: username,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$ContactEntriesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $ContactEntriesTable,
+      ContactEntry,
+      $$ContactEntriesTableFilterComposer,
+      $$ContactEntriesTableOrderingComposer,
+      $$ContactEntriesTableAnnotationComposer,
+      $$ContactEntriesTableCreateCompanionBuilder,
+      $$ContactEntriesTableUpdateCompanionBuilder,
+      (
+        ContactEntry,
+        BaseReferences<_$LocalDatabase, $ContactEntriesTable, ContactEntry>,
+      ),
+      ContactEntry,
+      PrefetchHooks Function()
+    >;
+typedef $$BlockedPeersTableCreateCompanionBuilder =
+    BlockedPeersCompanion Function({
+      required String userId,
+      required int revision,
+      required String authorDeviceId,
+      required bool blocked,
+      Value<int> rowid,
+    });
+typedef $$BlockedPeersTableUpdateCompanionBuilder =
+    BlockedPeersCompanion Function({
+      Value<String> userId,
+      Value<int> revision,
+      Value<String> authorDeviceId,
+      Value<bool> blocked,
+      Value<int> rowid,
+    });
+
+class $$BlockedPeersTableFilterComposer
+    extends Composer<_$LocalDatabase, $BlockedPeersTable> {
+  $$BlockedPeersTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get blocked => $composableBuilder(
+    column: $table.blocked,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$BlockedPeersTableOrderingComposer
+    extends Composer<_$LocalDatabase, $BlockedPeersTable> {
+  $$BlockedPeersTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get revision => $composableBuilder(
+    column: $table.revision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get blocked => $composableBuilder(
+    column: $table.blocked,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$BlockedPeersTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $BlockedPeersTable> {
+  $$BlockedPeersTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<int> get revision =>
+      $composableBuilder(column: $table.revision, builder: (column) => column);
+
+  GeneratedColumn<String> get authorDeviceId => $composableBuilder(
+    column: $table.authorDeviceId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get blocked =>
+      $composableBuilder(column: $table.blocked, builder: (column) => column);
+}
+
+class $$BlockedPeersTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $BlockedPeersTable,
+          BlockedPeer,
+          $$BlockedPeersTableFilterComposer,
+          $$BlockedPeersTableOrderingComposer,
+          $$BlockedPeersTableAnnotationComposer,
+          $$BlockedPeersTableCreateCompanionBuilder,
+          $$BlockedPeersTableUpdateCompanionBuilder,
+          (
+            BlockedPeer,
+            BaseReferences<_$LocalDatabase, $BlockedPeersTable, BlockedPeer>,
+          ),
+          BlockedPeer,
+          PrefetchHooks Function()
+        > {
+  $$BlockedPeersTableTableManager(_$LocalDatabase db, $BlockedPeersTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$BlockedPeersTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$BlockedPeersTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$BlockedPeersTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> userId = const Value.absent(),
+                Value<int> revision = const Value.absent(),
+                Value<String> authorDeviceId = const Value.absent(),
+                Value<bool> blocked = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => BlockedPeersCompanion(
+                userId: userId,
+                revision: revision,
+                authorDeviceId: authorDeviceId,
+                blocked: blocked,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String userId,
+                required int revision,
+                required String authorDeviceId,
+                required bool blocked,
+                Value<int> rowid = const Value.absent(),
+              }) => BlockedPeersCompanion.insert(
+                userId: userId,
+                revision: revision,
+                authorDeviceId: authorDeviceId,
+                blocked: blocked,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$BlockedPeersTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $BlockedPeersTable,
+      BlockedPeer,
+      $$BlockedPeersTableFilterComposer,
+      $$BlockedPeersTableOrderingComposer,
+      $$BlockedPeersTableAnnotationComposer,
+      $$BlockedPeersTableCreateCompanionBuilder,
+      $$BlockedPeersTableUpdateCompanionBuilder,
+      (
+        BlockedPeer,
+        BaseReferences<_$LocalDatabase, $BlockedPeersTable, BlockedPeer>,
+      ),
+      BlockedPeer,
+      PrefetchHooks Function()
+    >;
+typedef $$CoMemberNamesTableCreateCompanionBuilder =
+    CoMemberNamesCompanion Function({
+      required String userId,
+      required String username,
+      Value<int> rowid,
+    });
+typedef $$CoMemberNamesTableUpdateCompanionBuilder =
+    CoMemberNamesCompanion Function({
+      Value<String> userId,
+      Value<String> username,
+      Value<int> rowid,
+    });
+
+class $$CoMemberNamesTableFilterComposer
+    extends Composer<_$LocalDatabase, $CoMemberNamesTable> {
+  $$CoMemberNamesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get username => $composableBuilder(
+    column: $table.username,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$CoMemberNamesTableOrderingComposer
+    extends Composer<_$LocalDatabase, $CoMemberNamesTable> {
+  $$CoMemberNamesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get username => $composableBuilder(
+    column: $table.username,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$CoMemberNamesTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $CoMemberNamesTable> {
+  $$CoMemberNamesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<String> get username =>
+      $composableBuilder(column: $table.username, builder: (column) => column);
+}
+
+class $$CoMemberNamesTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $CoMemberNamesTable,
+          CoMemberName,
+          $$CoMemberNamesTableFilterComposer,
+          $$CoMemberNamesTableOrderingComposer,
+          $$CoMemberNamesTableAnnotationComposer,
+          $$CoMemberNamesTableCreateCompanionBuilder,
+          $$CoMemberNamesTableUpdateCompanionBuilder,
+          (
+            CoMemberName,
+            BaseReferences<_$LocalDatabase, $CoMemberNamesTable, CoMemberName>,
+          ),
+          CoMemberName,
+          PrefetchHooks Function()
+        > {
+  $$CoMemberNamesTableTableManager(
+    _$LocalDatabase db,
+    $CoMemberNamesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CoMemberNamesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CoMemberNamesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CoMemberNamesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> userId = const Value.absent(),
+                Value<String> username = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => CoMemberNamesCompanion(
+                userId: userId,
+                username: username,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String userId,
+                required String username,
+                Value<int> rowid = const Value.absent(),
+              }) => CoMemberNamesCompanion.insert(
+                userId: userId,
+                username: username,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$CoMemberNamesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $CoMemberNamesTable,
+      CoMemberName,
+      $$CoMemberNamesTableFilterComposer,
+      $$CoMemberNamesTableOrderingComposer,
+      $$CoMemberNamesTableAnnotationComposer,
+      $$CoMemberNamesTableCreateCompanionBuilder,
+      $$CoMemberNamesTableUpdateCompanionBuilder,
+      (
+        CoMemberName,
+        BaseReferences<_$LocalDatabase, $CoMemberNamesTable, CoMemberName>,
+      ),
+      CoMemberName,
+      PrefetchHooks Function()
+    >;
 
 class $LocalDatabaseManager {
   final _$LocalDatabase _db;
@@ -43200,4 +44652,10 @@ class $LocalDatabaseManager {
       $$PresenceDevicesTableTableManager(_db, _db.presenceDevices);
   $$QuarantineRecordsTableTableManager get quarantineRecords =>
       $$QuarantineRecordsTableTableManager(_db, _db.quarantineRecords);
+  $$ContactEntriesTableTableManager get contactEntries =>
+      $$ContactEntriesTableTableManager(_db, _db.contactEntries);
+  $$BlockedPeersTableTableManager get blockedPeers =>
+      $$BlockedPeersTableTableManager(_db, _db.blockedPeers);
+  $$CoMemberNamesTableTableManager get coMemberNames =>
+      $$CoMemberNamesTableTableManager(_db, _db.coMemberNames);
 }

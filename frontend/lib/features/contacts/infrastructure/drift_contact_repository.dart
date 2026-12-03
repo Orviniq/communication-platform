@@ -1,5 +1,12 @@
 import 'dart:convert';
 
+import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart'
+    show
+        BlockedPeerRecord,
+        ContactControlFormatException,
+        ContactControlProtocolV1,
+        ContactEntryRecord;
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
@@ -8,6 +15,7 @@ import 'package:communication_platform/features/contacts/application/ports/conta
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/devices/domain/linked_device_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
+import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:drift/drift.dart';
 
 final class DriftContactRepository implements ContactLocalPort {
@@ -22,67 +30,69 @@ final class DriftContactRepository implements ContactLocalPort {
   @override
   Stream<List<ContactProjection>> watchContacts({required String ownUserId}) =>
       _watchProjectionRows(
-        ownUserId: ownUserId,
+        'SELECT user_id FROM contact_entries WHERE state = 1 AND user_id <> ?',
+        [Variable(ownUserId.toLowerCase())],
       ).map((rows) => rows.map(_projection).toList(growable: false));
 
   @override
   Stream<ContactProjection?> watchContact(String userId) =>
-      _watchProjectionRows(
-        userId: userId,
-      ).map((rows) => rows.isEmpty ? null : _projection(rows.single));
+      _watchProjectionRows('SELECT ? AS user_id', [
+        Variable(userId.toLowerCase()),
+      ]).map((rows) => _projection(rows.single));
 
-  Stream<List<QueryRow>> _watchProjectionRows({
-    String? ownUserId,
-    String? userId,
-  }) {
-    final where = <String>['u.activated = 1'];
-    final variables = <Variable<Object>>[];
-    if (ownUserId != null) {
-      where.add('u.user_id <> ?');
-      variables.add(Variable<String>(ownUserId));
-    }
-    if (userId != null) {
-      where.add('u.user_id = ?');
-      variables.add(Variable<String>(userId));
-    }
-    return database
-        .customSelect(
-          '''
-SELECT u.user_id, u.directory_entry_ciphertext,
-       p.profile_ciphertext, p.version AS profile_version,
-       p.verification_state, lp.value_ciphertext AS trust_ciphertext
-FROM users u
-LEFT JOIN profiles p ON p.user_id = u.user_id
-LEFT JOIN local_preferences lp
-  ON lp.preference_key = '$_trustPrefix' || u.user_id
-WHERE ${where.join(' AND ')}
-ORDER BY u.directory_entry_ciphertext ASC
-''',
-          variables: variables,
-          readsFrom: {
-            database.users,
-            database.profiles,
-            database.localPreferences,
-          },
-        )
-        .watch();
+  @override
+  Stream<List<ContactProjection>> watchMemberContacts(Set<String> userIds) {
+    if (userIds.isEmpty) return Stream.value(const []);
+    // These roster IDs are already known to the caller. Read their contact
+    // labels, kept names and authenticated profiles in one reactive snapshot.
+    return _watchProjectionRows(
+      'WITH peers(user_id) AS (VALUES ${List.filled(userIds.length, '(?)').join(', ')}) '
+      'SELECT user_id FROM peers',
+      [for (final userId in userIds) Variable(userId)],
+    ).map((rows) => rows.map(_projection).toList(growable: false));
   }
+
+  @override
+  Stream<Map<String, String>> watchCoMemberNames() => database
+      .select(database.coMemberNames)
+      .watch()
+      .map((rows) => {for (final row in rows) row.userId: row.username});
+
+  Stream<List<QueryRow>> _watchProjectionRows(
+    String peers,
+    List<Variable<String>> variables,
+  ) => database
+      .customSelect(
+        '''
+SELECT peer.user_id, COALESCE(NULLIF(c.username, ''), cn.username, '') AS username,
+       c.state AS contact_state, b.blocked, p.profile_ciphertext,
+       p.verification_state, lp.value_ciphertext AS trust_ciphertext
+FROM ($peers) peer
+LEFT JOIN contact_entries c ON c.user_id = peer.user_id
+LEFT JOIN co_member_names cn ON cn.user_id = peer.user_id
+LEFT JOIN blocked_peers b ON b.user_id = peer.user_id
+LEFT JOIN profiles p ON p.user_id = peer.user_id
+LEFT JOIN local_preferences lp
+  ON lp.preference_key = '$_trustPrefix' || peer.user_id
+ORDER BY username, peer.user_id
+''',
+        variables: variables,
+        readsFrom: {
+          database.contactEntries,
+          database.coMemberNames,
+          database.blockedPeers,
+          database.profiles,
+          database.localPreferences,
+        },
+      )
+      .watch();
 
   ContactProjection _projection(QueryRow row) {
     final id = row.read<String>('user_id');
-    final username = utf8.decode(
-      row.read<Uint8List>('directory_entry_ciphertext'),
+    final trust = _storedTrustState(
+      id,
+      row.readNullable<Uint8List>('trust_ciphertext'),
     );
-    final trustBytes = row.readNullable<Uint8List>('trust_ciphertext');
-    ContactTrustRecord? trust;
-    try {
-      trust = trustBytes == null ? null : _decodeTrust(id, trustBytes);
-    } on Object {
-      trust = ContactTrustRecord(
-        userId: id,
-        state: ContactTrustState.identityUnavailable,
-      );
-    }
     final profileBytes = row.readNullable<Uint8List>('profile_ciphertext');
     final profileState = row.readNullable<int>('verification_state');
     AuthenticatedProfile? profile;
@@ -95,34 +105,395 @@ ORDER BY u.directory_entry_ciphertext ASC
     }
     return ContactProjection(
       userId: id,
-      username: username,
-      trustState: trust?.state ?? ContactTrustState.unverified,
+      username: row.read<String>('username'),
+      trustState: trust,
       authenticatedProfile: profile,
+      isSavedContact: row.readNullable<int>('contact_state') == 1,
+      isBlocked: row.readNullable<bool>('blocked') ?? false,
     );
   }
 
-  @override
-  Future<Result<void>> upsertContactUser(DirectoryUser user) async {
+  ContactTrustState _storedTrustState(String userId, Uint8List? bytes) {
+    if (bytes == null) return ContactTrustState.unverified;
     try {
-      await database
-          .into(database.users)
-          .insertOnConflictUpdate(
-            UsersCompanion.insert(
-              userId: user.userId,
-              activated: true,
-              directoryEntryCiphertext: Uint8List.fromList(
-                utf8.encode(user.username),
-              ),
-              localState: 0,
-            ),
-          );
-      return const Result.success(null);
-    } on Object {
+      return _decodeTrust(userId, bytes).state;
+    } on Exception {
+      return ContactTrustState.identityUnavailable;
+    } on ArgumentError {
+      return ContactTrustState.identityUnavailable;
+    } on TypeError {
+      return ContactTrustState.identityUnavailable;
+    }
+  }
+
+  ContactEntryRecord _contactRecord(ContactEntry row) => ContactEntryRecord(
+    targetUserId: protocolUuidBytes(row.userId),
+    authorDeviceId: protocolUuidBytes(row.authorDeviceId),
+    revision: row.revision,
+    present: row.state == 1,
+    username: row.username ?? '',
+  );
+
+  BlockedPeerRecord _blockRecord(BlockedPeer row) => BlockedPeerRecord(
+    targetUserId: protocolUuidBytes(row.userId),
+    authorDeviceId: protocolUuidBytes(row.authorDeviceId),
+    revision: row.revision,
+    blocked: row.blocked,
+  );
+
+  @override
+  Future<List<ContactEntryRecord>> readAllContactEntries() async =>
+      (await (database.select(
+            database.contactEntries,
+          )..orderBy([(row) => OrderingTerm.asc(row.userId)])).get())
+          .map(_contactRecord)
+          .toList(growable: false);
+
+  @override
+  Future<List<BlockedPeerRecord>> readAllBlockedPeers() async =>
+      (await (database.select(
+            database.blockedPeers,
+          )..orderBy([(row) => OrderingTerm.asc(row.userId)])).get())
+          .map(_blockRecord)
+          .toList(growable: false);
+
+  @override
+  Future<ContactEntryRecord?> readContactEntry(String userId) async {
+    final row =
+        await (database.select(database.contactEntries)
+              ..where((row) => row.userId.equals(userId.toLowerCase())))
+            .getSingleOrNull();
+    return row == null ? null : _contactRecord(row);
+  }
+
+  @override
+  Future<BlockedPeerRecord?> readBlockedPeer(String userId) async {
+    final row =
+        await (database.select(database.blockedPeers)
+              ..where((row) => row.userId.equals(userId.toLowerCase())))
+            .getSingleOrNull();
+    return row == null ? null : _blockRecord(row);
+  }
+
+  @override
+  Future<Result<ContactEntryRecord>> saveLocalContact({
+    required String userId,
+    required String? username,
+    required String localDeviceId,
+    required String ownUserId,
+  }) => _writeLocalContact(
+    userId: userId,
+    username: username ?? '',
+    present: true,
+    localDeviceId: localDeviceId,
+    ownUserId: ownUserId,
+  );
+
+  @override
+  Future<Result<ContactEntryRecord>> removeLocalContact({
+    required String userId,
+    required String localDeviceId,
+    required String ownUserId,
+  }) => _writeLocalContact(
+    userId: userId,
+    username: '',
+    present: false,
+    localDeviceId: localDeviceId,
+    ownUserId: ownUserId,
+  );
+
+  Future<Result<ContactEntryRecord>> _writeLocalContact({
+    required String userId,
+    required String username,
+    required bool present,
+    required String localDeviceId,
+    required String ownUserId,
+  }) =>
+      _mutateRegister(userId, localDeviceId, ownUserId, (target, author) async {
+        final previous = await readContactEntry(protocolUuidString(target));
+        final revision = _nextRevision(previous?.revision);
+        if (revision == null) return const Result.failure(_revisionLimit);
+        final record = ContactEntryRecord(
+          targetUserId: target,
+          authorDeviceId: author,
+          revision: revision,
+          present: present,
+          username: username,
+        );
+        await _writeContactEntry(record);
+        if (!present) await pruneCoMemberNames(ownUserId: ownUserId);
+        return Result.success(record);
+      });
+
+  @override
+  Future<Result<BlockedPeerRecord>> setLocalBlock({
+    required String userId,
+    required bool blocked,
+    required String localDeviceId,
+    required String ownUserId,
+  }) =>
+      _mutateRegister(userId, localDeviceId, ownUserId, (target, author) async {
+        final previous = await readBlockedPeer(protocolUuidString(target));
+        final revision = _nextRevision(previous?.revision);
+        if (revision == null) return const Result.failure(_revisionLimit);
+        final record = BlockedPeerRecord(
+          targetUserId: target,
+          authorDeviceId: author,
+          revision: revision,
+          blocked: blocked,
+        );
+        await _writeBlockedPeer(record);
+        return Result.success(record);
+      });
+
+  static const _revisionLimit = ValidationFailure(
+    ValidationFailureKind.limitExceeded,
+  );
+  static const _invalidInput = ValidationFailure(
+    ValidationFailureKind.invalidInput,
+  );
+
+  int? _nextRevision(int? stored) =>
+      stored == ContactControlProtocolV1.maximumUint32Revision
+      ? null
+      : (stored ?? 0) + 1;
+
+  Future<Result<T>> _mutateRegister<T>(
+    String userId,
+    String deviceId,
+    String ownUserId,
+    Future<Result<T>> Function(Uint8List target, Uint8List author) operation,
+  ) async {
+    try {
+      final target = protocolUuidBytes(userId);
+      final author = protocolUuidBytes(deviceId);
+      if (protocolUuidString(target) ==
+          protocolUuidString(protocolUuidBytes(ownUserId))) {
+        return const Result.failure(_invalidInput);
+      }
+      return await database.writeTransaction(() => operation(target, author));
+    } on FormatException {
+      return const Result.failure(_invalidInput);
+    } on ContactControlFormatException {
+      return const Result.failure(_invalidInput);
+    } on Exception {
       return const Result.failure(
         StorageFailure(StorageFailureKind.unavailable),
       );
     }
   }
+
+  @override
+  Future<void> applyContactEntryRecordsInsideTransaction(
+    List<ContactEntryRecord> records, {
+    required String ownUserId,
+  }) => database.writeTransaction(() async {
+    _rejectSelf(records.map((record) => record.targetUserId), ownUserId);
+    var removed = false;
+    for (final record in records) {
+      final userId = protocolUuidString(record.targetUserId);
+      final stored = await readContactEntry(userId);
+      if (stored != null &&
+          !_wins(
+            record.revision,
+            record.authorDeviceId,
+            stored.revision,
+            stored.authorDeviceId,
+          )) {
+        continue;
+      }
+      await _writeContactEntry(record);
+      removed = removed || !record.present;
+    }
+    if (removed) await pruneCoMemberNames(ownUserId: ownUserId);
+  });
+
+  @override
+  Future<void> applyBlockedPeerRecordsInsideTransaction(
+    List<BlockedPeerRecord> records, {
+    required String ownUserId,
+  }) => database.writeTransaction(() async {
+    _rejectSelf(records.map((record) => record.targetUserId), ownUserId);
+    for (final record in records) {
+      final userId = protocolUuidString(record.targetUserId);
+      final stored = await readBlockedPeer(userId);
+      if (stored != null &&
+          !_wins(
+            record.revision,
+            record.authorDeviceId,
+            stored.revision,
+            stored.authorDeviceId,
+          )) {
+        continue;
+      }
+      await _writeBlockedPeer(record);
+    }
+  });
+
+  void _rejectSelf(Iterable<Uint8List> targets, String ownUserId) {
+    final own = protocolUuidString(protocolUuidBytes(ownUserId));
+    if (targets.any((target) => protocolUuidString(target) == own)) {
+      throw const ContactControlFormatException();
+    }
+  }
+
+  bool _wins(
+    int revision,
+    Uint8List author,
+    int storedRevision,
+    Uint8List storedAuthor,
+  ) {
+    if (revision != storedRevision) return revision > storedRevision;
+    for (var index = 0; index < author.length; index++) {
+      if (author[index] != storedAuthor[index]) {
+        return author[index] > storedAuthor[index];
+      }
+    }
+    return false;
+  }
+
+  Future<void> _writeContactEntry(ContactEntryRecord record) async {
+    await database
+        .into(database.contactEntries)
+        .insertOnConflictUpdate(
+          ContactEntriesCompanion.insert(
+            userId: protocolUuidString(record.targetUserId),
+            revision: record.revision,
+            authorDeviceId: protocolUuidString(record.authorDeviceId),
+            state: record.present ? 1 : 0,
+            username: Value(record.username.isEmpty ? null : record.username),
+          ),
+        );
+  }
+
+  Future<void> _writeBlockedPeer(BlockedPeerRecord record) async {
+    await database
+        .into(database.blockedPeers)
+        .insertOnConflictUpdate(
+          BlockedPeersCompanion.insert(
+            userId: protocolUuidString(record.targetUserId),
+            revision: record.revision,
+            authorDeviceId: protocolUuidString(record.authorDeviceId),
+            blocked: record.blocked,
+          ),
+        );
+  }
+
+  @override
+  Future<void> pruneCoMemberNames({String? ownUserId}) =>
+      database.pruneCoMemberNames(ownUserId);
+
+  static const _directoryMigrationKey = 'contacts.directory_migrated.v1';
+
+  /// Converts the legacy cache once. The session bootstrap can join this
+  /// transaction with its durable enqueue of the returned kind-1 records.
+  Future<List<ContactEntryRecord>> migrateLegacyDirectory({
+    required String ownUserId,
+    required String localDeviceId,
+  }) => database.writeTransaction(() async {
+    final own = protocolUuidString(protocolUuidBytes(ownUserId));
+    final author = protocolUuidBytes(localDeviceId);
+    final marker =
+        await (database.select(
+              database.localPreferences,
+            )..where((row) => row.preferenceKey.equals(_directoryMigrationKey)))
+            .getSingleOrNull();
+    if (marker != null) return const [];
+
+    final legacy = await database.select(database.users).get();
+    final names = <String, String>{};
+    for (final user in legacy) {
+      final name = utf8.decode(
+        user.directoryEntryCiphertext,
+        allowMalformed: true,
+      );
+      if (ContactUsernamePolicy.isValid(name) &&
+          name == ContactUsernamePolicy.normalize(name)) {
+        names[user.userId.toLowerCase()] = name;
+      }
+    }
+
+    final direct =
+        await (database.select(database.conversations)..where(
+              (row) =>
+                  row.kind.equals(ConversationKind.direct.index) &
+                  row.peerUserId.isNotNull(),
+            ))
+            .get();
+    final trust = await (database.select(
+      database.localPreferences,
+    )..where((row) => row.preferenceKey.like('$_trustPrefix%'))).get();
+    final peers = {
+      for (final conversation in direct) conversation.peerUserId!.toLowerCase(),
+    };
+    for (final row in trust) {
+      final userId = row.preferenceKey.substring(_trustPrefix.length);
+      if (_storedTrustState(userId, row.valueCiphertext) ==
+          ContactTrustState.verified) {
+        peers.add(userId.toLowerCase());
+      }
+    }
+    peers.remove(own);
+
+    final records = <ContactEntryRecord>[];
+    for (final peer in peers) {
+      // A save or tombstone already authored on schema 27 wins over the cache.
+      if (await readContactEntry(peer) != null) continue;
+      final record = ContactEntryRecord(
+        targetUserId: protocolUuidBytes(peer),
+        authorDeviceId: author,
+        revision: 1,
+        present: true,
+        username: names[peer] ?? '',
+      );
+      await _writeContactEntry(record);
+      records.add(record);
+    }
+    final coMembers = await database.readActiveCoMemberIds(own);
+    for (final peer in coMembers) {
+      final name = names[peer];
+      if (peer == own || name == null) continue;
+      await database
+          .into(database.coMemberNames)
+          .insert(
+            CoMemberNamesCompanion.insert(userId: peer, username: name),
+            mode: InsertMode.insertOrIgnore,
+          );
+    }
+    await pruneCoMemberNames(ownUserId: own);
+
+    // Delete unneeded rows before marking the remainder as unlabelled anchors.
+    // Retain every parent of an FK child to preserve local trust material.
+    await database.customUpdate(
+      '''
+DELETE FROM users
+WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
+  AND NOT EXISTS (SELECT 1 FROM devices WHERE user_id = users.user_id)
+  AND NOT EXISTS (SELECT 1 FROM ${database.deviceLogRecords.actualTableName} WHERE user_id = users.user_id)
+''',
+      updates: {database.users},
+      updateKind: UpdateKind.delete,
+    );
+    await database
+        .update(database.users)
+        .write(
+          UsersCompanion(
+            activated: const Value(false),
+            directoryEntryCiphertext: Value(Uint8List(0)),
+            localState: const Value(0),
+          ),
+        );
+    await database
+        .into(database.localPreferences)
+        .insert(
+          LocalPreferencesCompanion.insert(
+            preferenceKey: _directoryMigrationKey,
+            valueCiphertext: Uint8List(0),
+            valueVersion: _formatVersion,
+          ),
+        );
+    return records;
+  });
 
   @override
   Future<Result<ContactTrustRecord?>> readTrust(String userId) async {
@@ -226,6 +597,7 @@ ORDER BY u.directory_entry_ciphertext ASC
   ) async {
     try {
       await database.writeTransaction<void>(() async {
+        await database.ensureUserAnchor(userId);
         await (database.delete(
           database.devices,
         )..where((entry) => entry.userId.equals(userId))).go();
@@ -258,6 +630,7 @@ ORDER BY u.directory_entry_ciphertext ASC
   ) async {
     try {
       await database.writeTransaction<void>(() async {
+        await database.ensureUserAnchor(userId);
         for (final record in records) {
           await database
               .into(database.deviceLogRecords)
@@ -303,16 +676,19 @@ ORDER BY u.directory_entry_ciphertext ASC
           }),
         ),
       );
-      await database
-          .into(database.profiles)
-          .insertOnConflictUpdate(
-            ProfilesCompanion.insert(
-              userId: userId,
-              profileCiphertext: value,
-              version: ciphertext.version,
-              verificationState: authenticated == null ? 0 : 1,
-            ),
-          );
+      await database.writeTransaction(() async {
+        await database.ensureUserAnchor(userId);
+        await database
+            .into(database.profiles)
+            .insertOnConflictUpdate(
+              ProfilesCompanion.insert(
+                userId: userId,
+                profileCiphertext: value,
+                version: ciphertext.version,
+                verificationState: authenticated == null ? 0 : 1,
+              ),
+            );
+      });
       return const Result.success(null);
     } on Object {
       return const Result.failure(

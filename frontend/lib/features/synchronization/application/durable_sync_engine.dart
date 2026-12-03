@@ -580,7 +580,7 @@ final class DurableSyncEngine {
   /// either way.
   Future<void> _reportCommittedSender(PairwiseSyncReceiveCommit? commit) async {
     final senders = _committedSenders;
-    if (senders == null || commit == null) {
+    if (senders == null || commit == null || commit.discardOpenedPayload) {
       return;
     }
     try {

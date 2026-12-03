@@ -6,6 +6,8 @@ import 'package:communication_platform/app/dependencies/local_storage_providers.
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
 import 'package:communication_platform/app/dependencies/voice_room_providers.dart';
+import 'package:communication_platform/features/contacts/application/legacy_directory_migration_service.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/devices/application/owed_device_log_gossip.dart';
 import 'package:communication_platform/features/devices/infrastructure/device_log_gossip_coordinator.dart';
 import 'package:communication_platform/features/devices/infrastructure/prekey_maintenance_providers.dart';
@@ -86,6 +88,18 @@ final durableSyncEngineProvider =
       final authentication = await ref.watch(
         peerAuthenticationServiceProvider.future,
       );
+      final contacts = await ref.watch(contactLocalProvider.future);
+      final contactSync = await ref.watch(contactSyncProvider(scope).future);
+      final migration = LegacyDirectoryMigrationService(
+        migrate: () => DriftContactRepository(database).migrateLegacyDirectory(
+          ownUserId: scope.userId,
+          localDeviceId: scope.deviceId,
+        ),
+        stageAtomically: contactSync.stageBatch,
+      );
+      // Foreground and headless authenticated owners both pass this boundary.
+      // A startup interruption rolls back the marker with the owed sends.
+      await migration.run();
       final store = DriftSyncStore(
         database,
         config: ref.watch(serverConfigSnapshotProvider),
@@ -102,6 +116,7 @@ final durableSyncEngineProvider =
         database: database,
         applicationProtocol: ref.watch(applicationProtocolProvider),
         controlCrypto: ref.watch(deviceControlCryptoProvider),
+        contactCrypto: ref.watch(contactControlCryptoProvider),
         fanout: await ref.watch(
           pairwiseFanoutCoordinatorProvider((
             userId: scope.userId,
@@ -125,6 +140,9 @@ final durableSyncEngineProvider =
         crypto: NativePairwiseSessionCrypto(ref.watch(pairwiseCryptoProvider)),
         applicationProtocol: ref.watch(applicationProtocolProvider),
         deviceControlCrypto: ref.watch(deviceControlCryptoProvider),
+        contactControlCrypto: ref.watch(contactControlCryptoProvider),
+        isBlocked: (userId) async =>
+            (await contacts.readBlockedPeer(userId))?.blocked ?? false,
         conversationResolver: DriftApplicationConversationResolver(
           database: database,
           protocol: ref.watch(applicationProtocolProvider),
@@ -185,6 +203,8 @@ final durableSyncEngineProvider =
               deviceId: scope.deviceId,
             )).future,
           ),
+          isBlocked: (userId) async =>
+              (await contacts.readBlockedPeer(userId))?.blocked ?? false,
           audience: DriftGroupSendAudienceResolver(
             database: database,
             groups: groups,
@@ -226,6 +246,7 @@ final durableSyncEngineProvider =
               currentUserId: scope.userId,
             ),
           ),
+          _LegacyDirectoryMigrationWork(migration),
           HistoryTransferPostInboxWork(historyTransfer),
           // Last, so that nothing this device owes somebody else can stand in
           // front of work it owes itself.
@@ -234,6 +255,18 @@ final durableSyncEngineProvider =
         committedSenders: _PresenceLedgerHearing(database),
       );
     });
+
+final class _LegacyDirectoryMigrationWork implements PostInboxCommitWorkPort {
+  const _LegacyDirectoryMigrationWork(this.migration);
+
+  final LegacyDirectoryMigrationService migration;
+
+  @override
+  Future<void> run() async {
+    // When startup could not stage the migration, retry after the queue drains.
+    await migration.run();
+  }
+}
 
 final class _GroupStateRecoveryPostInboxWork
     implements PostInboxCommitWorkPort {

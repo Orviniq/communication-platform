@@ -22,6 +22,41 @@ import 'package:flutter_test/flutter_test.dart';
 import '../support/system_insets.dart';
 
 void main() {
+  for (final locale in [const Locale('en'), const Locale('fa')]) {
+    testWidgets(
+      'a blocked direct chat shows Unblock in ${locale.languageCode}',
+      (tester) async {
+        var blocked = true;
+        await _pump(
+          tester,
+          StatefulBuilder(
+            builder: (context, setState) => ChatConversationView(
+              model: _model(),
+              onIntent: (_) {},
+              peerUserId: 'peer',
+              isBlocked: blocked,
+              onToggleBlock: () => setState(() => blocked = false),
+            ),
+          ),
+          locale: locale,
+          size: const Size(360, 800),
+        );
+        final strings = AppLocalizations.of(
+          tester.element(find.byType(ChatConversationView)),
+        );
+        expect(find.text(strings.chatBlockedBanner), findsOneWidget);
+        expect(find.byKey(const ValueKey('chat-composer-field')), findsNothing);
+        await tester.tap(find.byKey(const ValueKey('chat-unblock')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('chat-composer-field')),
+          findsOneWidget,
+        );
+        expect(find.text(strings.chatBlockedBanner), findsNothing);
+      },
+    );
+  }
+
   testWidgets('renders every honest transport state with text semantics', (
     tester,
   ) async {

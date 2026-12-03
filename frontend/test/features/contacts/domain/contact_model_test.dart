@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/contact_services.dart';
@@ -6,6 +9,14 @@ import 'package:communication_platform/features/contacts/domain/contact_model.da
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('an empty username keeps the unknown avatar initial', () {
+    final style = PlaceholderAvatarStyle.fromUsername(
+      '',
+      placeholderUserId: 'synthetic-peer',
+    );
+    expect(style.initials, '?');
+  });
+
   test('unverified profile data never replaces the username fallback', () {
     const profile = AuthenticatedProfile(
       displayName: 'Server-substituted name',
@@ -81,7 +92,7 @@ void main() {
   });
 
   test(
-    'exact username lookup rejects invalid names locally and upserts peers',
+    'exact username lookup validates labels and leaves contacts unchanged',
     () async {
       final remote = _RecordingLookupRemote();
       final local = _RecordingContactLocal();
@@ -95,24 +106,18 @@ void main() {
       expect(remote.lookups, isEmpty);
       expect(local.upserted, isEmpty);
 
-      final found = await service.lookupByUsername(
-        '  Alice_1 ',
-        ownUserId: 'self-id',
-      );
+      final found = await service.lookupByUsername('  Alice_1 ');
       expect((found as Success<DirectoryUser>).value.username, 'alice_1');
       expect(remote.lookups, ['alice_1']);
-      expect(local.upserted.single.userId, 'peer-id');
+      expect(local.upserted, isEmpty);
 
       remote.nextUser = const DirectoryUser(
         userId: 'self-id',
         username: 'self_user',
       );
-      final own = await service.lookupByUsername(
-        'self_user',
-        ownUserId: 'self-id',
-      );
+      final own = await service.lookupByUsername('self_user');
       expect((own as Success<DirectoryUser>).value.userId, 'self-id');
-      expect(local.upserted, hasLength(1));
+      expect(local.upserted, isEmpty);
     },
   );
 }
@@ -151,8 +156,21 @@ final class _RecordingContactLocal extends _UnusedContactLocal {
   final upserted = <DirectoryUser>[];
 
   @override
-  Future<Result<void>> upsertContactUser(DirectoryUser user) async {
-    upserted.add(user);
-    return const Result.success(null);
+  Future<Result<ContactEntryRecord>> saveLocalContact({
+    required String userId,
+    required String? username,
+    required String localDeviceId,
+    required String ownUserId,
+  }) async {
+    upserted.add(DirectoryUser(userId: userId, username: username!));
+    return Result.success(
+      ContactEntryRecord(
+        targetUserId: Uint8List(16)..[15] = 1,
+        authorDeviceId: Uint8List(16)..[15] = 2,
+        revision: 1,
+        present: true,
+        username: username,
+      ),
+    );
   }
 }

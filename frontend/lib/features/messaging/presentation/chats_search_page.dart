@@ -295,12 +295,14 @@ class _ContactResultRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final name = contact.presentationNameOr(strings.userUnknown);
+    final username = contact.username;
     final trust = contact.isVerified
         ? strings.contactsVerified
         : strings.contactsUnverified;
     return Semantics(
       button: true,
-      label: '${contact.presentationName}, @${contact.username}, $trust',
+      label: [name, if (username.isNotEmpty) '@$username', trust].join(', '),
       // The tile's own tap action goes with `excludeSemantics`, so the node
       // carries it.
       onTap: onTap,
@@ -310,20 +312,19 @@ class _ContactResultRow extends StatelessWidget {
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.x4),
         leading: ContactAvatar(
           username: contact.username,
+          placeholderUserId: contact.userId,
           authenticatedSeed: contact.authenticatedAvatarSeed,
-          semanticLabel: contact.presentationName,
+          semanticLabel: name,
         ),
-        title: Text(
-          contact.presentationName,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: Text(
-          '@${contact.username}',
-          textDirection: TextDirection.ltr,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: username.isEmpty
+            ? null
+            : Text(
+                '@${contact.username}',
+                textDirection: TextDirection.ltr,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
         trailing: contact.isVerified
             ? AppIcon(
                 AppIcons.security,

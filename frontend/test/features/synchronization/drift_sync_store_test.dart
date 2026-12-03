@@ -25,6 +25,56 @@ void main() {
 
   tearDown(() => database.close());
 
+  test(
+    'relay retry keeps the transfer completion behind its snapshot',
+    () async {
+      const transfer = '000000000000000000000000000000ab';
+      const batch = 'history-batch:$transfer:0';
+      const snapshot = 'history-snapshot:$transfer:0000000000';
+      const completion = 'history-transfer-complete:$transfer';
+      final retryAt = now.add(const Duration(seconds: 1));
+      for (final (operation, state) in [
+        (batch, OutboxAttemptState.retryWait),
+        (snapshot, OutboxAttemptState.queued),
+        (completion, OutboxAttemptState.queued),
+      ]) {
+        await database
+            .into(database.outboxOperations)
+            .insert(
+              OutboxOperationsCompanion.insert(
+                operationId: operation,
+                eventId: operation,
+                recipientDeviceId: _sender,
+                batchIndex: 0,
+                exactRecipientCiphertext: _blob(1),
+                attemptState: state.index,
+                nextAttemptAt: Value(
+                  state == OutboxAttemptState.retryWait ? retryAt : null,
+                ),
+              ),
+            );
+      }
+
+      Future<OutboxBatch?> next(DateTime at) async =>
+          (await store.beginNextOutboxBatch(now: at) as Success<OutboxBatch?>)
+              .value;
+      expect(await next(now), isNull);
+      for (final expected in [batch, snapshot, completion]) {
+        final send = (await next(retryAt))!;
+        expect(send.operationId, expected);
+        expect(
+          await store.recordOutboxAcceptance(
+            batch: send,
+            acceptance: OutboxAcceptance(accepted: 1, staleDeviceIds: {}),
+            now: retryAt,
+            retryFullAt: retryAt,
+          ),
+          isA<Success<void>>(),
+        );
+      }
+    },
+  );
+
   /// Persists [sequences] in pages the drain ceiling allows.
   Future<void> persist(Iterable<int> sequences) async {
     final all = sequences.toList();

@@ -4,6 +4,7 @@ import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_attachment_tiles.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_composer_builder.dart';
@@ -26,6 +27,8 @@ class ChatConversationView extends StatefulWidget {
     this.peerUserId,
     this.peerAvatarSeed,
     this.peerStatus = const PeerStatusNone(),
+    this.isBlocked = false,
+    this.onToggleBlock,
     this.initialDraft,
     this.forwardTargets,
     this.attachments = ChatAttachmentAvailability.notBuilt,
@@ -49,6 +52,8 @@ class ChatConversationView extends StatefulWidget {
   /// What this phone knows of the peer's online status, drawn under the name
   /// when the peer is verified (ADR-098 D11). Nothing for Saved Messages.
   final PeerStatus peerStatus;
+  final bool isBlocked;
+  final VoidCallback? onToggleBlock;
   final String? initialDraft;
 
   /// What the composer's paperclip does here.
@@ -269,7 +274,9 @@ class _ChatConversationViewState extends State<ChatConversationView> {
                 ),
               ),
             ),
-            if (!widget.model.savedMessages && widget.peerUserId != null)
+            if (!widget.isBlocked &&
+                !widget.model.savedMessages &&
+                widget.peerUserId != null)
               Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(
@@ -282,13 +289,13 @@ class _ChatConversationViewState extends State<ChatConversationView> {
                   ),
                 ),
               ),
-            if (widget.uploads case final uploads?)
+            if (!widget.isBlocked && widget.uploads != null)
               Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(
                     maxWidth: AppContentWidths.readable,
                   ),
-                  child: uploads,
+                  child: widget.uploads,
                 ),
               ),
             Center(
@@ -296,15 +303,35 @@ class _ChatConversationViewState extends State<ChatConversationView> {
                 constraints: const BoxConstraints(
                   maxWidth: AppContentWidths.readable,
                 ),
-                child: ChatComposerBuilder(
-                  key: _composerKey,
-                  securityGate: widget.model.securityGate,
-                  offline: widget.model.offline,
-                  savedMessages: widget.model.savedMessages,
-                  initialDraft: widget.initialDraft,
-                  attachments: widget.attachments,
-                  onIntent: _handleIntent,
-                ),
+                child: widget.isBlocked
+                    ? Padding(
+                        padding: const EdgeInsets.all(AppSpacing.x3),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Notice(
+                              kind: AppStatusKind.danger,
+                              message: strings.chatBlockedBanner,
+                            ),
+                            const SizedBox(height: AppSpacing.x2),
+                            AppButton(
+                              key: const ValueKey('chat-unblock'),
+                              label: strings.contactUnblockAction,
+                              onPressed: widget.onToggleBlock,
+                            ),
+                          ],
+                        ),
+                      )
+                    : ChatComposerBuilder(
+                        key: _composerKey,
+                        securityGate: widget.model.securityGate,
+                        offline: widget.model.offline,
+                        savedMessages: widget.model.savedMessages,
+                        initialDraft: widget.initialDraft,
+                        attachments: widget.attachments,
+                        onIntent: _handleIntent,
+                      ),
               ),
             ),
           ],
@@ -398,6 +425,18 @@ class _ChatConversationViewState extends State<ChatConversationView> {
               unawaited(_showPinnedMessages());
             },
           ),
+          if (widget.onToggleBlock != null)
+            ChatMenuRow(
+              label: widget.isBlocked
+                  ? strings.contactUnblockAction
+                  : strings.contactBlockAction,
+              icon: AppIcons.error,
+              danger: !widget.isBlocked,
+              onTap: () {
+                popAppModal(context);
+                widget.onToggleBlock?.call();
+              },
+            ),
           ChatMenuRow(
             label: strings.contactClearHistoryAction,
             icon: AppIcons.delete,

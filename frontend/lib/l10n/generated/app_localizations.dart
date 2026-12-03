@@ -1142,6 +1142,60 @@ abstract class AppLocalizations {
   /// **'Block'**
   String get contactBlockAction;
 
+  /// No description provided for @contactUnblockAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Unblock'**
+  String get contactUnblockAction;
+
+  /// No description provided for @contactActionFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not update this contact. Try again.'**
+  String get contactActionFailed;
+
+  /// No description provided for @chatBlockedBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'You blocked this person. Unblock them to send messages.'**
+  String get chatBlockedBanner;
+
+  /// No description provided for @contactBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked'**
+  String get contactBlocked;
+
+  /// No description provided for @contactAddAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to contacts'**
+  String get contactAddAction;
+
+  /// No description provided for @contactAlreadySaved.
+  ///
+  /// In en, this message translates to:
+  /// **'In contacts'**
+  String get contactAlreadySaved;
+
+  /// No description provided for @contactRemoveAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from contacts'**
+  String get contactRemoveAction;
+
+  /// No description provided for @contactRemoveConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove {name} from contacts? Your chat history and verification stay on this phone, and {name} leaves your contact list.'**
+  String contactRemoveConfirmation(String name);
+
+  /// No description provided for @contactBlockConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocking hides their direct messages, receipts, alerts, and online status on all your devices. They are not told and can still send encrypted messages to the server. Shared groups remain unaffected.'**
+  String get contactBlockConfirmation;
+
   /// No description provided for @contactSensitiveBlocked.
   ///
   /// In en, this message translates to:
@@ -3008,7 +3062,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsDiscoverabilitySummary.
   ///
   /// In en, this message translates to:
-  /// **'On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration.'**
+  /// **'On by default. When off, searching your exact username finds no account. Contacts and shared groups or voice rooms who already have your account ID can still reach you, and your username stays taken on registration. Once contact codes are available, anyone you show your code to can still add you.'**
   String get settingsDiscoverabilitySummary;
 
   /// No description provided for @settingsDiscoverabilityLoading.

@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
 
 /// Durable role assigned by the deterministic simultaneous-initiation rule.
@@ -290,6 +291,8 @@ final class PairwiseReceiveCommit {
     this.applicationEvent,
     this.unsupportedApplicationEvent,
     this.deviceControlEvent,
+    this.contactControl,
+    this.discardOpenedPayload = false,
     List<ApplicationEventCommit> historyApplicationEvents = const [],
   }) : replayMarker = Uint8List.fromList(replayMarker),
        openedOpaquePayload = Uint8List.fromList(openedOpaquePayload),
@@ -317,6 +320,8 @@ final class PairwiseReceiveCommit {
   final ApplicationEventCommit? applicationEvent;
   final UnsupportedApplicationCommit? unsupportedApplicationEvent;
   final DeviceControlEvent? deviceControlEvent;
+  final ContactControlPayload? contactControl;
+  final bool discardOpenedPayload;
   final List<ApplicationEventCommit> historyApplicationEvents;
 }
 

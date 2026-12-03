@@ -5,6 +5,16 @@ abstract final class ContactControlProtocolV1 {
   static const maximumBatchRecords = 256;
   static const maximumUint32Revision = 0xffffffff;
   static const kind3NoticeLength = 140;
+
+  static const _magic = [0x43, 0x50, 0x43, 0x54, 0x56, 0x30, 0x30, 0x31];
+
+  static bool matches(List<int> bytes) {
+    if (bytes.length < _magic.length) return false;
+    for (var index = 0; index < _magic.length; index++) {
+      if (bytes[index] != _magic[index]) return false;
+    }
+    return true;
+  }
 }
 
 final class ContactControlFormatException implements Exception {
@@ -18,6 +28,18 @@ sealed class ContactControlPayload {
 final class ContactEntries extends ContactControlPayload {
   ContactEntries(List<ContactEntryRecord> records) : records = _batch(records);
   final List<ContactEntryRecord> records;
+}
+
+/// Splits a typed snapshot or migration section into wire-sized payloads.
+Iterable<ContactControlPayload> contactControlBatches<T>(
+  List<T> records,
+  ContactControlPayload Function(List<T>) payload,
+) sync* {
+  const maximum = ContactControlProtocolV1.maximumBatchRecords;
+  for (var start = 0; start < records.length; start += maximum) {
+    final end = (start + maximum).clamp(0, records.length);
+    yield payload(records.sublist(start, end));
+  }
 }
 
 final class ContactEntryRecord {

@@ -183,6 +183,8 @@ final presenceChannelProvider =
           groups: groups,
         ),
         peers: peers,
+        isBlocked: (userId) async =>
+            (await contacts.readBlockedPeer(userId))?.blocked ?? false,
         ledger: DriftPresenceDevices(database),
         typingSink: VolatileStateTypingSink(
           ref.watch(volatileConversationStateProvider),

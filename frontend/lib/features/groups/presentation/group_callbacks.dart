@@ -66,16 +66,25 @@ final class GroupPickerContact {
     required this.userId,
     required this.name,
     required this.verified,
-  });
+    bool? canInvite,
+  }) : canInvite = canInvite ?? verified;
 
   factory GroupPickerContact.fromContact(ContactProjection contact) =>
       GroupPickerContact(
         userId: contact.userId,
         name: contact.presentationName,
-        verified: contact.trustState == ContactTrustState.verified,
+        verified: contact.isVerified,
+        canInvite: contact.canInvite,
       );
+
+  static Iterable<GroupPickerContact> fromContacts(
+    Iterable<ContactProjection> contacts,
+  ) => contacts
+      .map(GroupPickerContact.fromContact)
+      .where((contact) => contact.canInvite);
 
   final String userId;
   final String name;
   final bool verified;
+  final bool canInvite;
 }

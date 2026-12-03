@@ -200,7 +200,7 @@ void main() {
                 const ContactProjection(
                   userId: _admin,
                   username: 'bob',
-                  trustState: ContactTrustState.unverified,
+                  trustState: ContactTrustState.verified,
                 ),
               ]),
             ),

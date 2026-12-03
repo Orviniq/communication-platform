@@ -11,6 +11,7 @@ import 'package:communication_platform/features/authentication/presentation/auth
 import 'package:communication_platform/features/contacts/application/contact_services.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/domain/contact_search.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_actions.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
@@ -21,12 +22,14 @@ import 'package:go_router/go_router.dart';
 class ContactsNewPage extends ConsumerStatefulWidget {
   const ContactsNewPage({
     this.ownUserId,
+    this.localDeviceId,
     this.contacts,
     this.directoryService,
     super.key,
   });
 
   final String? ownUserId;
+  final String? localDeviceId;
   final Stream<List<ContactProjection>>? contacts;
   final DirectoryService? directoryService;
 
@@ -40,6 +43,7 @@ class _ContactsNewPageState extends ConsumerState<ContactsNewPage> {
   final _search = TextEditingController();
   var _visible = _pageSize;
   var _lookingUp = false;
+  var _saving = false;
   var _lookupValidationError = false;
   DirectoryUser? _matchedUser;
   Failure? _lookupFailure;
@@ -73,12 +77,7 @@ class _ContactsNewPageState extends ConsumerState<ContactsNewPage> {
     final DirectoryService service =
         widget.directoryService ??
         await ref.read(directoryServiceProvider.future);
-    final ownUserId =
-        widget.ownUserId ?? ref.read(authenticationControllerProvider).userId;
-    final result = await service.lookupByUsername(
-      normalized,
-      ownUserId: ownUserId,
-    );
+    final result = await service.lookupByUsername(normalized);
     if (!mounted) {
       return;
     }
@@ -98,6 +97,36 @@ class _ContactsNewPageState extends ConsumerState<ContactsNewPage> {
           _lookupFailure = failure;
       }
     });
+  }
+
+  Future<void> _useLookup(
+    DirectoryUser user, {
+    required bool openChat,
+    required bool saved,
+  }) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final scoped = widget.ownUserId != null && widget.localDeviceId != null;
+    final success =
+        saved ||
+        await runContactAction(
+          context,
+          () => scoped
+              ? ref.read(
+                  contactManagementProvider((
+                    userId: widget.ownUserId!,
+                    deviceId: widget.localDeviceId!,
+                  )).future,
+                )
+              : ref.read(sessionContactManagementProvider.future),
+          (service) =>
+              service.addContact(userId: user.userId, username: user.username),
+        );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (success && openChat) {
+      unawaited(context.push('/chats/direct/${user.userId}'));
+    }
   }
 
   @override
@@ -142,9 +171,24 @@ class _ContactsNewPageState extends ConsumerState<ContactsNewPage> {
     final voiceAvailable = ref.watch(voiceAvailabilityProvider);
     final normalized = _search.text.trim().toLowerCase();
     final filtered = (contacts ?? const <ContactProjection>[])
-        .where((contact) => contactMatchesSearch(contact, normalized))
+        .where(
+          (contact) =>
+              contact.isSavedContact &&
+              contactMatchesSearch(contact, normalized),
+        )
         .toList(growable: false);
     final shown = filtered.take(_visible).toList(growable: false);
+    final match = _matchedUser;
+    final matchContact = match == null
+        ? null
+        : ref.watch(contactProvider(match.userId)).value;
+    final matchSaved =
+        matchContact?.isSavedContact ??
+        (contacts?.any(
+              (contact) =>
+                  contact.userId == match?.userId && contact.isSavedContact,
+            ) ??
+            false);
     return Scaffold(
       appBar: AppBar(
         leading: AppIconButton(
@@ -219,7 +263,20 @@ class _ContactsNewPageState extends ConsumerState<ContactsNewPage> {
             const SizedBox(height: AppSpacing.x3),
             _LookupMatchCard(
               user: user,
-              isOwnAccount: ownUserId != null && user.userId == ownUserId,
+              isOwnAccount:
+                  user.userId.toLowerCase() == ownUserId?.toLowerCase(),
+              isSaved: matchSaved,
+              isBlocked: matchContact?.isBlocked ?? false,
+              onAdd: _saving
+                  ? null
+                  : () => unawaited(
+                      _useLookup(user, openChat: false, saved: matchSaved),
+                    ),
+              onOpen: _saving
+                  ? null
+                  : () => unawaited(
+                      _useLookup(user, openChat: true, saved: matchSaved),
+                    ),
             ),
           ],
           const SizedBox(height: AppSpacing.x4),
@@ -349,10 +406,21 @@ class _LookupFailureNotice extends StatelessWidget {
 }
 
 class _LookupMatchCard extends StatelessWidget {
-  const _LookupMatchCard({required this.user, required this.isOwnAccount});
+  const _LookupMatchCard({
+    required this.user,
+    required this.isOwnAccount,
+    required this.isSaved,
+    required this.isBlocked,
+    required this.onAdd,
+    required this.onOpen,
+  });
 
   final DirectoryUser user;
   final bool isOwnAccount;
+  final bool isSaved;
+  final bool isBlocked;
+  final VoidCallback? onAdd;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -381,18 +449,34 @@ class _LookupMatchCard extends StatelessWidget {
               spacing: AppSpacing.x2,
               runSpacing: AppSpacing.x2,
               children: [
+                if (isBlocked)
+                  AppStatusBadge(
+                    kind: AppStatusKind.danger,
+                    label: strings.contactBlocked,
+                  ),
+                if (!isOwnAccount && isSaved)
+                  AppStatusBadge(
+                    kind: AppStatusKind.success,
+                    label: strings.contactAlreadySaved,
+                  ),
+                if (!isOwnAccount && !isSaved)
+                  AppButton(
+                    key: const ValueKey('contacts-lookup-add'),
+                    label: strings.contactAddAction,
+                    onPressed: onAdd,
+                  ),
                 if (!isOwnAccount)
                   AppButton(
                     key: const ValueKey('contacts-lookup-open-chat'),
                     label: strings.contactsLookupOpenChat,
-                    onPressed: () =>
-                        context.push('/chats/direct/${user.userId}'),
+                    onPressed: onOpen,
                   ),
                 AppButton(
                   key: const ValueKey('contacts-lookup-open-profile'),
                   label: strings.contactsLookupViewProfile,
                   kind: AppButtonKind.outline,
-                  onPressed: () => context.push('/contacts/${user.userId}'),
+                  onPressed: () =>
+                      context.push('/contacts/${user.userId}', extra: user),
                 ),
               ],
             ),
@@ -412,23 +496,32 @@ class _ContactRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final name = contact.presentationNameOr(strings.userUnknown);
     return Semantics(
       button: true,
       label:
-          '${contact.presentationName}, ${contact.isVerified ? strings.contactsVerified : strings.contactsUnverified}',
+          '$name, ${contact.isVerified ? strings.contactsVerified : strings.contactsUnverified}',
       child: ListTile(
         minTileHeight: 64,
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.x2),
         leading: ContactAvatar(
           username: contact.username,
+          placeholderUserId: contact.userId,
           authenticatedSeed: contact.authenticatedAvatarSeed,
-          semanticLabel: contact.presentationName,
+          semanticLabel: name,
         ),
-        title: Text(contact.presentationName),
-        subtitle: contact.presentationName == contact.username
+        title: Text(name),
+        subtitle: contact.username.isEmpty
+            ? null
+            : name == contact.username
             ? Text(strings.contactsUsernameFallback)
             : Text('@${contact.username}', textDirection: TextDirection.ltr),
-        trailing: contact.isVerified
+        trailing: contact.isBlocked
+            ? AppStatusBadge(
+                kind: AppStatusKind.danger,
+                label: strings.contactBlocked,
+              )
+            : contact.isVerified
             ? AppIcon(
                 AppIcons.security,
                 decorative: false,

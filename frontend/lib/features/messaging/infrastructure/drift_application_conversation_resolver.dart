@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
@@ -73,9 +71,11 @@ final class DriftApplicationConversationResolver
             SecurityFailure(SecurityFailureKind.unauthenticatedInput),
           );
         }
-        return Result.success(
-          ResolvedApplicationConversation(kind: kind, peerUserId: peer),
-        );
+        if (sender != current) {
+          return Result.success(
+            ResolvedApplicationConversation(kind: kind, peerUserId: peer),
+          );
+        }
       }
 
       if (sender != current) {
@@ -90,25 +90,38 @@ final class DriftApplicationConversationResolver
             : await _group(conversationId, sender, current);
       }
 
-      // An own-device copy does not expose the peer outside the encrypted event.
-      // Resolve it against the authenticated local directory without adding a
-      // participant field to the wire format.
-      final users = await (database.select(
-        database.users,
-      )..where((row) => row.activated.equals(true))).get();
-      for (final user in users) {
-        if (user.userId == current) {
-          continue;
-        }
+      // An own-device copy identifies the peer by its derived conversation
+      // ID. Entries include tombstones. If the conversation already exists,
+      // only derive the ID for that row's peer.
+      final peers = await database
+          .customSelect(
+            '''
+SELECT user_id FROM contact_entries WHERE ?3 IS NULL AND user_id <> ?1
+UNION
+SELECT peer_user_id AS user_id
+FROM conversations
+WHERE kind = ?2 AND peer_user_id IS NOT NULL AND peer_user_id <> ?1
+  AND (?3 IS NULL OR conversation_id = ?3)
+''',
+            variables: [
+              Variable(current),
+              Variable(ConversationKind.direct.index),
+              Variable<String>(existing == null ? null : conversationId),
+            ],
+            readsFrom: {database.contactEntries, database.conversations},
+          )
+          .get();
+      for (final row in peers) {
+        final peer = row.read<String>('user_id');
         final candidate = await _directId(
           currentBytes,
-          protocolUuidBytes(user.userId),
+          protocolUuidBytes(peer),
         );
         if (candidate == conversationId) {
           return Result.success(
             ResolvedApplicationConversation(
               kind: ConversationKind.direct,
-              peerUserId: user.userId,
+              peerUserId: peer,
             ),
           );
         }
