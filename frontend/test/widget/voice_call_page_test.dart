@@ -810,8 +810,8 @@ void main() {
           voiceRoomProvider.overrideWith(
             (ref, roomId) => Stream.value(roomId == voiceRoomId ? room : null),
           ),
-          contactListProvider.overrideWith(
-            (ref, userId) => Stream.value(voiceContacts),
+          voiceRosterContactsProvider.overrideWith(
+            (ref, roomId) => Stream.value(voiceContacts),
           ),
           roomUseCasesProvider.overrideWith(
             (ref) => Completer<RoomUseCases>().future,
@@ -917,6 +917,9 @@ void main() {
           (ref, roomId) => Stream.value(roomId == room.roomId ? room : null),
         ),
         contactListProvider.overrideWith((ref, userId) => contactsStream),
+        voiceRosterContactsProvider.overrideWith(
+          (ref, roomId) => contactsStream,
+        ),
         voiceCallControllerProvider.overrideWith((ref, scope) => controller),
         voiceAvailabilityProvider.overrideWithValue(true),
         voiceOfflineProvider.overrideWithValue(false),

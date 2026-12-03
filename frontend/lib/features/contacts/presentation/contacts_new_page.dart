@@ -21,12 +21,14 @@ import 'package:go_router/go_router.dart';
 class ContactsNewPage extends ConsumerStatefulWidget {
   const ContactsNewPage({
     this.ownUserId,
+    this.localDeviceId,
     this.contacts,
     this.directoryService,
     super.key,
   });
 
   final String? ownUserId;
+  final String? localDeviceId;
   final Stream<List<ContactProjection>>? contacts;
   final DirectoryService? directoryService;
 
@@ -78,6 +80,7 @@ class _ContactsNewPageState extends ConsumerState<ContactsNewPage> {
     final result = await service.lookupByUsername(
       normalized,
       ownUserId: ownUserId,
+      localDeviceId: widget.localDeviceId,
     );
     if (!mounted) {
       return;
@@ -142,7 +145,11 @@ class _ContactsNewPageState extends ConsumerState<ContactsNewPage> {
     final voiceAvailable = ref.watch(voiceAvailabilityProvider);
     final normalized = _search.text.trim().toLowerCase();
     final filtered = (contacts ?? const <ContactProjection>[])
-        .where((contact) => contactMatchesSearch(contact, normalized))
+        .where(
+          (contact) =>
+              contact.isSavedContact &&
+              contactMatchesSearch(contact, normalized),
+        )
         .toList(growable: false);
     final shown = filtered.take(_visible).toList(growable: false);
     return Scaffold(
@@ -412,20 +419,24 @@ class _ContactRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
+    final name = contact.presentationNameOr(strings.userUnknown);
     return Semantics(
       button: true,
       label:
-          '${contact.presentationName}, ${contact.isVerified ? strings.contactsVerified : strings.contactsUnverified}',
+          '$name, ${contact.isVerified ? strings.contactsVerified : strings.contactsUnverified}',
       child: ListTile(
         minTileHeight: 64,
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.x2),
         leading: ContactAvatar(
           username: contact.username,
+          placeholderUserId: contact.userId,
           authenticatedSeed: contact.authenticatedAvatarSeed,
-          semanticLabel: contact.presentationName,
+          semanticLabel: name,
         ),
-        title: Text(contact.presentationName),
-        subtitle: contact.presentationName == contact.username
+        title: Text(name),
+        subtitle: contact.username.isEmpty
+            ? null
+            : name == contact.username
             ? Text(strings.contactsUsernameFallback)
             : Text('@${contact.username}', textDirection: TextDirection.ltr),
         trailing: contact.isVerified

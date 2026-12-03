@@ -10,6 +10,7 @@ import 'package:communication_platform/features/contacts/domain/contact_model.da
 /// name is never shown, so a match on it would surface a row for a word the
 /// reader cannot see on it. An empty [needle] matches every contact.
 bool contactMatchesSearch(ContactProjection contact, String needle) =>
-    contact.username.contains(needle) ||
+    needle.isEmpty ||
+    (contact.username.isNotEmpty && contact.username.contains(needle)) ||
     (contact.canUseAuthenticatedProfile &&
         contact.presentationName.toLowerCase().contains(needle));

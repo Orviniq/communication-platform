@@ -53,6 +53,7 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
 
   Widget _body(BuildContext context, ContactProjection? contact) {
     final strings = AppLocalizations.of(context);
+    final name = contact?.presentationNameOr(strings.userUnknown);
     return Scaffold(
       appBar: AppBar(
         leading: AppIconButton(
@@ -74,18 +75,19 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
                 Center(
                   child: ContactAvatar(
                     username: contact.username,
+                    placeholderUserId: contact.userId,
                     authenticatedSeed: contact.authenticatedAvatarSeed,
-                    semanticLabel: contact.presentationName,
+                    semanticLabel: name!,
                     radius: 48,
                   ),
                 ),
                 const SizedBox(height: AppSpacing.x4),
                 Text(
-                  contact.presentationName,
+                  name,
                   style: context.tokens.typography.title,
                   textAlign: TextAlign.center,
                 ),
-                if (contact.presentationName != contact.username)
+                if (contact.username.isNotEmpty && name != contact.username)
                   Text(
                     '@${contact.username}',
                     style: context.tokens.typography.body.copyWith(

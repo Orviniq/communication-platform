@@ -27,7 +27,9 @@ List<ChatListItemViewModel> chatListItems(
   required AppLocalizations strings,
 }) {
   final names = {
-    for (final contact in contacts) contact.userId: contact.presentationName,
+    for (final contact in contacts)
+      if (contact.presentationName.isNotEmpty)
+        contact.userId: contact.presentationName,
   };
   return ChatViewModelMapper.summaries(
     summaries,
@@ -50,7 +52,8 @@ List<ChatHeldSenderViewModel> chatHeldSenderItems(
   required String unknownUser,
 }) {
   final usernames = {
-    for (final contact in contacts) contact.userId: contact.username,
+    for (final contact in contacts)
+      if (contact.username.isNotEmpty) contact.userId: contact.username,
   };
   return [
     for (final sender in held)

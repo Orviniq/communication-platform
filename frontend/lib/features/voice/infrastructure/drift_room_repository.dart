@@ -248,6 +248,7 @@ final class DriftRoomRepository extends DriftRepositoryBase
               );
       if (updated != 1) throw const _RoomConflict();
     }
+    await database.pruneCoMemberNames();
     for (final control in prepared.controls) {
       final event = control.event;
       await database
@@ -307,6 +308,7 @@ final class DriftRoomRepository extends DriftRepositoryBase
           lifecycle: Value(lifecycle.index),
         ),
       );
+      await database.pruneCoMemberNames();
     }
     await database
         .into(database.quarantineRecords)

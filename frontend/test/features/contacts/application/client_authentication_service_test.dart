@@ -1284,10 +1284,6 @@ final class _Local implements ContactLocalPort {
       );
 
   @override
-  Future<Result<void>> upsertContactUser(DirectoryUser user) async =>
-      const Result.success(null);
-
-  @override
   Stream<ContactProjection?> watchContact(String userId) =>
       const Stream.empty();
 
@@ -1301,6 +1297,9 @@ final class _Local implements ContactLocalPort {
     ProfileCiphertext ciphertext,
     AuthenticatedProfile? authenticated,
   ) async => const Result.success(null);
+
+  @override
+  Never noSuchMethod(Invocation invocation) => throw StateError('unused');
 }
 
 final class _Crypto implements IdentityCryptoPort {

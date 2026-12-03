@@ -323,7 +323,8 @@ class _ProjectedConversationPageState
         ? strings.savedMessagesTitle
         : !contactResolved
         ? ''
-        : resolvedContact?.presentationName ?? strings.userUnknown;
+        : resolvedContact?.presentationNameOr(strings.userUnknown) ??
+              strings.userUnknown;
     final messages = ref.watch(
       conversationMessagesProvider((
         currentUserId: widget.currentUserId,
@@ -411,14 +412,14 @@ class _ProjectedConversationPageState
     final username = resolvedContact?.username;
     final hintPeer = peerUserId == null || savedMessages || !contactResolved
         ? null
-        : username == null
+        : username == null || username.isEmpty
         ? strings.userUnknown
         : '@$username';
     final peerAvatarSeed =
         peerUserId != null &&
             !savedMessages &&
             contactResolved &&
-            resolvedContact == null
+            (resolvedContact?.presentationName.isEmpty ?? true)
         ? groupAvatarSeed(peerUserId)
         : null;
     // Registering visibility here rather than inside the view keeps it tied to

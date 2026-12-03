@@ -6,6 +6,7 @@ import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_theme.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
@@ -44,6 +45,7 @@ void main() {
       tester,
       ContactsNewPage(
         ownUserId: 'self',
+        localDeviceId: 'self-device',
         contacts: Stream.value(contacts),
         directoryService: service,
       ),
@@ -86,6 +88,7 @@ void main() {
       tester,
       ContactsNewPage(
         ownUserId: 'self',
+        localDeviceId: 'self-device',
         contacts: Stream.value(const [
           ContactProjection(
             userId: 'verified',
@@ -134,6 +137,7 @@ void main() {
         tester,
         ContactsNewPage(
           ownUserId: 'self',
+          localDeviceId: 'self-device',
           contacts: Stream.value(const []),
           directoryService: DirectoryService(remote: remote, local: local),
         ),
@@ -212,6 +216,7 @@ void main() {
         tester,
         ContactsNewPage(
           ownUserId: 'self',
+          localDeviceId: 'self-device',
           contacts: Stream.value(const []),
           directoryService: DirectoryService(remote: remote, local: local),
         ),
@@ -262,6 +267,7 @@ void main() {
       tester,
       ContactsNewPage(
         ownUserId: 'self',
+        localDeviceId: 'self-device',
         contacts: Stream.value(const []),
         directoryService: DirectoryService(remote: remote, local: local),
       ),
@@ -562,9 +568,22 @@ final class _RecordingContactLocal extends _UnusedLocal {
   final upserted = <DirectoryUser>[];
 
   @override
-  Future<Result<void>> upsertContactUser(DirectoryUser user) async {
-    upserted.add(user);
-    return const Result.success(null);
+  Future<Result<ContactEntryRecord>> saveLocalContact({
+    required String userId,
+    required String? username,
+    required String localDeviceId,
+    required String ownUserId,
+  }) async {
+    upserted.add(DirectoryUser(userId: userId, username: username!));
+    return Result.success(
+      ContactEntryRecord(
+        targetUserId: Uint8List(16)..[15] = 1,
+        authorDeviceId: Uint8List(16)..[15] = 2,
+        revision: 1,
+        present: true,
+        username: username,
+      ),
+    );
   }
 }
 

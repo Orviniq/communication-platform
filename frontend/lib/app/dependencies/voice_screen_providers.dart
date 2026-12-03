@@ -1,8 +1,11 @@
+import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
 import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_call_providers.dart';
+import 'package:communication_platform/app/dependencies/voice_room_providers.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -62,3 +65,17 @@ final voiceOfflineProvider = Provider<bool>(
     ),
   ),
 );
+
+/// Names and trust for this room's roster, including kept co-member names.
+final voiceRosterContactsProvider = StreamProvider.autoDispose
+    .family<List<ContactProjection>, String>((ref, roomId) async* {
+      final room = ref.watch(voiceRoomProvider(roomId)).value;
+      if (room == null) {
+        yield const [];
+        return;
+      }
+      final local = await ref.watch(contactLocalProvider.future);
+      yield* local.watchMemberContacts(
+        room.members.map((member) => member.userId).toSet(),
+      );
+    });

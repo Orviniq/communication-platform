@@ -960,6 +960,9 @@ Future<ProviderContainer> _pumpApp(
         ),
       ),
       contactListProvider.overrideWith((ref, userId) => Stream.value(contacts)),
+      voiceRosterContactsProvider.overrideWith(
+        (ref, roomId) => Stream.value(contacts),
+      ),
       // A verified peer, so a direct chat's composer takes text.
       contactProvider.overrideWith(
         (ref, userId) => Stream.value(

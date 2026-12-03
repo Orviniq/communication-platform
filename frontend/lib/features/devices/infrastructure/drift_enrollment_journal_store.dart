@@ -401,18 +401,7 @@ final class DriftEnrollmentJournalStore
                 formatVersion: 1,
               ),
             );
-        await database
-            .into(database.users)
-            .insertOnConflictUpdate(
-              UsersCompanion.insert(
-                userId: journal.userId,
-                activated: true,
-                directoryEntryCiphertext: Uint8List.fromList(
-                  utf8.encode(journal.userId),
-                ),
-                localState: 0,
-              ),
-            );
+        await database.ensureUserAnchor(journal.userId);
         await database
             .into(database.accountIdentities)
             .insertOnConflictUpdate(

@@ -20,6 +20,7 @@ final class DirectoryService {
   Future<Result<DirectoryUser>> lookupByUsername(
     String username, {
     String? ownUserId,
+    String? localDeviceId,
   }) async {
     final normalized = ContactUsernamePolicy.normalize(username);
     if (!ContactUsernamePolicy.isValid(normalized)) {
@@ -32,8 +33,25 @@ final class DirectoryService {
       return Result.failure(failure);
     }
     final user = (fetched as Success<DirectoryUser>).value;
-    if (ownUserId == null || user.userId != ownUserId) {
-      final stored = await local.upsertContactUser(user);
+    if (user.userId.toLowerCase() == ownUserId?.toLowerCase()) {
+      return Result.success(user);
+    }
+    if (ownUserId == null || localDeviceId == null) {
+      final identity = await local.readLocalIdentity();
+      if (identity case FailureResult(failure: final failure)) {
+        return Result.failure(failure);
+      }
+      final account = (identity as Success<LocalAccountIdentity>).value;
+      ownUserId = account.userId;
+      localDeviceId = account.deviceId;
+    }
+    if (user.userId.toLowerCase() != ownUserId.toLowerCase()) {
+      final stored = await local.saveLocalContact(
+        userId: user.userId,
+        username: user.username,
+        localDeviceId: localDeviceId,
+        ownUserId: ownUserId,
+      );
       if (stored case FailureResult(failure: final failure)) {
         return Result.failure(failure);
       }

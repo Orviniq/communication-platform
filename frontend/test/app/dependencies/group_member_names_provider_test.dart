@@ -29,6 +29,8 @@ const _bob = '00000000-0000-0000-0000-0000000000b2';
 const _carol = '00000000-0000-0000-0000-0000000000c3';
 const _dave = '00000000-0000-0000-0000-0000000000d4';
 
+const _device = '00000000-0000-0000-0000-0000000000da';
+
 void main() {
   late LocalDatabase database;
   late DriftContactRepository repository;
@@ -51,11 +53,17 @@ void main() {
     ],
     String? storedUsername = 'me_u',
   }) async {
-    await repository.upsertContactUser(
-      const DirectoryUser(userId: _alice, username: 'alice_u'),
+    await repository.saveLocalContact(
+      userId: _alice,
+      username: 'alice_u',
+      localDeviceId: _device,
+      ownUserId: auth.userId,
     );
-    await repository.upsertContactUser(
-      const DirectoryUser(userId: _bob, username: 'bob_u'),
+    await repository.saveLocalContact(
+      userId: _bob,
+      username: 'bob_u',
+      localDeviceId: _device,
+      ownUserId: auth.userId,
     );
     await repository.writeProfile(
       _alice,
@@ -169,6 +177,35 @@ void main() {
     },
   );
 
+  test('co-member names appear and disappear with the cache', () async {
+    final testRig = await rig();
+    final request = GroupMemberNamesRequest([_carol]);
+    expect((await namesWhen(testRig, request)).nameOf(_carol), isNull);
+    await database
+        .into(database.coMemberNames)
+        .insert(
+          CoMemberNamesCompanion.insert(userId: _carol, username: 'kept_carol'),
+        );
+    expect(
+      (await namesWhen(
+        testRig,
+        request,
+        done: (names) => names.nameOf(_carol) != null,
+      )).nameOf(_carol),
+      'kept_carol',
+    );
+
+    await repository.pruneCoMemberNames(ownUserId: auth.userId);
+    expect(
+      (await namesWhen(
+        testRig,
+        request,
+        done: (names) => names.nameOf(_carol) == null,
+      )).nameOf(_carol),
+      isNull,
+    );
+  });
+
   test(
     'a member added to the store later is named without any directory read',
     () async {
@@ -181,8 +218,11 @@ void main() {
       expect(initial.nameOf(_carol), isNull);
       expect(rig_.directory.reads, 0);
 
-      await repository.upsertContactUser(
-        const DirectoryUser(userId: _carol, username: 'carol_u'),
+      await repository.saveLocalContact(
+        userId: _carol,
+        username: 'carol_u',
+        localDeviceId: _device,
+        ownUserId: auth.userId,
       );
       final updated = await namesWhen(
         rig_,

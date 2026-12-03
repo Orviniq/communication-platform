@@ -43,10 +43,12 @@ class _AddGroupMembersPageState extends ConsumerState<AddGroupMembersPage> {
             final existing = state.members
                 .map((member) => member.userId)
                 .toSet();
-            final eligible = contactValues
+            final eligible = GroupPickerContact.fromContacts(contactValues)
                 .where((contact) => !existing.contains(contact.userId))
-                .map(GroupPickerContact.fromContact)
                 .toList(growable: false);
+            final selected = _selected.intersection(
+              eligible.map((contact) => contact.userId).toSet(),
+            );
             return Scaffold(
               appBar: AppBar(
                 title: Text(AppLocalizations.of(context).groupAddMembersAction),
@@ -57,7 +59,7 @@ class _AddGroupMembersPageState extends ConsumerState<AddGroupMembersPage> {
                   children: [
                     GroupMemberPicker(
                       contacts: eligible,
-                      selectedUserIds: _selected,
+                      selectedUserIds: selected,
                       maximumSelection:
                           GroupState.maximumMembers -
                           state.activeMembers.length,
@@ -70,12 +72,12 @@ class _AddGroupMembersPageState extends ConsumerState<AddGroupMembersPage> {
                     const SizedBox(height: AppSpacing.x6),
                     AppButton(
                       label: AppLocalizations.of(context).groupAddMembersAction,
-                      onPressed: _selected.isEmpty
+                      onPressed: selected.isEmpty
                           ? null
                           : () async {
                               final members = [
                                 for (final contact in eligible)
-                                  if (_selected.contains(contact.userId))
+                                  if (selected.contains(contact.userId))
                                     GroupMember(
                                       userId: contact.userId,
                                       role: GroupRole.member,
