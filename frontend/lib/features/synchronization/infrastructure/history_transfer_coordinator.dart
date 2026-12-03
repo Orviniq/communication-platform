@@ -3,15 +3,18 @@ import 'dart:convert';
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
 import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
+import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/devices/application/ports/linked_device_ports.dart';
 import 'package:communication_platform/features/devices/domain/linked_device_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
-    hide ContactEntries, BlockedPeers;
+    hide BlockedPeers, CarriedOverConfirmations, ContactEntries;
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
 import 'package:communication_platform/features/synchronization/domain/history_transfer_model.dart';
@@ -33,12 +36,14 @@ final class HistoryTransferCoordinator {
     required this.local,
     required this.currentUserId,
     required this.currentDeviceId,
+    this.identityCrypto,
   });
 
   final LocalDatabase database;
   final ApplicationProtocolPort applicationProtocol;
   final DeviceControlCryptoPort controlCrypto;
   final ContactControlCryptoPort contactCrypto;
+  final IdentityCryptoPort? identityCrypto;
   final PairwiseFanoutCoordinator fanout;
   final LinkedDeviceLocalPort local;
   final String currentUserId;
@@ -372,8 +377,8 @@ final class HistoryTransferCoordinator {
           ValidationFailure(ValidationFailureKind.conflict),
         );
       }
-      final contacts = DriftContactRepository(database);
-      final payloads = [
+      final contacts = DriftContactRepository(database, crypto: identityCrypto);
+      final payloads = <ContactControlPayload>[
         ...contactControlBatches(
           await contacts.readAllContactEntries(),
           ContactEntries.new,
@@ -383,6 +388,127 @@ final class HistoryTransferCoordinator {
           BlockedPeers.new,
         ),
       ];
+      final localIdentityResult = await contacts.readLocalIdentity();
+      final verifier = identityCrypto;
+      if (verifier != null &&
+          localIdentityResult is Success<LocalAccountIdentity>) {
+        final value = localIdentityResult.value;
+        final ownUserIdLower = value.userId.toLowerCase();
+        if (_uuid(ownUserIdLower)) {
+          final ownUuid = protocolUuidBytes(ownUserIdLower);
+          final ownMasterPublic = value.identityPackage.masterPub;
+          final ownUserSigningPublic = value.identityPackage.userSigningPub;
+          final blockedIds = {
+            for (final block in await contacts.readAllBlockedPeers())
+              if (block.blocked) protocolUuidBytesToString(block.targetUserId),
+          };
+          final verifiedByPeer = <String, ContactTrustRecord>{};
+          final trusts = await contacts.readAllTrustRecords();
+          for (final trust in trusts) {
+            final peerId = trust.userId.toLowerCase();
+            if (trust.state != ContactTrustState.verified ||
+                peerId == ownUserIdLower ||
+                blockedIds.contains(peerId) ||
+                !_uuid(peerId)) {
+              continue;
+            }
+            final identity = trust.identity;
+            final confirmedMaster = trust.confirmedMasterPublic;
+            final attestation = trust.attestation;
+            if (identity == null ||
+                confirmedMaster == null ||
+                attestation == null ||
+                !_sameBytes(identity.masterPublic, confirmedMaster)) {
+              continue;
+            }
+            final peerUuid = protocolUuidBytes(peerId);
+            final ownAtt = await verifier.verifyUserAttestation(
+              signerUserId: ownUuid,
+              signerUserSigningPublic: ownUserSigningPublic,
+              peerUserId: peerUuid,
+              peerMasterPublic: confirmedMaster,
+              attestation: attestation,
+            );
+            if (ownAtt case FailureResult()) {
+              continue;
+            }
+            verifiedByPeer[peerId] = trust;
+            payloads.add(
+              MasterVerificationNoticeRecord(
+                signerUserId: ownUuid,
+                subjectUserId: peerUuid,
+                subjectMasterPublic: confirmedMaster,
+                signature: attestation.signature,
+                replyRequested: false,
+              ),
+            );
+          }
+
+          for (final claim in await contacts.readAllVerificationClaims()) {
+            final peerId = claim.peerUserId.toLowerCase();
+            final trust = verifiedByPeer[peerId];
+            if (trust == null ||
+                claim.signerUserId.toLowerCase() != peerId ||
+                !_sameBytes(claim.subjectMasterPublic, ownMasterPublic) ||
+                !_uuid(peerId)) {
+              continue;
+            }
+            final peerUuid = protocolUuidBytes(peerId);
+            final idVerified = await verifier.verifyIdentity(
+              userId: peerUuid,
+              identity: trust.identity!,
+            );
+            if (idVerified case FailureResult()) {
+              continue;
+            }
+            final claimVerified = await verifier.verifyUserAttestation(
+              signerUserId: peerUuid,
+              signerUserSigningPublic: trust.identity!.userSigningPublic,
+              peerUserId: ownUuid,
+              peerMasterPublic: claim.subjectMasterPublic,
+              attestation: UserSigningAttestation(claim.signature),
+            );
+            if (claimVerified case FailureResult()) {
+              continue;
+            }
+            payloads.add(
+              MasterVerificationNoticeRecord(
+                signerUserId: peerUuid,
+                subjectUserId: ownUuid,
+                subjectMasterPublic: claim.subjectMasterPublic,
+                signature: claim.signature,
+                replyRequested: claim.replyRequested,
+              ),
+            );
+          }
+
+          final validCarried = <CarriedOverConfirmationRecord>[];
+          for (final carried
+              in await contacts.readAllCarriedOverConfirmations()) {
+            final peerId = carried.peerUserId.toLowerCase();
+            final trust = verifiedByPeer[peerId];
+            if (trust == null ||
+                !_uuid(peerId) ||
+                !_sameBytes(
+                  carried.peerMasterPublic,
+                  trust.confirmedMasterPublic!,
+                ) ||
+                !_sameBytes(carried.ownMasterPublic, ownMasterPublic)) {
+              continue;
+            }
+            validCarried.add(
+              CarriedOverConfirmationRecord(
+                peerUserId: protocolUuidBytes(peerId),
+                peerMasterPublic: carried.peerMasterPublic,
+                ownMasterPublic: carried.ownMasterPublic,
+              ),
+            );
+          }
+          payloads.addAll(
+            contactControlBatches(validCarried, CarriedOverConfirmations.new),
+          );
+        }
+      }
       final batches = <Uint8List>[];
       for (final payload in payloads) {
         final result = await contactCrypto.encodeContactControl(payload);
@@ -553,6 +679,14 @@ final class HistoryTransferCoordinator {
     for (var i = 0; i < 32; i += 2)
       int.parse(value.substring(i, i + 2), radix: 16),
   ]);
+  String protocolUuidBytesToString(List<int> bytes) {
+    final hex = _hex(bytes);
+    return '${hex.substring(0, 8)}-'
+        '${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-'
+        '${hex.substring(16, 20)}-'
+        '${hex.substring(20, 32)}';
+  }
 }
 
 final class _CorruptTransfer implements Exception {

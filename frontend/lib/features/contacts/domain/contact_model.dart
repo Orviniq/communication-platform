@@ -52,6 +52,299 @@ final class AuthenticatedProfile {
   final String authorDeviceId;
 }
 
+enum DirectConversationTrustState {
+  blocked,
+  deviceProblem,
+  keyChanged,
+  unverified,
+  peerSaysVerified,
+  awaitingPeer,
+  mutual,
+}
+
+abstract final class MutualVerificationPolicy {
+  static const int protocolVersion = 1;
+  static const Duration unauthenticatedClaimExpiry = Duration(days: 30);
+  static const int maxUnauthenticatedClaims = 64;
+
+  static int utcDayOf(DateTime utcOrLocal) =>
+      utcOrLocal.toUtc().millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+}
+
+final class PeerVerificationClaim {
+  PeerVerificationClaim({
+    required this.peerUserId,
+    required this.signerUserId,
+    required Uint8List subjectMasterPublic,
+    required Uint8List signature,
+    required Uint8List rawNoticeBytes,
+    required this.replyRequested,
+    required this.receivedAtMs,
+    this.fromSnapshot = false,
+  }) : subjectMasterPublic = Uint8List.fromList(
+         subjectMasterPublic,
+       ).asUnmodifiableView(),
+       signature = Uint8List.fromList(signature).asUnmodifiableView(),
+       rawNoticeBytes = Uint8List.fromList(rawNoticeBytes).asUnmodifiableView();
+
+  final String peerUserId;
+  final String signerUserId;
+  final Uint8List subjectMasterPublic;
+  final Uint8List signature;
+  final Uint8List rawNoticeBytes;
+  final bool replyRequested;
+  final int receivedAtMs;
+  final bool fromSnapshot;
+
+  bool isExpiredAt(int nowMs) =>
+      nowMs - receivedAtMs >=
+      MutualVerificationPolicy.unauthenticatedClaimExpiry.inMilliseconds;
+
+  PeerVerificationClaim copyWith({
+    bool? replyRequested,
+    int? receivedAtMs,
+    bool? fromSnapshot,
+  }) => PeerVerificationClaim(
+    peerUserId: peerUserId,
+    signerUserId: signerUserId,
+    subjectMasterPublic: subjectMasterPublic,
+    signature: signature,
+    rawNoticeBytes: rawNoticeBytes,
+    replyRequested: replyRequested ?? this.replyRequested,
+    receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+    fromSnapshot: fromSnapshot ?? this.fromSnapshot,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PeerVerificationClaim &&
+          peerUserId == other.peerUserId &&
+          signerUserId == other.signerUserId &&
+          replyRequested == other.replyRequested &&
+          receivedAtMs == other.receivedAtMs &&
+          fromSnapshot == other.fromSnapshot &&
+          _sameContactBytes(subjectMasterPublic, other.subjectMasterPublic) &&
+          _sameContactBytes(signature, other.signature) &&
+          _sameContactBytes(rawNoticeBytes, other.rawNoticeBytes);
+
+  @override
+  int get hashCode => Object.hash(
+    peerUserId,
+    signerUserId,
+    replyRequested,
+    receivedAtMs,
+    fromSnapshot,
+    Object.hashAll(subjectMasterPublic),
+    Object.hashAll(signature),
+    Object.hashAll(rawNoticeBytes),
+  );
+
+  @override
+  String toString() => 'PeerVerificationClaim(<redacted>)';
+}
+
+final class CarriedOverConfirmation {
+  CarriedOverConfirmation({
+    required this.peerUserId,
+    required Uint8List peerMasterPublic,
+    required Uint8List ownMasterPublic,
+  }) : peerMasterPublic = Uint8List.fromList(
+         peerMasterPublic,
+       ).asUnmodifiableView(),
+       ownMasterPublic = Uint8List.fromList(
+         ownMasterPublic,
+       ).asUnmodifiableView();
+
+  final String peerUserId;
+  final Uint8List peerMasterPublic;
+  final Uint8List ownMasterPublic;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CarriedOverConfirmation &&
+          peerUserId == other.peerUserId &&
+          _sameContactBytes(peerMasterPublic, other.peerMasterPublic) &&
+          _sameContactBytes(ownMasterPublic, other.ownMasterPublic);
+
+  @override
+  int get hashCode => Object.hash(
+    peerUserId,
+    Object.hashAll(peerMasterPublic),
+    Object.hashAll(ownMasterPublic),
+  );
+
+  @override
+  String toString() => 'CarriedOverConfirmation(<redacted>)';
+}
+
+final class PeerNoticeState {
+  const PeerNoticeState({
+    required this.peerUserId,
+    this.lastDailyNoticeUtcDay,
+    this.protocolNoticeVersion,
+  });
+
+  final String peerUserId;
+  final int? lastDailyNoticeUtcDay;
+  final int? protocolNoticeVersion;
+
+  bool isDailyQuotaUsedForDay(int utcDay) => lastDailyNoticeUtcDay == utcDay;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PeerNoticeState &&
+          peerUserId == other.peerUserId &&
+          lastDailyNoticeUtcDay == other.lastDailyNoticeUtcDay &&
+          protocolNoticeVersion == other.protocolNoticeVersion;
+
+  @override
+  int get hashCode =>
+      Object.hash(peerUserId, lastDailyNoticeUtcDay, protocolNoticeVersion);
+
+  @override
+  String toString() => 'PeerNoticeState(<redacted>)';
+}
+
+bool isPeerVerificationClaimAuthentic({
+  required ContactTrustRecord? trust,
+  required PeerVerificationClaim? claim,
+  required Uint8List? ownMasterPublic,
+  required bool claimSignatureValid,
+  bool ownAttestationValid = true,
+}) {
+  if (trust == null ||
+      claim == null ||
+      !ownAttestationValid ||
+      !claimSignatureValid ||
+      ownMasterPublic == null) {
+    return false;
+  }
+  final identity = trust.identity;
+  final confirmed = trust.confirmedMasterPublic;
+  if (trust.state != ContactTrustState.verified ||
+      identity == null ||
+      confirmed == null ||
+      !_sameContactBytes(identity.masterPublic, confirmed)) {
+    return false;
+  }
+  if (claim.signerUserId.toLowerCase() != trust.userId.toLowerCase() ||
+      claim.peerUserId.toLowerCase() != trust.userId.toLowerCase()) {
+    return false;
+  }
+  return _sameContactBytes(claim.subjectMasterPublic, ownMasterPublic);
+}
+
+bool isCarriedOverConfirmationValid({
+  required ContactTrustRecord? trust,
+  required CarriedOverConfirmation? confirmation,
+  required Uint8List? ownMasterPublic,
+  bool ownAttestationValid = true,
+}) {
+  if (trust == null ||
+      confirmation == null ||
+      !ownAttestationValid ||
+      ownMasterPublic == null) {
+    return false;
+  }
+  final identity = trust.identity;
+  final confirmed = trust.confirmedMasterPublic;
+  if (trust.state != ContactTrustState.verified ||
+      identity == null ||
+      confirmed == null ||
+      !_sameContactBytes(identity.masterPublic, confirmed)) {
+    return false;
+  }
+  if (confirmation.peerUserId.toLowerCase() != trust.userId.toLowerCase()) {
+    return false;
+  }
+  return _sameContactBytes(confirmation.peerMasterPublic, confirmed) &&
+      _sameContactBytes(confirmation.ownMasterPublic, ownMasterPublic);
+}
+
+bool hasActiveUnauthenticatedClaim({
+  required PeerVerificationClaim? claim,
+  required Uint8List? ownMasterPublic,
+  required int nowMs,
+}) {
+  if (claim == null || claim.isExpiredAt(nowMs)) {
+    return false;
+  }
+  if (ownMasterPublic != null &&
+      !_sameContactBytes(claim.subjectMasterPublic, ownMasterPublic)) {
+    return false;
+  }
+  return true;
+}
+
+/// Evaluates the direct-conversation trust state using the exact §5.4 and §5.5
+/// first-match precedence order from local records alone.
+DirectConversationTrustState evaluateDirectConversationTrustState({
+  required bool isBlocked,
+  ContactTrustRecord? trust,
+  bool hasAnyDeviceLogFork = false,
+  PeerVerificationClaim? claim,
+  CarriedOverConfirmation? carriedOverConfirmation,
+  Uint8List? ownMasterPublic,
+  bool ownAttestationValid = true,
+  bool claimSignatureValid = false,
+  required int nowMs,
+}) {
+  if (isBlocked) {
+    return DirectConversationTrustState.blocked;
+  }
+  final rawState = trust?.state ?? ContactTrustState.unverified;
+  final effectiveState =
+      rawState == ContactTrustState.verified && !ownAttestationValid
+      ? ContactTrustState.unverified
+      : rawState;
+  if (hasAnyDeviceLogFork ||
+      effectiveState == ContactTrustState.invalidDevice ||
+      effectiveState == ContactTrustState.deviceLogFork ||
+      effectiveState == ContactTrustState.identityUnavailable) {
+    return DirectConversationTrustState.deviceProblem;
+  }
+  if (effectiveState == ContactTrustState.masterKeyChanged) {
+    return DirectConversationTrustState.keyChanged;
+  }
+  if (effectiveState == ContactTrustState.verified) {
+    final authentic = isPeerVerificationClaimAuthentic(
+      trust: trust,
+      claim: claim,
+      ownMasterPublic: ownMasterPublic,
+      claimSignatureValid: claimSignatureValid,
+      ownAttestationValid: ownAttestationValid,
+    );
+    final carriedValid = isCarriedOverConfirmationValid(
+      trust: trust,
+      confirmation: carriedOverConfirmation,
+      ownMasterPublic: ownMasterPublic,
+      ownAttestationValid: ownAttestationValid,
+    );
+    return authentic || carriedValid
+        ? DirectConversationTrustState.mutual
+        : DirectConversationTrustState.awaitingPeer;
+  }
+  return hasActiveUnauthenticatedClaim(
+        claim: claim,
+        ownMasterPublic: ownMasterPublic,
+        nowMs: nowMs,
+      )
+      ? DirectConversationTrustState.peerSaysVerified
+      : DirectConversationTrustState.unverified;
+}
+
+bool _sameContactBytes(List<int> left, List<int> right) {
+  if (left.length != right.length) return false;
+  var diff = 0;
+  for (var index = 0; index < left.length; index++) {
+    diff |= left[index] ^ right[index];
+  }
+  return diff == 0;
+}
+
 final class ContactProjection {
   const ContactProjection({
     required this.userId,
@@ -60,7 +353,23 @@ final class ContactProjection {
     this.authenticatedProfile,
     this.isSavedContact = true,
     this.isBlocked = false,
-  });
+    DirectConversationTrustState? directTrustState,
+    this.hasUnauthenticatedClaim = false,
+    this.dailyNoticeQuotaUsed = false,
+    this.peerProtocolNoticeVersion,
+  }) : directTrustState =
+           directTrustState ??
+           (isBlocked
+               ? DirectConversationTrustState.blocked
+               : (trustState == ContactTrustState.invalidDevice ||
+                         trustState == ContactTrustState.deviceLogFork ||
+                         trustState == ContactTrustState.identityUnavailable
+                     ? DirectConversationTrustState.deviceProblem
+                     : (trustState == ContactTrustState.masterKeyChanged
+                           ? DirectConversationTrustState.keyChanged
+                           : (trustState == ContactTrustState.verified
+                                 ? DirectConversationTrustState.awaitingPeer
+                                 : DirectConversationTrustState.unverified))));
 
   final String userId;
   final String username;
@@ -68,8 +377,16 @@ final class ContactProjection {
   final bool isBlocked;
   final ContactTrustState trustState;
   final AuthenticatedProfile? authenticatedProfile;
+  final DirectConversationTrustState directTrustState;
+  final bool hasUnauthenticatedClaim;
+  final bool dailyNoticeQuotaUsed;
+  final int? peerProtocolNoticeVersion;
 
   bool get isVerified => trustState == ContactTrustState.verified;
+
+  bool get isMutual => directTrustState == DirectConversationTrustState.mutual;
+
+  bool get canNotifyAgainToday => !dailyNoticeQuotaUsed;
 
   bool get canInvite => isSavedContact && isVerified && !isBlocked;
 

@@ -5,7 +5,7 @@
 Drift is the durable source of truth. REST, WebSocket, user commands, crypto results, and
 background work may modify durable UI-visible state only through repositories that execute
 Drift transactions. Riverpod observes database queries and exposes immutable projections.
-The current database schema is [27](#schema-27). See [sync ownership](SYNC.md#composition-and-ownership)
+The current database schema is [28](#schema-28). See [sync ownership](SYNC.md#composition-and-ownership)
 for the activity and headless isolates that use this store.
 
 ## Storage classes
@@ -44,6 +44,9 @@ Names are conceptual; migrations may refine physical layout without changing own
 | `contact_entries` | User-owned contact register, keyed by peer user id. Stores a revision, author device UUID, saved or removed state and optional username. Removed entries carry no username |
 | `blocked_peers` | Independent blocking register, keyed by peer user id. Stores a revision, author device UUID and blocked flag |
 | `co_member_names` | Legacy username cache, keyed by peer user id, for unsaved peers who still share an active group or voice room |
+| `peer_verification_claims` | Latest signed verification notice (`CPCTV001` kind `3`) received from or forwarded for a peer, keyed by peer user id |
+| `carried_over_confirmations` | Pre-upgrade mutual verification anchors (`CPCTV001` kind `6`) linking verified peer and own master keys, keyed by peer user id |
+| `peer_notice_states` | Per-peer UTC daily quota day and advisory `CPCTV001` kind `4` protocol version, keyed by peer user id |
 | `profiles` | Encrypted/decrypted profile cache, version, verification state |
 | `devices` | Own and peer public bundles, ETags, labels, revocation state |
 | `device_log` | Verified signed hash-chain records, last head/hash, fork state, gossip state |
@@ -460,6 +463,26 @@ version 1). The delivery cycle resumes owed sends from the existing pairwise pre
 queue. Group and room changes and contact removals prune names that are no longer
 needed by a saved contact or shared active membership.
 
+
+### Schema 28
+
+The Drift upgrade creates `peer_verification_claims`, `carried_over_confirmations`, and
+`peer_notice_states` using `CREATE TABLE IF NOT EXISTS`, preserving rows if an existing
+schema 28 database was stamped back to schema 27.
+
+`peer_verification_claims` stores the signed `CPCTV001` kind `3` record (`rawNoticeBytes`),
+claimed `subjectMasterPublic`, Ed25519 signature, `replyRequested`, `receivedAtMs`, and
+`fromSnapshot` (which suppresses incoming alerts for claims forwarded from an own device's
+snapshot). Unauthenticated claims expire after 30 days and are capped at 64 rows, evicting
+the oldest `receivedAtMs` first.
+
+`carried_over_confirmations` records pre-upgrade mutual trust anchors computed once by
+`MutualTrustMigrationService` (or imported via `CPCTV001` kind `6`) when a verified peer
+already has at least one committed direct message event authored by that peer.
+
+`peer_notice_states` tracks the UTC day (`lastDailyNoticeUtcDay`) of the last notice sent
+toward a peer for daily rate limiting and the peer's advisory `protocolNoticeVersion`
+received via `CPCTV001` kind `4`.
 
 ## Retention and deletion
 

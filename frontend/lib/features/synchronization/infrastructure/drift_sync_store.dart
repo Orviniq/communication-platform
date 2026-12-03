@@ -1,7 +1,11 @@
 import 'dart:async';
 
+import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/time_source.dart';
+import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/groups/domain/group_model.dart';
 import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
@@ -30,6 +34,9 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
   const DriftSyncStore(
     this.database, {
     this.config = const FixedServerConfig.fallback(),
+    this.identityCrypto,
+    this.clock,
+    this.verificationObserver,
     this.maximumInboxEntries = 10000,
     this.maximumOutboxTargets = 50000,
     this.maximumHeldPerSender = HeldEnvelopePolicy.maximumPerSender,
@@ -42,6 +49,9 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
        assert(projectionWindow >= Duration.zero);
 
   final LocalDatabase database;
+  final IdentityCryptoPort? identityCrypto;
+  final TimeSource? clock;
+  final PeerVerificationObserver? verificationObserver;
 
   /// The deployment's ceilings, which this store measures the server's answers
   /// against and cuts its own batches to.
@@ -732,12 +742,15 @@ WHERE c.singleton_id = 1
         unsupportedApplicationEvent: pairwise.unsupportedApplicationEvent,
         deviceControlEvent: pairwise.deviceControlEvent,
         contactControl: pairwise.contactControl,
+        contactControlPlan: pairwise.contactControlPlan,
         discardOpenedPayload: pairwise.discardOpenedPayload,
         historyApplicationEvents: pairwise.historyApplicationEvents,
       );
       final pairwiseStore = DriftPairwiseTransportStore(
         database,
         config: config,
+        identityCrypto: identityCrypto,
+        clock: clock,
       );
       if (room != null) {
         final roomRepository = DriftRoomRepository(database);
@@ -786,7 +799,31 @@ WHERE c.singleton_id = 1
         );
       }
       if (group == null) {
-        return pairwiseStore.commitPreparedReceive(receiveCommit);
+        final committed = await pairwiseStore.commitPreparedReceive(
+          receiveCommit,
+        );
+        if (committed case Success(value: final applied) when applied) {
+          final plan = pairwise.contactControlPlan;
+          if (plan is OwnDeviceVerificationCommitPlan &&
+              plan.releaseHeldEnvelopesForUserId != null) {
+            final releaseUserId = plan.releaseHeldEnvelopesForUserId!;
+            if (verificationObserver != null) {
+              try {
+                await verificationObserver!.peerVerified(releaseUserId);
+              } on Object {
+                // Best effort: the trust record is committed.
+              }
+            } else {
+              await releaseHeldEnvelopes(
+                senderUserId: releaseUserId,
+                dueAt: (clock?.now() ?? DateTime.now()).add(
+                  const Duration(seconds: 1),
+                ),
+              );
+            }
+          }
+        }
+        return committed;
       }
       final groupRepository = DriftGroupRepository(database);
       return pairwiseStore.commitPreparedReceiveWithAdditionalTransaction(

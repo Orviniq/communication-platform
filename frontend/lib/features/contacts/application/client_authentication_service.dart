@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
+import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
@@ -20,7 +22,8 @@ final class ClientAuthenticationService
     implements
         PeerAuthenticationService,
         SelectivePeerPrekeyClaimPort,
-        VerifiedLiveDeviceResolverPort {
+        VerifiedLiveDeviceResolverPort,
+        OwnDeviceVerificationPort {
   const ClientAuthenticationService({
     required this.remote,
     required this.local,
@@ -563,6 +566,91 @@ final class ClientAuthenticationService
       // Nothing to undo and nothing to report beyond the verification itself.
     }
     return Result.success(trust);
+  }
+
+  @override
+  Future<Result<PreparedOwnDeviceVerification>> prepareOwnDeviceVerification({
+    required MasterVerificationNoticeRecord record,
+  }) async {
+    final localIdentityResult = await local.readLocalIdentity();
+    if (localIdentityResult case FailureResult(failure: final failure)) {
+      return Result.failure(failure);
+    }
+    final localIdentity =
+        (localIdentityResult as Success<LocalAccountIdentity>).value;
+    final signerUserId = protocolUuidString(record.signerUserId);
+    final subjectUserId = protocolUuidString(record.subjectUserId);
+    if (signerUserId != localIdentity.userId.toLowerCase() ||
+        subjectUserId == localIdentity.userId.toLowerCase()) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+      );
+    }
+    final verifiedSignature = await crypto.verifyUserAttestation(
+      signerUserId: record.signerUserId,
+      signerUserSigningPublic: localIdentity.identityPackage.userSigningPub,
+      peerUserId: record.subjectUserId,
+      peerMasterPublic: record.subjectMasterPublic,
+      attestation: UserSigningAttestation(record.signature),
+    );
+    if (verifiedSignature case FailureResult()) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+      );
+    }
+
+    final refreshed = await _refresh(
+      userId: subjectUserId,
+      requirePrekeys: false,
+      claimDeviceIds: null,
+      allowMasterReplacement: true,
+    );
+    if (refreshed case FailureResult(failure: final failure)) {
+      return Result.failure(failure);
+    }
+    final peer = (refreshed as Success<AuthenticatedPeer>).value;
+    final identity = peer.trust.identity;
+    if (identity == null) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+      );
+    }
+    final attestation = UserSigningAttestation(record.signature);
+    if (_same(identity.masterPublic, record.subjectMasterPublic)) {
+      return Result.success(
+        PreparedOwnDeviceVerification(
+          trust: ContactTrustRecord(
+            userId: subjectUserId,
+            state: ContactTrustState.verified,
+            identity: identity,
+            confirmedMasterPublic: record.subjectMasterPublic,
+            attestation: attestation,
+            etag: peer.trust.etag,
+            peerStateEtag: peer.trust.peerStateEtag,
+            identityEtag: peer.trust.identityEtag,
+            logHeadSequence: peer.trust.logHeadSequence,
+            logHeadHash: peer.trust.logHeadHash,
+          ),
+          releaseHeldEnvelopesForUserId: subjectUserId,
+        ),
+      );
+    }
+    return Result.success(
+      PreparedOwnDeviceVerification(
+        trust: ContactTrustRecord(
+          userId: subjectUserId,
+          state: ContactTrustState.masterKeyChanged,
+          identity: identity,
+          confirmedMasterPublic: record.subjectMasterPublic,
+          attestation: attestation,
+          etag: peer.trust.etag,
+          peerStateEtag: peer.trust.peerStateEtag,
+          identityEtag: peer.trust.identityEtag,
+          logHeadSequence: peer.trust.logHeadSequence,
+          logHeadHash: peer.trust.logHeadHash,
+        ),
+      ),
+    );
   }
 
   @override

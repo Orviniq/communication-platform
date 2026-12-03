@@ -34,7 +34,11 @@ final contactRemoteProvider = Provider<DioContactRepository>(
 
 final contactLocalProvider = FutureProvider<ContactLocalPort>((ref) async {
   final database = await ref.watch(localDatabaseProvider.future);
-  return DriftContactRepository(database);
+  return DriftContactRepository(
+    database,
+    crypto: ref.watch(identityCryptoProvider),
+    clock: ref.watch(timeSourceProvider).now,
+  );
 });
 
 typedef ContactAccountScope = ({String userId, String deviceId});

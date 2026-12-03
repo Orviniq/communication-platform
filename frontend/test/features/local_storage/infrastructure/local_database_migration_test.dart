@@ -1785,7 +1785,120 @@ void main() {
               .customSelect('PRAGMA user_version')
               .map((row) => row.read<int>('user_version'))
               .getSingle(),
-          27,
+          LocalDatabase.currentSchemaVersion,
+        );
+      },
+    );
+  }
+
+  for (final stampedBack in [false, true]) {
+    test(
+      'schema 28 preserves existing data on ${stampedBack ? 'stamp-back' : 'upgrade'}',
+      () async {
+        final current = LocalDatabase(NativeDatabase(databaseFile));
+        await current
+            .into(current.users)
+            .insert(
+              UsersCompanion.insert(
+                userId: _userV19,
+                activated: true,
+                directoryEntryCiphertext: Uint8List.fromList([7]),
+                localState: 0,
+              ),
+            );
+        await current
+            .into(current.contactEntries)
+            .insert(
+              ContactEntriesCompanion.insert(
+                userId: _userV19,
+                revision: 3,
+                authorDeviceId: _deviceV19,
+                state: 1,
+                username: const Value('saved_peer'),
+              ),
+            );
+        if (stampedBack) {
+          await current
+              .into(current.peerVerificationClaims)
+              .insert(
+                PeerVerificationClaimsCompanion.insert(
+                  peerUserId: _userV19,
+                  signerUserId: _userV19,
+                  subjectMasterPublic: Uint8List(32)..[0] = 1,
+                  signature: Uint8List(64)..[0] = 2,
+                  rawNoticeBytes: Uint8List(140)..[0] = 3,
+                  replyRequested: true,
+                  receivedAtMs: 1700000000000,
+                  fromSnapshot: const Value(true),
+                ),
+              );
+          await current
+              .into(current.carriedOverConfirmations)
+              .insert(
+                CarriedOverConfirmationsCompanion.insert(
+                  peerUserId: _userV19,
+                  peerMasterPublic: Uint8List(32)..[0] = 4,
+                  ownMasterPublic: Uint8List(32)..[0] = 5,
+                ),
+              );
+          await current
+              .into(current.peerNoticeStates)
+              .insert(
+                PeerNoticeStatesCompanion.insert(
+                  peerUserId: _userV19,
+                  lastDailyNoticeUtcDay: const Value(20000),
+                  protocolNoticeVersion: const Value(2),
+                ),
+              );
+        }
+        await current.close();
+
+        final raw = sqlite3.open(databaseFile.path);
+        if (!stampedBack) {
+          raw
+            ..execute('DROP TABLE peer_verification_claims')
+            ..execute('DROP TABLE carried_over_confirmations')
+            ..execute('DROP TABLE peer_notice_states');
+        }
+        raw.execute('PRAGMA user_version = 27');
+        raw.close();
+
+        final upgraded = LocalDatabase(NativeDatabase(databaseFile));
+        addTearDown(upgraded.close);
+        final savedEntries = await upgraded
+            .select(upgraded.contactEntries)
+            .get();
+        expect(savedEntries.single.username, 'saved_peer');
+        final claims = await upgraded
+            .select(upgraded.peerVerificationClaims)
+            .get();
+        final carried = await upgraded
+            .select(upgraded.carriedOverConfirmations)
+            .get();
+        final noticeStates = await upgraded
+            .select(upgraded.peerNoticeStates)
+            .get();
+        if (stampedBack) {
+          expect(claims.single.peerUserId, _userV19);
+          expect(claims.single.replyRequested, isTrue);
+          expect(claims.single.fromSnapshot, isTrue);
+          expect(claims.single.receivedAtMs, 1700000000000);
+          expect(carried.single.peerUserId, _userV19);
+          expect(carried.single.peerMasterPublic.first, 4);
+          expect(carried.single.ownMasterPublic.first, 5);
+          expect(noticeStates.single.lastDailyNoticeUtcDay, 20000);
+          expect(noticeStates.single.protocolNoticeVersion, 2);
+        } else {
+          expect(claims, isEmpty);
+          expect(carried, isEmpty);
+          expect(noticeStates, isEmpty);
+        }
+        expect(
+          await upgraded
+              .customSelect('PRAGMA user_version')
+              .map((row) => row.read<int>('user_version'))
+              .getSingle(),
+          LocalDatabase.currentSchemaVersion,
         );
       },
     );
