@@ -142,6 +142,96 @@ abstract interface class ContactLocalPort implements Port {
   );
 
   Future<Result<LocalAccountIdentity>> readLocalIdentity();
+
+  Future<PeerVerificationClaim?> readVerificationClaim(String peerUserId);
+
+  Future<List<PeerVerificationClaim>> readAllVerificationClaims();
+
+  Stream<PeerVerificationClaim?> watchVerificationClaim(String peerUserId);
+
+  Future<void> storeVerificationClaim(PeerVerificationClaim claim);
+
+  Future<void> storeVerificationClaimInsideTransaction(
+    PeerVerificationClaim claim,
+  );
+
+  Future<int> pruneExpiredUnauthenticatedClaims({int? nowMs});
+
+  Future<void> deleteVerificationClaim(String peerUserId);
+
+  Future<void> deleteVerificationClaimInsideTransaction(String peerUserId);
+
+  Future<CarriedOverConfirmation?> readCarriedOverConfirmation(
+    String peerUserId,
+  );
+
+  Future<List<CarriedOverConfirmation>> readAllCarriedOverConfirmations();
+
+  Future<void> storeCarriedOverConfirmations(
+    List<CarriedOverConfirmation> confirmations,
+  );
+
+  Future<void> storeCarriedOverConfirmationsInsideTransaction(
+    List<CarriedOverConfirmation> confirmations,
+  );
+
+  Future<void> deleteCarriedOverConfirmation(String peerUserId);
+
+  Future<void> deleteCarriedOverConfirmationInsideTransaction(
+    String peerUserId,
+  );
+
+  Future<PeerNoticeState?> readPeerNoticeState(String peerUserId);
+
+  Future<void> recordDailyNoticeSent({
+    required String peerUserId,
+    required int utcDay,
+  });
+
+  Future<void> recordProtocolNoticeVersion({
+    required String peerUserId,
+    required int version,
+  });
+
+  Future<void> recordProtocolNoticeInsideTransaction({
+    required String peerUserId,
+    required int version,
+  });
+
+  Future<DirectConversationTrustState> readDirectConversationTrustState(
+    String peerUserId,
+  );
+
+  Future<List<String>> readAwaitingPeerUserIds();
+
+  Future<void> clearVerificationClaimReplyRequested({
+    required String peerUserId,
+    required Uint8List rawNoticeBytes,
+  });
+
+  Future<List<ContactTrustRecord>> readAllTrustRecords();
+
+  Future<void> applyOwnDeviceVerificationInsideTransaction({
+    required ContactTrustRecord trust,
+    List<PeerPublicDevice>? devices,
+    List<VerifiedDeviceLogRecord>? logRecords,
+  });
+}
+
+final class PreparedOwnDeviceVerification {
+  const PreparedOwnDeviceVerification({
+    required this.trust,
+    this.releaseHeldEnvelopesForUserId,
+  });
+
+  final ContactTrustRecord trust;
+  final String? releaseHeldEnvelopesForUserId;
+}
+
+abstract interface class OwnDeviceVerificationPort implements Port {
+  Future<Result<PreparedOwnDeviceVerification>> prepareOwnDeviceVerification({
+    required MasterVerificationNoticeRecord record,
+  });
 }
 
 abstract interface class PeerAuthenticationService implements Port {
@@ -155,7 +245,22 @@ abstract interface class PeerAuthenticationService implements Port {
     required Uint8List exactMasterPublic,
   });
 
+  Future<Result<void>> sendManualVerificationNotice(String userId);
+
   Future<Result<SafetyFingerprint>> safetyFingerprint(String userId);
+}
+
+/// Dispatches an encoded `CPCTV001` kind-3 verification notice to the peer's
+/// live devices and optionally this account's own other live devices in one
+/// outbox batch (§5.3, §5.7).
+abstract interface class VerificationNoticeDispatchPort implements Port {
+  Future<Result<void>> sendNotice({
+    required String operationId,
+    required String eventId,
+    required String peerUserId,
+    required Uint8List noticeBytes,
+    required bool includeOwnDevices,
+  });
 }
 
 /// Told when this account has just verified a peer out of band, after the

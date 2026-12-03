@@ -917,6 +917,7 @@ List<ContactProjection> _peerContacts() => [
       userId: 'peer-${index.toString().padLeft(2, '0')}',
       username: 'peer-${index.toString().padLeft(2, '0')}',
       trustState: ContactTrustState.verified,
+      directTrustState: DirectConversationTrustState.mutual,
     ),
 ];
 
@@ -970,6 +971,7 @@ Future<ProviderContainer> _pumpApp(
             userId: userId,
             username: userId,
             trustState: ContactTrustState.verified,
+            directTrustState: DirectConversationTrustState.mutual,
           ),
         ),
       ),

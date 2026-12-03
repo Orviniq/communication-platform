@@ -428,15 +428,13 @@ rooms pinned at top. The primary hub.
   ([Adaptive shell](#adaptive-shell)). The icon is the only search entry: the body holds no search field.
 - **Body:** the scrollable list, and nothing above it. Order: pinned items first (including
   active voice rooms and pinned conversations), then the rest by most recent activity.
-- **A row for a sender whose messages are held until verified** ([ADR-093](../architecture/decisions/093-held-first-message.md) D18, [ADR-102](../architecture/decisions/102-unknown-user-names.md)).
-  One row for each sender with held envelopes: "@username sent you N messages. Verify to read
-  them." ("1 message. Verify to read it." for one; "Unknown user" without the "@" when
-  this phone has no contact row for the sender, with an avatar seeded from the user id). It shows no preview, time, badge or menu,
-  because no conversation exists yet. It sorts among the conversations by its latest hold
-  time, below the pinned ones. A tap opens that sender's safety number
-  (`/contacts/:userId/safety`), whose out-of-band comparison is the verification. The row goes
-  when the envelopes are released, expire or are evicted. Blocking hides the sender row. A screen reader meets one button with
-  the line and the hint "Open the safety number". The search page ([Search](#search-client-side-only)) lists no such row.
+- **A row for a sender whose messages are held or who sent an unauthenticated verification claim** ([ADR-093](../architecture/decisions/093-held-first-message.md) D18, [ADR-102](../architecture/decisions/102-unknown-user-names.md), [ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)).
+  One merged row per unblocked peer for whom this phone holds held envelopes **or** a live
+  unauthenticated claim (`from_snapshot = false`, never for blocked or already-`verified` peers):
+  - With a live claim and conversation state `KEY_CHANGED`: `"@username's safety number changed. @username says they verified you again."`
+  - With a live claim: `"@username says they verified you. Verify them to start messaging."`
+  - Without a live claim (held envelopes only): `"@username sent you N messages. Verify to read them."` (`"1 message. Verify to read it."` for one).
+  Names use `@username` from contacts/co-member names or `"Unknown user"` (`"کاربر ناشناس"`) without `@`, with an avatar seeded from the user id. The row shows no preview, time, badge, menu, or one-tap "verify back" action. It sorts among conversations by its latest activity time below pinned rows, and a single tap opens `/contacts/:userId/safety`. The search page ([Search](#search-client-side-only)) lists no such row.
 - **Bottom (mobile):** the tab bar (Chats / Voice Rooms / Settings) + FAB. Both belong to
   this list: a screen it opens covers them ([Adaptive shell](#adaptive-shell)).
 - **Active voice-room banner** ([Persistent elements](#persistent-elements)) sits above the tab bar when applicable.
@@ -444,7 +442,7 @@ rooms pinned at top. The primary hub.
 **Each conversation item shows:**
 - Avatar (contact photo for DMs; group photo for groups — decrypted locally; id-seeded avatar for an unknown DM peer).
 - Title (contact/group name — decrypted locally; "Unknown user" when a DM peer is absent from contacts, waiting for the contacts store's first answer).
-- Last-message preview (decrypted locally). Blocked direct conversations show **Blocked**.
+- Last-message preview (decrypted locally). Non-`MUTUAL` direct conversations substitute their preview ([`CLIENT_CONTACTS_AND_TRUST.md`](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md) §5.11): `"Not verified yet"` (`unverified` / `peerSaysVerified`), `"Waiting for @x to verify you"` (`awaitingPeer`), `"Safety number changed"` (`keyChanged`), `"Blocked"` (`blocked`), or the existing security warning label (`deviceProblem`).
 - Timestamp of last activity.
 - Unread count badge.
 - Mute icon if muted. A mute that expires while the list is on screen clears the icon at the
@@ -537,10 +535,11 @@ second copy of every message body ([ADR-057](../architecture/decisions/057-measu
 - **Action rows at top:** **New Group** → Create Group ([Create Group flow](#create-group-flow)); **New Voice Room** →
   Create Voice Room ([Create Voice Room flow](#create-voice-room-flow)).
 - **Contacts list:** the user's local contacts. Each row shows the authenticated
-  profile avatar/display name when available. Before a profile key is received, it shows
-  the backend username and a locally generated placeholder avatar, plus no verified-key
-  indicator. A verified indicator appears only after the safety number ([Safety Number screen](#safety-number-screen)) is
-  verified; unverified cached profile content never replaces the fallback.
+  profile avatar/display name when available, or the backend username and deterministic
+  local avatar before a profile key arrives, plus its §5.11 trust status badge
+  (*"Verified each other"*, *"You verified"*, *"Says they verified you"*, *"Not verified"*,
+  *"Safety number changed"*, or *"Blocked"*); unverified cached profile content never replaces
+  the fallback.
 
 **Interactions.**
 - **Tap a contact** → open/create a DM ([DM Chat Screen](#dm-chat-screen)).
@@ -578,16 +577,20 @@ experience.
      bar nor the rail shows on it.
    - Center: contact avatar + name + one status line (**[PRIVACY]** encrypted, volatile
      signal; a lower bound, may lag).
-     - The line, by precedence (ADR-098 D11): "typing…" while the peer types; else "online"
+     - The line, by precedence (ADR-098 D11, amended by [ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)): "typing…" while the peer types; else "online"
        while a device of theirs has sent this phone a presence frame in the last 40 s; else
        "last seen today at 2:05 PM", "last seen yesterday at 11:30 PM" or "last seen Mon, Oct 12"
        by this phone's local days; else nothing, never "offline". It is one line, cut with an
-       ellipsis, and it shows only for a verified peer and only while "Show my online status"
+       ellipsis, and it shows only for a `MUTUAL` peer and only while "Show my online status"
        ([Settings](#settings-settings-tab--home), *Show my online status*) is on. Saved Messages has none. Built; not run on a phone.
    - Tapping name/avatar → **Contact Profile** ([Contact Profile](#contact-profile--safety-number-verification)).
    - Right: overflow (**⋮**) → **Search in chat**, **Mute** ([Global Dialogs, Sheets & Menus](#global-dialogs-sheets--menus)), **Verify safety number**
      ([Safety Number screen](#safety-number-screen)), **Clear history** (→ confirm, honest wording), **Block/Unblock**.
-     A blocked DM keeps its history visible and presents a blocked banner and **Unblock** in place of the composer.
+     Whenever `DirectConversationTrustState != mutual`, the composer is replaced by the §5.11 panel ([ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)):
+     `unverified` / `peerSaysVerified` / `keyChanged` (plus unauthenticated-claim sentence when present) / `deviceProblem`
+     offer **Compare safety numbers** → `/contacts/:userId/safety`, `awaitingPeer` offers **Notify again** (disabled as
+     *"Sent today"* once sent that UTC day), and `blocked` offers **Unblock** (while unbuilt §4 QR actions are omitted).
+     A non-blocking advisory `protocol.notice` banner shows when `peerProtocolNoticeVersion` differs from `1`.
 2. **Message list (body):** scrollable oldest→newest, sticky date separators.
    - **Message bubble:** text (decrypted locally), timestamp, outgoing delivery/read state,
      an **edited** marker if edited, a reply-quote block if it's a reply, reaction chips
@@ -711,13 +714,8 @@ long-press.
   chat, Saved Messages and a group chat behave the same.
 - *Empty* — new-conversation placeholder.
 - *Sending / queued* — pending state; **offline** sends queue locally and flush on the
-  next active connection or background poll; there is no foreign push.
-- *Not delivered yet* — a line under the newest own direct message that the relay accepted and
-  that has no delivery receipt an hour after it was sent: "Not delivered yet. If @username has
-  not verified you, ask them to." ([ADR-093](../architecture/decisions/093-held-first-message.md) D19; "Unknown user" without the "@" when this phone has no contact row for the peer, per [ADR-102](../architecture/decisions/102-unknown-user-names.md)). It is one line between the
-  timeline and the composer, and the screen holds a timer only for a qualifying message younger
-  than an hour. Never in a group chat or Saved Messages, and never under a queued, sending or
-  failed message.
+  next active connection or background poll; there is no foreign push. (`ChatUndeliveredHint`,
+  `ADR-093` D19, was withdrawn by [ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md) because direct messages send only in `MUTUAL`.)
 - *Failed send* — retry affordance on the message. An attachment message is retried with its
   attachments and its caption, never with its caption alone ([ADR-089](../architecture/decisions/089-direct-attachments.md) D11).
 - *Uploading* — the upload tray (above) shows each attachment until its message is
@@ -1044,12 +1042,11 @@ stopping the service, and the user lands where the session's end sends them.
 
 **Layout (top → bottom).**
 1. **Top bar:** back; overflow if needed.
-2. **Header:** large avatar and display name. The specified presence/last-seen line
-   remains unbuilt.
+2. **Header:** large avatar, display name, and §5.11 trust status badge (*"Verified each other"*, *"You verified"*, *"Says they verified you"*, *"Not verified"*, *"Safety number changed"*, *"Blocked"*, or device-problem notice). The specified presence/last-seen line remains unbuilt.
 3. **Action rows:**
    - **Message** → DM ([DM Chat Screen](#dm-chat-screen)).
    - **Mute** → mute options ([Global Dialogs, Sheets & Menus](#global-dialogs-sheets--menus)).
-   - **Verify safety number** → Safety Number screen ([Safety Number screen](#safety-number-screen)).
+   - **Verify safety number** → Safety Number screen ([Safety Number screen](#safety-number-screen)) (disabled while the peer is blocked).
    - **Shared media/files** → a media grid from this DM, decrypted locally ([Shared media screen](#shared-media-screen)). Not
      built: the row is drawn disabled.
    - **Clear history** → confirm, honest wording.
@@ -1063,19 +1060,21 @@ stopping the service, and the user lands where the session's end sends them.
 
 ### Safety Number screen
 
-The following describes implemented one-sided verification. The release gap is
-`CP-CONTACT-V1` and mutual verification as required by
-[contacts and trust](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md).
+Implements mutual verification confirmation ([ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)) while keeping the existing
+`CP-SAFETY-V1` QR widget until §4 (`CP-CONTACT-V1` camera scanner and **My code**) lands in a
+separate phase ([contacts and trust](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md)).
 
 - **Purpose.** Compare a contact's key fingerprint to make sure no one — not even a
   malicious server — is impersonating them or intercepting messages.
-- **Layout.** SAS emoji/number text derived from both users' exact master keys, a QR code
-  containing the master-key fingerprint, a **Confirm verified** action, and instructions
-  to compare in person or over another trusted channel. Confirmation cross-signs the
-  peer's exact master-key bytes with the user's user-signing key.
-- **States.** *Unverified — messaging withheld*, *verified*, **master key changed**,
-  **unsigned/invalid device**, and **device-log fork**. The latter states block sending;
-  they are not dismissible warnings or automatic TOFU resets.
+- **Layout.** SAS emoji/number text derived from both users' exact master keys, the `CP-SAFETY-V1`
+  QR widget, an "I compared these" checkbox + **Confirm verified** action (hidden when the peer is
+  blocked), and instructions to compare in person or over another trusted channel. Confirmation
+  cross-signs the peer's exact master-key bytes with the user's user-signing key and dispatches a
+  `CPCTV001` kind-3 notice to the peer and own devices, then displays *"You verified {peer}."*
+  (and *"Messages start once {peer} verifies you too."* while `awaitingPeer`).
+- **States.** *Unverified — messaging withheld*, *verified* (with awaiting-peer notice until `MUTUAL`),
+  **master key changed**, **unsigned/invalid device**, **device-log fork**, and **blocked**. The
+  latter states block sending; they are not dismissible warnings or automatic TOFU resets.
 
 ### Shared media screen
 *Not built ([ADR-089](../architecture/decisions/089-direct-attachments.md) D1).* No route opens it: the *Shared media and files* row

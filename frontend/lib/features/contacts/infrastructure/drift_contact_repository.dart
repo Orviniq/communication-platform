@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:math' show max;
 
+import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart'
     show
@@ -19,26 +21,28 @@ import 'package:communication_platform/features/messaging/domain/conversation_mo
 import 'package:drift/drift.dart';
 
 final class DriftContactRepository implements ContactLocalPort {
-  const DriftContactRepository(this.database);
+  const DriftContactRepository(this.database, {this.crypto, this.clock});
 
   static const _trustPrefix = 'contact.trust.v1.';
   static const _identitySecretId = 'account-cross-signing-state-v1';
   static const _formatVersion = 1;
 
   final LocalDatabase database;
+  final IdentityCryptoPort? crypto;
+  final DateTime Function()? clock;
 
   @override
   Stream<List<ContactProjection>> watchContacts({required String ownUserId}) =>
       _watchProjectionRows(
         'SELECT user_id FROM contact_entries WHERE state = 1 AND user_id <> ?',
         [Variable(ownUserId.toLowerCase())],
-      ).map((rows) => rows.map(_projection).toList(growable: false));
+      ).asyncMap(_buildProjections);
 
   @override
   Stream<ContactProjection?> watchContact(String userId) =>
       _watchProjectionRows('SELECT ? AS user_id', [
         Variable(userId.toLowerCase()),
-      ]).map((rows) => _projection(rows.single));
+      ]).asyncMap((rows) async => (await _buildProjections(rows)).single);
 
   @override
   Stream<List<ContactProjection>> watchMemberContacts(Set<String> userIds) {
@@ -49,7 +53,7 @@ final class DriftContactRepository implements ContactLocalPort {
       'WITH peers(user_id) AS (VALUES ${List.filled(userIds.length, '(?)').join(', ')}) '
       'SELECT user_id FROM peers',
       [for (final userId in userIds) Variable(userId)],
-    ).map((rows) => rows.map(_projection).toList(growable: false));
+    ).asyncMap(_buildProjections);
   }
 
   @override
@@ -66,7 +70,18 @@ final class DriftContactRepository implements ContactLocalPort {
         '''
 SELECT peer.user_id, COALESCE(NULLIF(c.username, ''), cn.username, '') AS username,
        c.state AS contact_state, b.blocked, p.profile_ciphertext,
-       p.verification_state, lp.value_ciphertext AS trust_ciphertext
+       p.verification_state, lp.value_ciphertext AS trust_ciphertext,
+       pvc.signer_user_id AS claim_signer_user_id,
+       pvc.subject_master_public AS claim_subject_master_public,
+       pvc.signature AS claim_signature,
+       pvc.raw_notice_bytes AS claim_raw_notice_bytes,
+       pvc.reply_requested AS claim_reply_requested,
+       pvc.received_at_ms AS claim_received_at_ms,
+       pvc.from_snapshot AS claim_from_snapshot,
+       coc.peer_master_public AS carried_peer_master_public,
+       coc.own_master_public AS carried_own_master_public,
+       pns.last_daily_notice_utc_day AS notice_last_utc_day,
+       pns.protocol_notice_version AS notice_protocol_version
 FROM ($peers) peer
 LEFT JOIN contact_entries c ON c.user_id = peer.user_id
 LEFT JOIN co_member_names cn ON cn.user_id = peer.user_id
@@ -74,6 +89,12 @@ LEFT JOIN blocked_peers b ON b.user_id = peer.user_id
 LEFT JOIN profiles p ON p.user_id = peer.user_id
 LEFT JOIN local_preferences lp
   ON lp.preference_key = '$_trustPrefix' || peer.user_id
+LEFT JOIN peer_verification_claims pvc
+  ON pvc.peer_user_id = LOWER(peer.user_id)
+LEFT JOIN carried_over_confirmations coc
+  ON coc.peer_user_id = LOWER(peer.user_id)
+LEFT JOIN peer_notice_states pns
+  ON pns.peer_user_id = LOWER(peer.user_id)
 ORDER BY username, peer.user_id
 ''',
         variables: variables,
@@ -83,47 +104,158 @@ ORDER BY username, peer.user_id
           database.blockedPeers,
           database.profiles,
           database.localPreferences,
+          database.peerVerificationClaims,
+          database.carriedOverConfirmations,
+          database.peerNoticeStates,
+          database.securityPostures,
+          database.accountSessions,
+          database.secureSecrets,
         },
       )
       .watch();
 
-  ContactProjection _projection(QueryRow row) {
-    final id = row.read<String>('user_id');
-    final trust = _storedTrustState(
-      id,
-      row.readNullable<Uint8List>('trust_ciphertext'),
-    );
-    final profileBytes = row.readNullable<Uint8List>('profile_ciphertext');
-    final profileState = row.readNullable<int>('verification_state');
-    AuthenticatedProfile? profile;
-    try {
-      profile = profileBytes == null || profileState != 1
-          ? null
-          : _decodeProfile(profileBytes).$2;
-    } on Object {
-      profile = null;
+  Future<List<ContactProjection>> _buildProjections(List<QueryRow> rows) async {
+    if (rows.isEmpty) return const <ContactProjection>[];
+    final localIdentity = await _readLocalIdentityOrNull();
+    final ownMasterPublic = localIdentity?.identityPackage.masterPub;
+    final forkResult = await hasAnyDeviceLogFork();
+    final hasGlobalFork = forkResult is! Success<bool> || forkResult.value;
+    final now = (clock ?? DateTime.now)().toUtc();
+    final nowMs = now.millisecondsSinceEpoch;
+    final todayUtcDay = MutualVerificationPolicy.utcDayOf(now);
+
+    final projections = <ContactProjection>[];
+    for (final row in rows) {
+      final id = row.read<String>('user_id');
+      final storedTrust = _decodeTrustRecord(
+        id,
+        row.readNullable<Uint8List>('trust_ciphertext'),
+      );
+      final isBlocked = row.readNullable<bool>('blocked') ?? false;
+      final claim = _claimFromProjectionRow(id, row);
+      final carriedOver = _carriedOverFromProjectionRow(id, row);
+      final noticeLastDay = row.readNullable<int>('notice_last_utc_day');
+      final protocolVersion = row.readNullable<int>('notice_protocol_version');
+
+      final evaluated = await _evaluatePeerDirectTrust(
+        localIdentity: localIdentity,
+        isBlocked: isBlocked,
+        storedTrust: storedTrust,
+        hasGlobalFork: hasGlobalFork,
+        claim: claim,
+        carriedOver: carriedOver,
+        nowMs: nowMs,
+      );
+      final effectiveTrustState = evaluated.effectiveTrustState;
+      final directTrustState = evaluated.directTrustState;
+      final hasUnauthenticatedClaim =
+          directTrustState == DirectConversationTrustState.peerSaysVerified ||
+          (directTrustState == DirectConversationTrustState.keyChanged &&
+              claim != null &&
+              !claim.isExpiredAt(nowMs) &&
+              ownMasterPublic != null &&
+              _same(claim.subjectMasterPublic, ownMasterPublic) &&
+              evaluated.claimSignatureValid);
+
+      final profileBytes = row.readNullable<Uint8List>('profile_ciphertext');
+      final profileState = row.readNullable<int>('verification_state');
+      AuthenticatedProfile? profile;
+      try {
+        profile =
+            effectiveTrustState != ContactTrustState.verified ||
+                profileBytes == null ||
+                profileState != 1
+            ? null
+            : _decodeProfile(profileBytes).$2;
+      } on Object {
+        profile = null;
+      }
+
+      projections.add(
+        ContactProjection(
+          userId: id,
+          username: row.read<String>('username'),
+          trustState: effectiveTrustState,
+          authenticatedProfile: profile,
+          isSavedContact: row.readNullable<int>('contact_state') == 1,
+          isBlocked: isBlocked,
+          directTrustState: directTrustState,
+          hasUnauthenticatedClaim: hasUnauthenticatedClaim,
+          dailyNoticeQuotaUsed: noticeLastDay == todayUtcDay,
+          peerProtocolNoticeVersion: protocolVersion,
+        ),
+      );
     }
-    return ContactProjection(
-      userId: id,
-      username: row.read<String>('username'),
-      trustState: trust,
-      authenticatedProfile: profile,
-      isSavedContact: row.readNullable<int>('contact_state') == 1,
-      isBlocked: row.readNullable<bool>('blocked') ?? false,
+    return List<ContactProjection>.unmodifiable(projections);
+  }
+
+  ContactTrustRecord? _decodeTrustRecord(String userId, Uint8List? bytes) {
+    if (bytes == null) return null;
+    try {
+      return _decodeTrust(userId, bytes);
+    } on Exception {
+      return ContactTrustRecord(
+        userId: userId,
+        state: ContactTrustState.identityUnavailable,
+      );
+    } on ArgumentError {
+      return ContactTrustRecord(
+        userId: userId,
+        state: ContactTrustState.identityUnavailable,
+      );
+    } on TypeError {
+      return ContactTrustRecord(
+        userId: userId,
+        state: ContactTrustState.identityUnavailable,
+      );
+    }
+  }
+
+  PeerVerificationClaim? _claimFromProjectionRow(String userId, QueryRow row) {
+    final signer = row.readNullable<String>('claim_signer_user_id');
+    final master = row.readNullable<Uint8List>('claim_subject_master_public');
+    final signature = row.readNullable<Uint8List>('claim_signature');
+    final rawBytes = row.readNullable<Uint8List>('claim_raw_notice_bytes');
+    final replyRequested = row.readNullable<bool>('claim_reply_requested');
+    final receivedAtMs = row.readNullable<int>('claim_received_at_ms');
+    final fromSnapshot = row.readNullable<bool>('claim_from_snapshot');
+    if (signer == null ||
+        master == null ||
+        signature == null ||
+        rawBytes == null ||
+        replyRequested == null ||
+        receivedAtMs == null ||
+        fromSnapshot == null) {
+      return null;
+    }
+    return PeerVerificationClaim(
+      peerUserId: userId.toLowerCase(),
+      signerUserId: signer.toLowerCase(),
+      subjectMasterPublic: master,
+      signature: signature,
+      rawNoticeBytes: rawBytes,
+      replyRequested: replyRequested,
+      receivedAtMs: receivedAtMs,
+      fromSnapshot: fromSnapshot,
     );
   }
 
-  ContactTrustState _storedTrustState(String userId, Uint8List? bytes) {
-    if (bytes == null) return ContactTrustState.unverified;
-    try {
-      return _decodeTrust(userId, bytes).state;
-    } on Exception {
-      return ContactTrustState.identityUnavailable;
-    } on ArgumentError {
-      return ContactTrustState.identityUnavailable;
-    } on TypeError {
-      return ContactTrustState.identityUnavailable;
+  CarriedOverConfirmation? _carriedOverFromProjectionRow(
+    String userId,
+    QueryRow row,
+  ) {
+    final peerMaster = row.readNullable<Uint8List>(
+      'carried_peer_master_public',
+    );
+    final ownMaster = row.readNullable<Uint8List>('carried_own_master_public');
+    if (peerMaster == null || ownMaster == null) {
+      return null;
     }
+    return CarriedOverConfirmation(
+      peerUserId: userId.toLowerCase(),
+      peerMasterPublic: peerMaster,
+      ownMasterPublic: ownMaster,
+    );
   }
 
   ContactEntryRecord _contactRecord(ContactEntry row) => ContactEntryRecord(
@@ -428,7 +560,7 @@ ORDER BY username, peer.user_id
     };
     for (final row in trust) {
       final userId = row.preferenceKey.substring(_trustPrefix.length);
-      if (_storedTrustState(userId, row.valueCiphertext) ==
+      if (_decodeTrustRecord(userId, row.valueCiphertext)?.state ==
           ContactTrustState.verified) {
         peers.add(userId.toLowerCase());
       }
@@ -553,20 +685,38 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   @override
   Future<Result<void>> writeTrust(ContactTrustRecord trust) async {
     try {
-      await database
-          .into(database.localPreferences)
-          .insertOnConflictUpdate(
-            LocalPreferencesCompanion.insert(
-              preferenceKey: '$_trustPrefix${trust.userId}',
-              valueCiphertext: _encodeTrust(trust),
-              valueVersion: _formatVersion,
-            ),
-          );
+      await database.writeTransaction<void>(
+        () => _writeTrustInsideTransaction(trust),
+      );
       return const Result.success(null);
     } on Object {
       return const Result.failure(
         StorageFailure(StorageFailureKind.unavailable),
       );
+    }
+  }
+
+  Future<void> _writeTrustInsideTransaction(ContactTrustRecord trust) async {
+    await database
+        .into(database.localPreferences)
+        .insertOnConflictUpdate(
+          LocalPreferencesCompanion.insert(
+            preferenceKey: '$_trustPrefix${trust.userId}',
+            valueCiphertext: _encodeTrust(trust),
+            valueVersion: _formatVersion,
+          ),
+        );
+    final normalizedId = trust.userId.toLowerCase();
+    if (trust.state == ContactTrustState.masterKeyChanged ||
+        trust.state == ContactTrustState.unverified ||
+        trust.confirmedMasterPublic == null) {
+      await deleteCarriedOverConfirmationInsideTransaction(normalizedId);
+    } else if (trust.state == ContactTrustState.verified) {
+      final carried = await readCarriedOverConfirmation(normalizedId);
+      if (carried != null &&
+          !_same(carried.peerMasterPublic, trust.confirmedMasterPublic!)) {
+        await deleteCarriedOverConfirmationInsideTransaction(normalizedId);
+      }
     }
   }
 
@@ -596,30 +746,37 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
     List<PeerPublicDevice> devices,
   ) async {
     try {
-      await database.writeTransaction<void>(() async {
-        await database.ensureUserAnchor(userId);
-        await (database.delete(
-          database.devices,
-        )..where((entry) => entry.userId.equals(userId))).go();
-        for (final device in devices) {
-          await database
-              .into(database.devices)
-              .insert(
-                DevicesCompanion.insert(
-                  deviceId: device.deviceId,
-                  userId: userId,
-                  publicBundle: _encodeDevice(device),
-                  revocationState: device.isUnsigned ? 1 : 0,
-                  bundleVersion: Value(device.bundleVersion),
-                ),
-              );
-        }
-      });
+      await database.writeTransaction<void>(
+        () => _replaceDevicesInsideTransaction(userId, devices),
+      );
       return const Result.success(null);
     } on Object {
       return const Result.failure(
         StorageFailure(StorageFailureKind.unavailable),
       );
+    }
+  }
+
+  Future<void> _replaceDevicesInsideTransaction(
+    String userId,
+    List<PeerPublicDevice> devices,
+  ) async {
+    await database.ensureUserAnchor(userId);
+    await (database.delete(
+      database.devices,
+    )..where((entry) => entry.userId.equals(userId))).go();
+    for (final device in devices) {
+      await database
+          .into(database.devices)
+          .insert(
+            DevicesCompanion.insert(
+              deviceId: device.deviceId,
+              userId: userId,
+              publicBundle: _encodeDevice(device),
+              revocationState: device.isUnsigned ? 1 : 0,
+              bundleVersion: Value(device.bundleVersion),
+            ),
+          );
     }
   }
 
@@ -629,30 +786,644 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
     List<VerifiedDeviceLogRecord> records,
   ) async {
     try {
-      await database.writeTransaction<void>(() async {
-        await database.ensureUserAnchor(userId);
-        for (final record in records) {
-          await database
-              .into(database.deviceLogRecords)
-              .insert(
-                DeviceLogRecordsCompanion.insert(
-                  userId: userId,
-                  sequence: record.sequence,
-                  signedOpaqueRecord: record.blob,
-                  recordHash: record.hash,
-                  forkState: 0,
-                  gossipState: 0,
-                ),
-                mode: InsertMode.insertOrIgnore,
-              );
-        }
-      });
+      await database.writeTransaction<void>(
+        () => _appendVerifiedLogRecordsInsideTransaction(userId, records),
+      );
       return const Result.success(null);
     } on Object {
       return const Result.failure(
         StorageFailure(StorageFailureKind.unavailable),
       );
     }
+  }
+
+  Future<void> _appendVerifiedLogRecordsInsideTransaction(
+    String userId,
+    List<VerifiedDeviceLogRecord> records,
+  ) async {
+    await database.ensureUserAnchor(userId);
+    for (final record in records) {
+      await database
+          .into(database.deviceLogRecords)
+          .insert(
+            DeviceLogRecordsCompanion.insert(
+              userId: userId,
+              sequence: record.sequence,
+              signedOpaqueRecord: record.blob,
+              recordHash: record.hash,
+              forkState: 0,
+              gossipState: 0,
+            ),
+            mode: InsertMode.insertOrIgnore,
+          );
+    }
+  }
+
+  @override
+  Future<PeerVerificationClaim?> readVerificationClaim(
+    String peerUserId,
+  ) async {
+    final row =
+        await (database.select(database.peerVerificationClaims)..where(
+              (entry) => entry.peerUserId.equals(peerUserId.toLowerCase()),
+            ))
+            .getSingleOrNull();
+    return row == null ? null : _claimFromRow(row);
+  }
+
+  @override
+  Future<List<PeerVerificationClaim>> readAllVerificationClaims() async {
+    final rows = await (database.select(
+      database.peerVerificationClaims,
+    )..orderBy([(entry) => OrderingTerm.asc(entry.peerUserId)])).get();
+    return rows.map(_claimFromRow).toList(growable: false);
+  }
+
+  @override
+  Stream<PeerVerificationClaim?> watchVerificationClaim(String peerUserId) =>
+      (database.select(database.peerVerificationClaims)..where(
+            (entry) => entry.peerUserId.equals(peerUserId.toLowerCase()),
+          ))
+          .watchSingleOrNull()
+          .map((row) => row == null ? null : _claimFromRow(row))
+          .distinct();
+
+  Stream<List<PeerVerificationClaim>> watchAllVerificationClaims() =>
+      (database.select(database.peerVerificationClaims)
+            ..orderBy([(entry) => OrderingTerm.asc(entry.peerUserId)]))
+          .watch()
+          .map(
+            (rows) => List<PeerVerificationClaim>.unmodifiable(
+              rows.map(_claimFromRow),
+            ),
+          )
+          .distinct(_sameClaimList);
+
+  static bool _sameClaimList(
+    List<PeerVerificationClaim> left,
+    List<PeerVerificationClaim> right,
+  ) {
+    if (identical(left, right)) return true;
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index += 1) {
+      if (left[index] != right[index]) return false;
+    }
+    return true;
+  }
+
+  @override
+  Future<void> storeVerificationClaim(PeerVerificationClaim claim) =>
+      database.writeTransaction<void>(
+        () => storeVerificationClaimInsideTransaction(claim),
+      );
+
+  @override
+  Future<void> storeVerificationClaimInsideTransaction(
+    PeerVerificationClaim claim,
+  ) async {
+    final peerId = claim.peerUserId.toLowerCase();
+    final signerId = claim.signerUserId.toLowerCase();
+    final existing = await (database.select(
+      database.peerVerificationClaims,
+    )..where((entry) => entry.peerUserId.equals(peerId))).getSingleOrNull();
+    if (existing != null &&
+        _same(existing.rawNoticeBytes, claim.rawNoticeBytes)) {
+      if (existing.fromSnapshot && !claim.fromSnapshot) {
+        await (database.update(
+          database.peerVerificationClaims,
+        )..where((entry) => entry.peerUserId.equals(peerId))).write(
+          const PeerVerificationClaimsCompanion(fromSnapshot: Value(false)),
+        );
+      }
+      return;
+    }
+
+    await database
+        .into(database.peerVerificationClaims)
+        .insertOnConflictUpdate(
+          PeerVerificationClaimsCompanion.insert(
+            peerUserId: peerId,
+            signerUserId: signerId,
+            subjectMasterPublic: Uint8List.fromList(claim.subjectMasterPublic),
+            signature: Uint8List.fromList(claim.signature),
+            rawNoticeBytes: Uint8List.fromList(claim.rawNoticeBytes),
+            replyRequested: claim.replyRequested,
+            receivedAtMs: claim.receivedAtMs,
+            fromSnapshot: Value(claim.fromSnapshot),
+          ),
+        );
+    await _pruneUnauthenticatedClaimsInsideTransaction(
+      expiryCutoffMs: clock == null
+          ? null
+          : max(
+              clock!.call().toUtc().millisecondsSinceEpoch,
+              claim.receivedAtMs,
+            ),
+    );
+  }
+
+  @override
+  Future<int> pruneExpiredUnauthenticatedClaims({int? nowMs}) =>
+      database.writeTransaction<int>(
+        () => _pruneUnauthenticatedClaimsInsideTransaction(
+          expiryCutoffMs:
+              nowMs ?? (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch,
+        ),
+      );
+
+  @override
+  Future<void> deleteVerificationClaim(String peerUserId) =>
+      database.writeTransaction<void>(
+        () => deleteVerificationClaimInsideTransaction(peerUserId),
+      );
+
+  @override
+  Future<void> deleteVerificationClaimInsideTransaction(
+    String peerUserId,
+  ) async {
+    await (database.delete(database.peerVerificationClaims)
+          ..where((entry) => entry.peerUserId.equals(peerUserId.toLowerCase())))
+        .go();
+  }
+
+  @override
+  Future<CarriedOverConfirmation?> readCarriedOverConfirmation(
+    String peerUserId,
+  ) async {
+    final row =
+        await (database.select(database.carriedOverConfirmations)..where(
+              (entry) => entry.peerUserId.equals(peerUserId.toLowerCase()),
+            ))
+            .getSingleOrNull();
+    return row == null ? null : _carriedOverFromRow(row);
+  }
+
+  @override
+  Future<List<CarriedOverConfirmation>>
+  readAllCarriedOverConfirmations() async {
+    final rows = await (database.select(
+      database.carriedOverConfirmations,
+    )..orderBy([(entry) => OrderingTerm.asc(entry.peerUserId)])).get();
+    return rows.map(_carriedOverFromRow).toList(growable: false);
+  }
+
+  @override
+  Future<void> storeCarriedOverConfirmations(
+    List<CarriedOverConfirmation> confirmations,
+  ) => database.writeTransaction<void>(
+    () => storeCarriedOverConfirmationsInsideTransaction(confirmations),
+  );
+
+  @override
+  Future<void> storeCarriedOverConfirmationsInsideTransaction(
+    List<CarriedOverConfirmation> confirmations,
+  ) async {
+    for (final confirmation in confirmations) {
+      await database
+          .into(database.carriedOverConfirmations)
+          .insertOnConflictUpdate(
+            CarriedOverConfirmationsCompanion.insert(
+              peerUserId: confirmation.peerUserId.toLowerCase(),
+              peerMasterPublic: Uint8List.fromList(
+                confirmation.peerMasterPublic,
+              ),
+              ownMasterPublic: Uint8List.fromList(confirmation.ownMasterPublic),
+            ),
+          );
+    }
+  }
+
+  @override
+  Future<void> deleteCarriedOverConfirmation(String peerUserId) =>
+      database.writeTransaction<void>(
+        () => deleteCarriedOverConfirmationInsideTransaction(peerUserId),
+      );
+
+  @override
+  Future<void> deleteCarriedOverConfirmationInsideTransaction(
+    String peerUserId,
+  ) async {
+    await (database.delete(database.carriedOverConfirmations)
+          ..where((entry) => entry.peerUserId.equals(peerUserId.toLowerCase())))
+        .go();
+  }
+
+  @override
+  Future<PeerNoticeState?> readPeerNoticeState(String peerUserId) async {
+    final row =
+        await (database.select(database.peerNoticeStates)..where(
+              (entry) => entry.peerUserId.equals(peerUserId.toLowerCase()),
+            ))
+            .getSingleOrNull();
+    return row == null
+        ? null
+        : PeerNoticeState(
+            peerUserId: row.peerUserId,
+            lastDailyNoticeUtcDay: row.lastDailyNoticeUtcDay,
+            protocolNoticeVersion: row.protocolNoticeVersion,
+          );
+  }
+
+  @override
+  Future<void> recordDailyNoticeSent({
+    required String peerUserId,
+    required int utcDay,
+  }) => database.writeTransaction<void>(() async {
+    final peerId = peerUserId.toLowerCase();
+    await database
+        .into(database.peerNoticeStates)
+        .insert(
+          PeerNoticeStatesCompanion.insert(
+            peerUserId: peerId,
+            lastDailyNoticeUtcDay: Value(utcDay),
+          ),
+          onConflict: DoUpdate(
+            (_) =>
+                PeerNoticeStatesCompanion(lastDailyNoticeUtcDay: Value(utcDay)),
+          ),
+        );
+  });
+
+  @override
+  Future<void> recordProtocolNoticeVersion({
+    required String peerUserId,
+    required int version,
+  }) => database.writeTransaction<void>(
+    () => recordProtocolNoticeInsideTransaction(
+      peerUserId: peerUserId,
+      version: version,
+    ),
+  );
+
+  @override
+  Future<void> recordProtocolNoticeInsideTransaction({
+    required String peerUserId,
+    required int version,
+  }) async {
+    final peerId = peerUserId.toLowerCase();
+    await database
+        .into(database.peerNoticeStates)
+        .insert(
+          PeerNoticeStatesCompanion.insert(
+            peerUserId: peerId,
+            protocolNoticeVersion: Value(version),
+          ),
+          onConflict: DoUpdate(
+            (_) => PeerNoticeStatesCompanion(
+              protocolNoticeVersion: Value(version),
+            ),
+          ),
+        );
+  }
+
+  @override
+  Future<DirectConversationTrustState> readDirectConversationTrustState(
+    String peerUserId,
+  ) async {
+    final peerId = peerUserId.toLowerCase();
+    final isBlocked = (await readBlockedPeer(peerId))?.blocked ?? false;
+    final trustResult = await readTrust(peerId);
+    final storedTrust = trustResult is Success<ContactTrustRecord?>
+        ? trustResult.value
+        : null;
+    final forkResult = await hasAnyDeviceLogFork();
+    final hasGlobalFork = forkResult is! Success<bool> || forkResult.value;
+    final claim = await readVerificationClaim(peerId);
+    final carriedOver = await readCarriedOverConfirmation(peerId);
+    final localIdentity = await _readLocalIdentityOrNull();
+    final nowMs = (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch;
+    final evaluated = await _evaluatePeerDirectTrust(
+      localIdentity: localIdentity,
+      isBlocked: isBlocked,
+      storedTrust: storedTrust,
+      hasGlobalFork: hasGlobalFork,
+      claim: claim,
+      carriedOver: carriedOver,
+      nowMs: nowMs,
+    );
+    return evaluated.directTrustState;
+  }
+
+  @override
+  Future<List<String>> readAwaitingPeerUserIds() async {
+    final forkResult = await hasAnyDeviceLogFork();
+    if (forkResult is! Success<bool> || forkResult.value) {
+      return const [];
+    }
+    final trusts = await readAllTrustRecords();
+    if (trusts.isEmpty) {
+      return const [];
+    }
+    final localIdentity = await _readLocalIdentityOrNull();
+    final nowMs = (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch;
+    final awaiting = <String>[];
+    for (final trust in trusts) {
+      if (trust.state != ContactTrustState.verified) {
+        continue;
+      }
+      final peerId = trust.userId.toLowerCase();
+      final blocked = (await readBlockedPeer(peerId))?.blocked ?? false;
+      final claim = await readVerificationClaim(peerId);
+      final carriedOver = await readCarriedOverConfirmation(peerId);
+      final evaluated = await _evaluatePeerDirectTrust(
+        localIdentity: localIdentity,
+        isBlocked: blocked,
+        storedTrust: trust,
+        hasGlobalFork: false,
+        claim: claim,
+        carriedOver: carriedOver,
+        nowMs: nowMs,
+      );
+      if (evaluated.directTrustState ==
+          DirectConversationTrustState.awaitingPeer) {
+        awaiting.add(peerId);
+      }
+    }
+    return List<String>.unmodifiable(awaiting);
+  }
+
+  @override
+  Future<void> clearVerificationClaimReplyRequested({
+    required String peerUserId,
+    required Uint8List rawNoticeBytes,
+  }) async {
+    final peerId = peerUserId.toLowerCase();
+    final existing = await readVerificationClaim(peerId);
+    if (existing == null ||
+        !existing.replyRequested ||
+        !_same(existing.rawNoticeBytes, rawNoticeBytes)) {
+      return;
+    }
+    await (database.update(
+      database.peerVerificationClaims,
+    )..where((entry) => entry.peerUserId.equals(peerId))).write(
+      const PeerVerificationClaimsCompanion(replyRequested: Value(false)),
+    );
+  }
+
+  Future<
+    ({
+      ContactTrustState effectiveTrustState,
+      DirectConversationTrustState directTrustState,
+      bool claimSignatureValid,
+    })
+  >
+  _evaluatePeerDirectTrust({
+    required LocalAccountIdentity? localIdentity,
+    required bool isBlocked,
+    required ContactTrustRecord? storedTrust,
+    required bool hasGlobalFork,
+    required PeerVerificationClaim? claim,
+    required CarriedOverConfirmation? carriedOver,
+    required int nowMs,
+  }) async {
+    var ownAttestationValid = true;
+    var effectiveTrustState =
+        storedTrust?.state ?? ContactTrustState.unverified;
+    if (storedTrust != null &&
+        storedTrust.state == ContactTrustState.verified) {
+      ownAttestationValid = await _verifyOwnAttestation(
+        localIdentity,
+        storedTrust,
+      );
+      if (!ownAttestationValid) {
+        effectiveTrustState = ContactTrustState.unverified;
+      }
+    }
+    final claimSignatureValid = await _verifyClaimSignature(
+      localIdentity,
+      claim,
+      storedTrust,
+    );
+    final directTrustState = evaluateDirectConversationTrustState(
+      isBlocked: isBlocked,
+      trust: storedTrust,
+      hasAnyDeviceLogFork: hasGlobalFork,
+      claim: claim,
+      carriedOverConfirmation: carriedOver,
+      ownMasterPublic: localIdentity?.identityPackage.masterPub,
+      ownAttestationValid: ownAttestationValid,
+      claimSignatureValid: claimSignatureValid,
+      nowMs: nowMs,
+    );
+    return (
+      effectiveTrustState: effectiveTrustState,
+      directTrustState: directTrustState,
+      claimSignatureValid: claimSignatureValid,
+    );
+  }
+
+  @override
+  Future<List<ContactTrustRecord>> readAllTrustRecords() async {
+    final rows =
+        await (database.select(database.localPreferences)
+              ..where((entry) => entry.preferenceKey.like('$_trustPrefix%'))
+              ..orderBy([(entry) => OrderingTerm.asc(entry.preferenceKey)]))
+            .get();
+    final records = <ContactTrustRecord>[];
+    for (final row in rows) {
+      final userId = row.preferenceKey.substring(_trustPrefix.length);
+      final trust = _decodeTrustRecord(userId, row.valueCiphertext);
+      if (trust != null) {
+        records.add(trust);
+      }
+    }
+    return List<ContactTrustRecord>.unmodifiable(records);
+  }
+
+  @override
+  Future<void> applyOwnDeviceVerificationInsideTransaction({
+    required ContactTrustRecord trust,
+    List<PeerPublicDevice>? devices,
+    List<VerifiedDeviceLogRecord>? logRecords,
+  }) async {
+    if (devices != null) {
+      await _replaceDevicesInsideTransaction(trust.userId, devices);
+    }
+    if (logRecords != null && logRecords.isNotEmpty) {
+      await _appendVerifiedLogRecordsInsideTransaction(
+        trust.userId,
+        logRecords,
+      );
+    }
+    await _writeTrustInsideTransaction(trust);
+  }
+
+  Future<int> _pruneUnauthenticatedClaimsInsideTransaction({
+    int? expiryCutoffMs,
+  }) async {
+    final rows =
+        await (database.select(database.peerVerificationClaims)..orderBy([
+              (entry) => OrderingTerm.asc(entry.receivedAtMs),
+              (entry) => OrderingTerm.asc(entry.peerUserId),
+            ]))
+            .get();
+    if (rows.isEmpty) return 0;
+
+    final localIdentity = await _readLocalIdentityOrNull();
+    final unauthenticated = <PeerVerificationClaim>[];
+    for (final row in rows) {
+      final claim = _claimFromRow(row);
+      final trustResult = await readTrust(claim.peerUserId);
+      final trust = trustResult is Success<ContactTrustRecord?>
+          ? trustResult.value
+          : null;
+      final authentic = await _isStoredClaimAuthentic(
+        localIdentity,
+        claim,
+        trust,
+      );
+      if (!authentic) {
+        unauthenticated.add(claim);
+      }
+    }
+
+    var deleted = 0;
+    final remaining = <PeerVerificationClaim>[];
+    for (final claim in unauthenticated) {
+      if (expiryCutoffMs != null && claim.isExpiredAt(expiryCutoffMs)) {
+        await deleteVerificationClaimInsideTransaction(claim.peerUserId);
+        deleted += 1;
+      } else {
+        remaining.add(claim);
+      }
+    }
+    while (remaining.length >
+        MutualVerificationPolicy.maxUnauthenticatedClaims) {
+      final evicted = remaining.removeAt(0);
+      await deleteVerificationClaimInsideTransaction(evicted.peerUserId);
+      deleted += 1;
+    }
+    return deleted;
+  }
+
+  PeerVerificationClaim _claimFromRow(StoredPeerVerificationClaimRow row) =>
+      PeerVerificationClaim(
+        peerUserId: row.peerUserId,
+        signerUserId: row.signerUserId,
+        subjectMasterPublic: row.subjectMasterPublic,
+        signature: row.signature,
+        rawNoticeBytes: row.rawNoticeBytes,
+        replyRequested: row.replyRequested,
+        receivedAtMs: row.receivedAtMs,
+        fromSnapshot: row.fromSnapshot,
+      );
+
+  CarriedOverConfirmation _carriedOverFromRow(
+    StoredCarriedOverConfirmationRow row,
+  ) => CarriedOverConfirmation(
+    peerUserId: row.peerUserId,
+    peerMasterPublic: row.peerMasterPublic,
+    ownMasterPublic: row.ownMasterPublic,
+  );
+
+  Future<LocalAccountIdentity?> _readLocalIdentityOrNull() async {
+    final result = await readLocalIdentity();
+    return result is Success<LocalAccountIdentity> ? result.value : null;
+  }
+
+  Future<bool> _verifyOwnAttestation(
+    LocalAccountIdentity? localIdentity,
+    ContactTrustRecord trust,
+  ) async {
+    final attestation = trust.attestation;
+    if (attestation == null) {
+      return false;
+    }
+    if (crypto == null || localIdentity == null) {
+      return true;
+    }
+    final ownUuid = _tryUuidBytes(localIdentity.userId);
+    final peerUuid = _tryUuidBytes(trust.userId);
+    final confirmedMaster = trust.confirmedMasterPublic;
+    if (ownUuid == null || peerUuid == null || confirmedMaster == null) {
+      return true;
+    }
+    final verified = await crypto!.verifyUserAttestation(
+      signerUserId: ownUuid,
+      signerUserSigningPublic: localIdentity.identityPackage.userSigningPub,
+      peerUserId: peerUuid,
+      peerMasterPublic: confirmedMaster,
+      attestation: attestation,
+    );
+    return switch (verified) {
+      Success() => true,
+      FailureResult(:final failure) => failure is UnsupportedProtocolFailure,
+    };
+  }
+
+  Future<bool> _verifyClaimSignature(
+    LocalAccountIdentity? localIdentity,
+    PeerVerificationClaim? claim,
+    ContactTrustRecord? trust,
+  ) async {
+    if (crypto == null ||
+        localIdentity == null ||
+        claim == null ||
+        trust?.identity == null) {
+      return false;
+    }
+    if (claim.signerUserId.toLowerCase() != trust!.userId.toLowerCase()) {
+      return false;
+    }
+    final ownUuid = _tryUuidBytes(localIdentity.userId);
+    final peerUuid = _tryUuidBytes(trust.userId);
+    if (ownUuid == null || peerUuid == null) {
+      return false;
+    }
+    final identityResult = await crypto!.verifyIdentity(
+      userId: peerUuid,
+      identity: trust.identity!,
+    );
+    if (identityResult case FailureResult()) {
+      return false;
+    }
+    final signatureResult = await crypto!.verifyUserAttestation(
+      signerUserId: peerUuid,
+      signerUserSigningPublic: trust.identity!.userSigningPublic,
+      peerUserId: ownUuid,
+      peerMasterPublic: claim.subjectMasterPublic,
+      attestation: UserSigningAttestation(claim.signature),
+    );
+    return signatureResult is Success<void>;
+  }
+
+  Future<bool> _isStoredClaimAuthentic(
+    LocalAccountIdentity? localIdentity,
+    PeerVerificationClaim claim,
+    ContactTrustRecord? trust,
+  ) async {
+    if (trust == null || trust.state != ContactTrustState.verified) {
+      return false;
+    }
+    final ownAttestationValid = await _verifyOwnAttestation(
+      localIdentity,
+      trust,
+    );
+    final claimSignatureValid = await _verifyClaimSignature(
+      localIdentity,
+      claim,
+      trust,
+    );
+    return isPeerVerificationClaimAuthentic(
+      trust: trust,
+      claim: claim,
+      ownMasterPublic: localIdentity?.identityPackage.masterPub,
+      claimSignatureValid: claimSignatureValid,
+      ownAttestationValid: ownAttestationValid,
+    );
+  }
+
+  Uint8List? _tryUuidBytes(String value) {
+    final compact = value.replaceAll('-', '');
+    if (compact.length != 32 ||
+        !RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(compact)) {
+      return null;
+    }
+    return Uint8List.fromList([
+      for (var index = 0; index < compact.length; index += 2)
+        int.parse(compact.substring(index, index + 2), radix: 16),
+    ]);
   }
 
   @override

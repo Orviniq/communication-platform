@@ -16,13 +16,18 @@ final class PairwiseFanoutCoordinator {
     required this.claims,
     required this.crypto,
     required this.clock,
+    this.isDirectMutual,
   });
+
+  static const int maximumNoticePeerDevices = 10;
+  static const int maximumNoticeOwnOtherDevices = 9;
 
   final PairwiseTransportStore store;
   final PairwiseLiveDeviceResolverPort liveDevices;
   final PairwiseSelectiveClaimPort claims;
   final PairwiseOutboundPreparationPort crypto;
   final TimeSource clock;
+  final Future<bool> Function(String peerUserId)? isDirectMutual;
 
   /// Commits a locally originated event and records that its recipients are
   /// owed, without touching the network.
@@ -40,15 +45,19 @@ final class PairwiseFanoutCoordinator {
     required String peerUserId,
     required Uint8List openedOpaquePayload,
     required ApplicationEventCommit applicationEvent,
-  }) {
+  }) async {
     if (!_isUuid(currentUserId) ||
         !_isUuid(currentDeviceId) ||
         !_isUuid(peerUserId) ||
         eventId != protocolBytesToHex(applicationEvent.event.eventId)) {
-      return Future.value(
-        const Result.failure(
-          ValidationFailure(ValidationFailureKind.invalidInput),
-        ),
+      return const Result.failure(
+        ValidationFailure(ValidationFailureKind.invalidInput),
+      );
+    }
+    if (applicationEvent.isPeerDirectConversation &&
+        !(await isDirectMutual?.call(peerUserId) ?? true)) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
       );
     }
     return store.commitLocalEcho(
@@ -81,6 +90,13 @@ final class PairwiseFanoutCoordinator {
         audience.any((userId) => !_isUuid(userId))) {
       return const Result.failure(
         ValidationFailure(ValidationFailureKind.invalidInput),
+      );
+    }
+    if (owed.audienceUserIds == null &&
+        owed.peerUserId.toLowerCase() != owed.currentUserId.toLowerCase() &&
+        !(await isDirectMutual?.call(owed.peerUserId) ?? true)) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
       );
     }
     final recordResult = await store.readPreparedOperation(owed.operationId);
@@ -117,6 +133,66 @@ final class PairwiseFanoutCoordinator {
 
   Future<Result<bool>> retryFailedSend(String operationId) =>
       store.rearmFailedSend(operationId);
+
+  /// Seals and commits a `CPCTV001` kind-3 verification notice for [peerUserId]
+  /// (at most [maximumNoticePeerDevices] live devices) and, when
+  /// [includeOwnDevices] is true, this account's other live devices (at most
+  /// [maximumNoticeOwnOtherDevices]) into one [operationId] and one outbox batch.
+  Future<Result<DurablePairwiseOperation>> prepareVerificationNoticeBatch({
+    required String operationId,
+    required String eventId,
+    required String currentUserId,
+    required String currentDeviceId,
+    required String peerUserId,
+    required Uint8List openedOpaquePayload,
+    bool includeOwnDevices = true,
+  }) async {
+    if (!_isUuid(currentUserId) ||
+        !_isUuid(currentDeviceId) ||
+        !_isUuid(peerUserId) ||
+        peerUserId.toLowerCase() == currentUserId.toLowerCase()) {
+      return const Result.failure(
+        ValidationFailure(ValidationFailureKind.invalidInput),
+      );
+    }
+    final existingResult = await store.readPreparedOperation(operationId);
+    if (existingResult case FailureResult(failure: final failure)) {
+      return Result.failure(failure);
+    }
+    final existing =
+        (existingResult as Success<DurablePairwiseOperation?>).value;
+    if (existing != null) {
+      if (existing.eventId != eventId ||
+          existing.currentDeviceId != currentDeviceId.toLowerCase() ||
+          !_bytesEqual(existing.openedLocalPayload, openedOpaquePayload) ||
+          !_matchesRequestedAudience(
+            existing,
+            currentUserId: currentUserId,
+            peerUserId: peerUserId,
+            onlyRecipientDeviceId: null,
+            includeOwnDevices: includeOwnDevices,
+            requirePeerTarget: false,
+          )) {
+        return const Result.failure(
+          ValidationFailure(ValidationFailureKind.conflict),
+        );
+      }
+      return Result.success(existing);
+    }
+    return _prepare(
+      operationId: operationId,
+      eventId: eventId,
+      currentUserId: currentUserId,
+      currentDeviceId: currentDeviceId,
+      peerUserIds: {peerUserId},
+      openedOpaquePayload: openedOpaquePayload,
+      includeOwnDevices: includeOwnDevices,
+      settleWithoutTargets: true,
+      requirePeerDevices: false,
+      maxPeerDevicesPerPeer: maximumNoticePeerDevices,
+      maxOwnOtherDevices: maximumNoticeOwnOtherDevices,
+    );
+  }
 
   Future<Result<DurablePairwiseOperation>> prepareAndQueue({
     required String operationId,
@@ -182,6 +258,9 @@ final class PairwiseFanoutCoordinator {
     String? onlyRecipientDeviceId,
     bool includeOwnDevices = true,
     bool settleWithoutTargets = false,
+    bool requirePeerDevices = true,
+    int? maxPeerDevicesPerPeer,
+    int? maxOwnOtherDevices,
   }) async {
     final singlePeer = peerUserIds.length == 1;
     final peerOrder = peerUserIds.toList(growable: false)..sort();
@@ -209,7 +288,9 @@ final class PairwiseFanoutCoordinator {
       peerDevices: peerDevices,
       ownDevices: ownDevices,
       includeOwnDevices: includeOwnDevices,
-      requirePeerDevices: singlePeer,
+      requirePeerDevices: requirePeerDevices && singlePeer,
+      maxPeerDevicesPerPeer: maxPeerDevicesPerPeer,
+      maxOwnOtherDevices: maxOwnOtherDevices,
     );
     if (targetResult case FailureResult(failure: final failure)) {
       return Result.failure(failure);
@@ -273,7 +354,9 @@ final class PairwiseFanoutCoordinator {
         .map((context) => context.deviceState.stateVersion)
         .toSet();
     if (targets.isEmpty) {
-      if (singlePeer && peerOrder.single != currentUserId) {
+      if (requirePeerDevices &&
+          singlePeer &&
+          peerOrder.single != currentUserId) {
         return const Result.failure(
           ValidationFailure(ValidationFailureKind.invalidInput),
         );
@@ -412,6 +495,8 @@ final class PairwiseFanoutCoordinator {
     required String currentUserId,
     required String peerUserId,
     required String? onlyRecipientDeviceId,
+    bool includeOwnDevices = true,
+    bool requirePeerTarget = true,
   }) {
     if (onlyRecipientDeviceId != null) {
       return operation.targets.length == 1 &&
@@ -424,12 +509,16 @@ final class PairwiseFanoutCoordinator {
     for (final target in operation.targets) {
       if (target.recipientUserId == peerUserId) {
         hasPeer = true;
-      } else if (target.recipientUserId != currentUserId) {
+      } else if (!includeOwnDevices ||
+          target.recipientUserId != currentUserId) {
         return false;
       }
       if (!deviceIds.add(target.recipientDeviceId.toLowerCase())) {
         return false;
       }
+    }
+    if (!requirePeerTarget) {
+      return true;
     }
     return hasPeer ||
         (operation.targets.isEmpty && peerUserId == currentUserId);
@@ -448,6 +537,8 @@ final class PairwiseFanoutCoordinator {
     required List<VerifiedPairwiseLiveDevice> ownDevices,
     required bool includeOwnDevices,
     required bool requirePeerDevices,
+    int? maxPeerDevicesPerPeer,
+    int? maxOwnOtherDevices,
   }) {
     if (!_isUuid(currentUserId) ||
         !_isUuid(currentDeviceId) ||
@@ -482,8 +573,19 @@ final class PairwiseFanoutCoordinator {
 
     for (final entry in peerDevices.entries) {
       for (final device in entry.value) {
-        if (device.userId != entry.key ||
-            !add(entry.key, device, allowCurrent: entry.key == currentUserId)) {
+        if (device.userId != entry.key || !_isUuid(device.deviceId)) {
+          return const Result.failure(
+            SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+          );
+        }
+      }
+      final selected = maxPeerDevicesPerPeer == null
+          ? entry.value
+          : (List<VerifiedPairwiseLiveDevice>.of(entry.value)
+                  ..sort((a, b) => _compareUuidBytes(a.deviceId, b.deviceId)))
+                .take(maxPeerDevicesPerPeer);
+      for (final device in selected) {
+        if (!add(entry.key, device, allowCurrent: entry.key == currentUserId)) {
           return const Result.failure(
             SecurityFailure(SecurityFailureKind.unauthenticatedInput),
           );
@@ -491,22 +593,38 @@ final class PairwiseFanoutCoordinator {
       }
     }
     var foundCurrentDevice = false;
+    final otherOwn = <VerifiedPairwiseLiveDevice>[];
     for (final device in ownDevices) {
-      foundCurrentDevice |=
+      final isCurrent =
           device.deviceId.toLowerCase() == currentDeviceId.toLowerCase();
-      if (device.userId != currentUserId ||
-          !_isUuid(device.deviceId) ||
-          (includeOwnDevices &&
-              !add(currentUserId, device, allowCurrent: true))) {
+      foundCurrentDevice |= isCurrent;
+      if (device.userId != currentUserId || !_isUuid(device.deviceId)) {
         return const Result.failure(
           SecurityFailure(SecurityFailureKind.unauthenticatedInput),
         );
+      }
+      if (includeOwnDevices && !isCurrent) {
+        otherOwn.add(device);
       }
     }
     if (!foundCurrentDevice) {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.unauthenticatedInput),
       );
+    }
+    if (includeOwnDevices) {
+      final selectedOwn = maxOwnOtherDevices == null
+          ? otherOwn
+          : (otherOwn
+                  ..sort((a, b) => _compareUuidBytes(a.deviceId, b.deviceId)))
+                .take(maxOwnOtherDevices);
+      for (final device in selectedOwn) {
+        if (!add(currentUserId, device, allowCurrent: true)) {
+          return const Result.failure(
+            SecurityFailure(SecurityFailureKind.unauthenticatedInput),
+          );
+        }
+      }
     }
     final targets = byDevice.values.toList(growable: false)
       ..sort((left, right) => _compareUuidBytes(left.deviceId, right.deviceId));

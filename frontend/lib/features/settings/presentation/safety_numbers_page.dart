@@ -5,6 +5,7 @@ import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
 import 'package:communication_platform/features/settings/presentation/settings_components.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -87,8 +88,15 @@ final class _ContactTrustRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final verified = contact.isVerified;
-    final state = _stateLabel(l10n, contact.trustState);
+    final status = contactTrustStatus(l10n, contact);
+    final colors = context.tokens.colors;
+    final (icon, color) = switch (status.kind) {
+      AppStatusKind.success => (AppIcons.success, colors.success),
+      AppStatusKind.information => (AppIcons.info, colors.accent),
+      AppStatusKind.warning => (AppIcons.warning, colors.warning),
+      AppStatusKind.danger => (AppIcons.error, colors.danger),
+      AppStatusKind.neutral => (AppIcons.info, colors.textMuted),
+    };
     return Card(
       child: ListTile(
         key: ValueKey('safety-number-${contact.userId}'),
@@ -98,28 +106,13 @@ final class _ContactTrustRow extends StatelessWidget {
           authenticatedSeed: contact.authenticatedAvatarSeed,
         ),
         title: Text(contact.presentationName),
-        subtitle: Text(state),
+        subtitle: Text(status.label),
         // Colour is never the only carrier: the icon differs by shape too.
-        trailing: AppIcon(
-          verified ? AppIcons.success : AppIcons.warning,
-          decorative: true,
-          color: verified
-              ? context.tokens.colors.success
-              : context.tokens.colors.warning,
-        ),
-        onTap: () => context.push('/contacts/${contact.userId}/safety'),
+        trailing: AppIcon(icon, decorative: true, color: color),
+        onTap: contact.isBlocked
+            ? null
+            : () => context.push('/contacts/${contact.userId}/safety'),
       ),
     );
   }
-
-  static String _stateLabel(AppLocalizations l10n, ContactTrustState state) =>
-      switch (state) {
-        ContactTrustState.verified => l10n.safetyVerifiedState,
-        ContactTrustState.unverified => l10n.safetyUnverifiedState,
-        ContactTrustState.masterKeyChanged => l10n.safetyMasterChangedState,
-        ContactTrustState.invalidDevice => l10n.safetyInvalidDeviceState,
-        ContactTrustState.deviceLogFork => l10n.safetyForkState,
-        ContactTrustState.identityUnavailable =>
-          l10n.safetyIdentityUnavailableState,
-      };
 }

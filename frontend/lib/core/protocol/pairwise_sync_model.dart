@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
+import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 
 /// Primitive-only prepared transition crossing from pairwise crypto into sync.
 /// All byte fields remain opaque to Dart and are committed by Drift under CAS.
@@ -80,6 +81,7 @@ final class PairwiseSyncReceiveCommit {
     this.unsupportedApplicationEvent,
     this.deviceControlEvent,
     this.contactControl,
+    this.contactControlPlan,
     this.discardOpenedPayload = false,
     List<ApplicationEventCommit> historyApplicationEvents = const [],
   }) : replayMarker = Uint8List.fromList(replayMarker),
@@ -107,6 +109,96 @@ final class PairwiseSyncReceiveCommit {
   final UnsupportedApplicationCommit? unsupportedApplicationEvent;
   final DeviceControlEvent? deviceControlEvent;
   final ContactControlPayload? contactControl;
+  final ContactControlCommitPlan? contactControlPlan;
   final bool discardOpenedPayload;
   final List<ApplicationEventCommit> historyApplicationEvents;
+}
+
+/// Verified transactional commit plan for `CPCTV001` kinds 3, 4, and 6.
+sealed class ContactControlCommitPlan {
+  const ContactControlCommitPlan();
+}
+
+final class StoreVerificationClaimPlan extends ContactControlCommitPlan {
+  StoreVerificationClaimPlan({
+    required this.peerUserId,
+    required this.signerUserId,
+    required Uint8List subjectMasterPublic,
+    required Uint8List signature,
+    required Uint8List rawNoticeBytes,
+    required this.replyRequested,
+    required this.receivedAtMs,
+    required this.fromSnapshot,
+  }) : subjectMasterPublic = Uint8List.fromList(subjectMasterPublic),
+       signature = Uint8List.fromList(signature),
+       rawNoticeBytes = Uint8List.fromList(rawNoticeBytes);
+
+  final String peerUserId;
+  final String signerUserId;
+  final Uint8List subjectMasterPublic;
+  final Uint8List signature;
+  final Uint8List rawNoticeBytes;
+  final bool replyRequested;
+  final int receivedAtMs;
+  final bool fromSnapshot;
+
+  @override
+  String toString() => 'StoreVerificationClaimPlan(<redacted>)';
+}
+
+final class OwnDeviceVerificationCommitPlan extends ContactControlCommitPlan {
+  OwnDeviceVerificationCommitPlan({
+    required this.peerUserId,
+    required this.isVerified,
+    required this.identity,
+    required Uint8List confirmedMasterPublic,
+    required this.attestation,
+    this.etag,
+    this.peerStateEtag,
+    this.identityEtag,
+    this.logHeadSequence,
+    Uint8List? logHeadHash,
+    this.releaseHeldEnvelopesForUserId,
+  }) : confirmedMasterPublic = Uint8List.fromList(confirmedMasterPublic),
+       logHeadHash = logHeadHash == null
+           ? null
+           : Uint8List.fromList(logHeadHash);
+
+  final String peerUserId;
+  final bool isVerified;
+  final PeerIdentityPublic identity;
+  final Uint8List confirmedMasterPublic;
+  final UserSigningAttestation attestation;
+  final String? etag;
+  final String? peerStateEtag;
+  final String? identityEtag;
+  final int? logHeadSequence;
+  final Uint8List? logHeadHash;
+  final String? releaseHeldEnvelopesForUserId;
+
+  @override
+  String toString() => 'OwnDeviceVerificationCommitPlan(<redacted>)';
+}
+
+final class StoreCarriedOverConfirmationsPlan extends ContactControlCommitPlan {
+  StoreCarriedOverConfirmationsPlan(List<CarriedOverConfirmationRecord> records)
+    : records = List.unmodifiable(records);
+
+  final List<CarriedOverConfirmationRecord> records;
+
+  @override
+  String toString() => 'StoreCarriedOverConfirmationsPlan(<redacted>)';
+}
+
+final class RecordProtocolNoticePlan extends ContactControlCommitPlan {
+  const RecordProtocolNoticePlan({
+    required this.peerUserId,
+    required this.version,
+  });
+
+  final String peerUserId;
+  final int version;
+
+  @override
+  String toString() => 'RecordProtocolNoticePlan(<redacted>)';
 }

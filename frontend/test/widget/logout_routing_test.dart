@@ -148,6 +148,7 @@ Future<({ProviderContainer container, AuthenticationHarness harness})> _pumpApp(
             userId: userId,
             username: userId,
             trustState: ContactTrustState.verified,
+            directTrustState: DirectConversationTrustState.mutual,
           ),
         ),
       ),

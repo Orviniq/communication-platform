@@ -149,6 +149,41 @@ class CoMemberNames extends Table {
   Set<Column<Object>> get primaryKey => {userId};
 }
 
+@DataClassName('StoredPeerVerificationClaimRow')
+class PeerVerificationClaims extends Table {
+  TextColumn get peerUserId => text()();
+  TextColumn get signerUserId => text()();
+  BlobColumn get subjectMasterPublic => blob()();
+  BlobColumn get signature => blob()();
+  BlobColumn get rawNoticeBytes => blob()();
+  BoolColumn get replyRequested => boolean()();
+  IntColumn get receivedAtMs => integer()();
+  BoolColumn get fromSnapshot => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column<Object>> get primaryKey => {peerUserId};
+}
+
+@DataClassName('StoredCarriedOverConfirmationRow')
+class CarriedOverConfirmations extends Table {
+  TextColumn get peerUserId => text()();
+  BlobColumn get peerMasterPublic => blob()();
+  BlobColumn get ownMasterPublic => blob()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {peerUserId};
+}
+
+@DataClassName('StoredPeerNoticeStateRow')
+class PeerNoticeStates extends Table {
+  TextColumn get peerUserId => text()();
+  IntColumn get lastDailyNoticeUtcDay => integer().nullable()();
+  IntColumn get protocolNoticeVersion => integer().nullable()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {peerUserId};
+}
+
 class Profiles extends Table {
   @override
   String get tableName => 'profiles';
@@ -1391,13 +1426,16 @@ class StorageMigrationHooks {
     ContactEntries,
     BlockedPeers,
     CoMemberNames,
+    PeerVerificationClaims,
+    CarriedOverConfirmations,
+    PeerNoticeStates,
   ],
 )
 final class LocalDatabase extends _$LocalDatabase {
   LocalDatabase(super.executor, {StorageMigrationHooks? migrationHooks})
     : _migrationHooks = migrationHooks ?? const StorageMigrationHooks();
 
-  static const currentSchemaVersion = 27;
+  static const currentSchemaVersion = 28;
   final StorageMigrationHooks _migrationHooks;
 
   @override
@@ -2137,6 +2175,11 @@ final class LocalDatabase extends _$LocalDatabase {
           await migrator.createTable(contactEntries);
           await migrator.createTable(blockedPeers);
           await migrator.createTable(coMemberNames);
+        }
+        if (from < 28) {
+          await migrator.createTable(peerVerificationClaims);
+          await migrator.createTable(carriedOverConfirmations);
+          await migrator.createTable(peerNoticeStates);
         }
         await _migrationHooks.afterUpgrade(from, to);
       });

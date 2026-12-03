@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:communication_platform/app/app.dart';
 import 'package:communication_platform/app/config/app_environment.dart';
@@ -413,6 +414,237 @@ void main() {
       expect(find.byType(ChatHeldSenderRow), findsNothing);
       expect(find.textContaining('Verify to read'), findsNothing);
     });
+
+    testWidgets(
+      'live unauthenticated claim renders banner and taps to safety',
+      (tester) async {
+        final recent = DateTime.now().toUtc().millisecondsSinceEpoch;
+        final app = await _pumpApp(
+          tester,
+          summaries: _summaries(),
+          contacts: [_contact(_alice, 'alice')],
+        );
+        app.claims.add([_claim(_alice, receivedAtMs: recent)]);
+        await _settle(tester);
+
+        expect(find.byType(ChatHeldSenderRow), findsOneWidget);
+        expect(
+          find.text(
+            '@alice says they verified you. Verify them to start messaging.',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('chats-held-sender-$_alice')),
+        );
+        await _settle(tester);
+        expect(find.byType(SafetyNumberPage), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'merges held sender and live claim into one row and shows keyChanged claim',
+      (tester) async {
+        final recent = DateTime.now().toUtc().millisecondsSinceEpoch;
+        final app = await _pumpApp(
+          tester,
+          summaries: _summaries(),
+          contacts: [
+            _contact(_alice, 'alice'),
+            const ContactProjection(
+              userId: 'u-bob',
+              username: 'bob',
+              trustState: ContactTrustState.masterKeyChanged,
+              hasUnauthenticatedClaim: true,
+              directTrustState: DirectConversationTrustState.keyChanged,
+            ),
+          ],
+        );
+        app.held.add([
+          HeldSender(userId: _alice, count: 2, latestHeldAt: _base),
+        ]);
+        app.claims.add([
+          _claim(_alice, receivedAtMs: recent - 3000),
+          _claim('u-bob', receivedAtMs: recent - 2000),
+          // Snapshot claims never render a claim banner row.
+          _claim(_stranger, receivedAtMs: recent - 1000, fromSnapshot: true),
+        ]);
+        await _settle(tester);
+
+        expect(find.byType(ChatHeldSenderRow), findsNWidgets(2));
+        expect(
+          find.byKey(const ValueKey('chats-held-sender-$_alice')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            '@alice says they verified you. Verify them to start messaging.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            "@bob's safety number changed. @bob says they verified you again.",
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Unknown user'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'blocked peer claim is hidden and stranger live claim uses Unknown user without @',
+      (tester) async {
+        final recent = DateTime.now().toUtc().millisecondsSinceEpoch;
+        final app = await _pumpApp(
+          tester,
+          summaries: _summaries(),
+          contacts: [_contact(_alice, 'alice')],
+          blocked: const {_alice},
+        );
+        app.claims.add([
+          _claim(_alice, receivedAtMs: recent - 2000),
+          _claim(_stranger, receivedAtMs: recent - 1000),
+        ]);
+        await _settle(tester);
+
+        expect(find.byType(ChatHeldSenderRow), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chats-held-sender-$_alice')),
+          findsNothing,
+        );
+        expect(
+          find.text(
+            'Unknown user says they verified you. Verify them to start messaging.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('@Unknown user'), findsNothing);
+      },
+    );
+
+    for (final locale in const [Locale('en'), Locale('fa')]) {
+      testWidgets(
+        'non-MUTUAL direct previews replace plaintext in ${locale.languageCode}',
+        (tester) async {
+          final ts = _base.millisecondsSinceEpoch;
+          await _pumpApp(
+            tester,
+            locale: locale,
+            summaries: [
+              ConversationSummary(
+                conversationId: 'c-mutual',
+                kind: ConversationKind.direct,
+                peerUserId: 'u-mutual',
+                lastMessage: 'Mutual secret',
+                lastActivityMs: ts - 1000,
+                unreadCount: 0,
+                mutedUntil: null,
+                draft: null,
+                pinnedMessageIds: const {},
+                displayTitle: null,
+              ),
+              ConversationSummary(
+                conversationId: 'c-unverified',
+                kind: ConversationKind.direct,
+                peerUserId: 'u-unverified',
+                lastMessage: 'Should hide 1',
+                lastActivityMs: ts - 2000,
+                unreadCount: 0,
+                mutedUntil: null,
+                draft: null,
+                pinnedMessageIds: const {},
+                displayTitle: null,
+              ),
+              ConversationSummary(
+                conversationId: 'c-awaiting',
+                kind: ConversationKind.direct,
+                peerUserId: 'u-awaiting',
+                lastMessage: 'Should hide 2',
+                lastActivityMs: ts - 3000,
+                unreadCount: 0,
+                mutedUntil: null,
+                draft: null,
+                pinnedMessageIds: const {},
+                displayTitle: null,
+              ),
+              ConversationSummary(
+                conversationId: 'c-changed',
+                kind: ConversationKind.direct,
+                peerUserId: 'u-changed',
+                lastMessage: 'Should hide 3',
+                lastActivityMs: ts - 4000,
+                unreadCount: 0,
+                mutedUntil: null,
+                draft: null,
+                pinnedMessageIds: const {},
+                displayTitle: null,
+              ),
+              ConversationSummary(
+                conversationId: 'c-blocked',
+                kind: ConversationKind.direct,
+                peerUserId: 'u-blocked',
+                lastMessage: 'Should hide 4',
+                lastActivityMs: ts - 5000,
+                unreadCount: 0,
+                mutedUntil: null,
+                draft: null,
+                pinnedMessageIds: const {},
+                displayTitle: null,
+              ),
+            ],
+            contacts: const [
+              ContactProjection(
+                userId: 'u-mutual',
+                username: 'mutual_u',
+                trustState: ContactTrustState.verified,
+                directTrustState: DirectConversationTrustState.mutual,
+              ),
+              ContactProjection(
+                userId: 'u-unverified',
+                username: 'unv_u',
+                trustState: ContactTrustState.unverified,
+                directTrustState: DirectConversationTrustState.unverified,
+              ),
+              ContactProjection(
+                userId: 'u-awaiting',
+                username: 'wait_u',
+                trustState: ContactTrustState.verified,
+                directTrustState: DirectConversationTrustState.awaitingPeer,
+              ),
+              ContactProjection(
+                userId: 'u-changed',
+                username: 'chg_u',
+                trustState: ContactTrustState.masterKeyChanged,
+                directTrustState: DirectConversationTrustState.keyChanged,
+              ),
+              ContactProjection(
+                userId: 'u-blocked',
+                username: 'blk_u',
+                trustState: ContactTrustState.verified,
+                isBlocked: true,
+                directTrustState: DirectConversationTrustState.blocked,
+              ),
+            ],
+          );
+          await _settle(tester);
+
+          expect(find.text('Mutual secret'), findsOneWidget);
+          expect(find.textContaining('Should hide'), findsNothing);
+          if (locale.languageCode == 'en') {
+            expect(find.text('Not verified yet'), findsOneWidget);
+            expect(
+              find.text('Waiting for @wait_u to verify you'),
+              findsOneWidget,
+            );
+            expect(find.text('Safety number changed'), findsOneWidget);
+            expect(find.text('Blocked'), findsOneWidget);
+          }
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
   });
 }
 
@@ -478,10 +710,11 @@ List<ConversationSummary> _summaries() => [
 
 /// The application over the held-senders stream this test drives.
 final class _App {
-  _App(this.container, this.held);
+  _App(this.container, this.held, this.claims);
 
   final ProviderContainer container;
   final StreamController<List<HeldSender>> held;
+  final StreamController<List<PeerVerificationClaim>> claims;
 }
 
 /// Mounts the application signed in, on the real router, over providers that
@@ -505,6 +738,8 @@ Future<_App> _pumpApp(
   addTearDown(harness.close);
   final held = StreamController<List<HeldSender>>.broadcast();
   addTearDown(held.close);
+  final claims = StreamController<List<PeerVerificationClaim>>.broadcast();
+  addTearDown(claims.close);
   final container = ProviderContainer(
     overrides: [
       authenticationUseCasesProvider.overrideWithValue(harness.useCases),
@@ -525,6 +760,7 @@ Future<_App> _pumpApp(
         ),
       ),
       heldSendersProvider.overrideWith((ref) => held.stream),
+      peerVerificationClaimsProvider.overrideWith((ref) => claims.stream),
       blockedPeerIdsProvider.overrideWith((ref) => Stream.value(blocked)),
       voiceRoomsProvider.overrideWith((ref) => Stream.value(const [])),
     ],
@@ -545,7 +781,7 @@ Future<_App> _pumpApp(
     ),
   );
   await _settle(tester);
-  return _App(container, held);
+  return _App(container, held, claims);
 }
 
 /// Long enough for a route transition and for the projections to answer.
@@ -554,3 +790,18 @@ Future<void> _settle(WidgetTester tester) async {
     await tester.pump(const Duration(milliseconds: 300));
   }
 }
+
+PeerVerificationClaim _claim(
+  String peerUserId, {
+  required int receivedAtMs,
+  bool fromSnapshot = false,
+}) => PeerVerificationClaim(
+  peerUserId: peerUserId,
+  signerUserId: peerUserId,
+  subjectMasterPublic: Uint8List(32),
+  signature: Uint8List(64),
+  rawNoticeBytes: Uint8List(8),
+  replyRequested: true,
+  receivedAtMs: receivedAtMs,
+  fromSnapshot: fromSnapshot,
+);

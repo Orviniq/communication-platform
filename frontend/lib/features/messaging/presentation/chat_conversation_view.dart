@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_attachment_tiles.dart';
@@ -11,7 +12,6 @@ import 'package:communication_platform/features/messaging/presentation/chat_comp
 import 'package:communication_platform/features/messaging/presentation/chat_forward.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_pinned_banner.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_timeline_adapter.dart';
-import 'package:communication_platform/features/messaging/presentation/chat_undelivered_hint.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
 import 'package:communication_platform/features/messaging/presentation/conversation_search.dart';
 import 'package:communication_platform/features/signals/domain/peer_status_model.dart';
@@ -29,13 +29,20 @@ class ChatConversationView extends StatefulWidget {
     this.peerStatus = const PeerStatusNone(),
     this.isBlocked = false,
     this.onToggleBlock,
+    this.directTrustState,
+    this.hasUnauthenticatedClaim = false,
+    this.dailyNoticeSentToday = false,
+    this.peerProtocolNoticeVersion,
+    this.peerTrustLabel,
+    this.onCompareSafetyNumbers,
+    this.onNotifyAgain,
+    this.onUnblock,
     this.initialDraft,
     this.forwardTargets,
     this.attachments = ChatAttachmentAvailability.notBuilt,
     this.uploads,
     this.attachmentTransfers,
     this.attachmentRetentionDays = 30,
-    this.undeliveredHintPeer,
     this.now = DateTime.now,
     super.key,
   });
@@ -54,6 +61,14 @@ class ChatConversationView extends StatefulWidget {
   final PeerStatus peerStatus;
   final bool isBlocked;
   final VoidCallback? onToggleBlock;
+  final DirectConversationTrustState? directTrustState;
+  final bool hasUnauthenticatedClaim;
+  final bool dailyNoticeSentToday;
+  final int? peerProtocolNoticeVersion;
+  final String? peerTrustLabel;
+  final VoidCallback? onCompareSafetyNumbers;
+  final FutureOr<bool> Function()? onNotifyAgain;
+  final VoidCallback? onUnblock;
   final String? initialDraft;
 
   /// What the composer's paperclip does here.
@@ -73,14 +88,7 @@ class ChatConversationView extends StatefulWidget {
   /// the delete dialog of an attachment message states.
   final int attachmentRetentionDays;
 
-  /// How the peer is named in the line under an own direct message that no
-  /// receipt has answered for an hour (ADR-093 D19): `@username`, or the
-  /// localized unknown-user label without the `@`. Null shows no such line, as
-  /// in Saved Messages or while the contact read is in flight. A group chat has
-  /// its own page and never draws it.
-  final String? undeliveredHintPeer;
-
-  /// The clock the line's hour is counted against.
+  /// The clock the status line's age is counted against.
   final DateTime Function() now;
 
   /// Where a forward may go, resolved when the sheet opens.
@@ -101,6 +109,62 @@ class _ChatConversationViewState extends State<ChatConversationView> {
   /// second tap on the same quote scrolls and pulses again.
   ChatJumpRequest? _jump;
   var _jumpSerial = 0;
+  var _notifyInFlight = false;
+  var _notifiedToday = false;
+
+  @override
+  void didUpdateWidget(covariant ChatConversationView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.peerUserId != oldWidget.peerUserId ||
+        (oldWidget.dailyNoticeSentToday && !widget.dailyNoticeSentToday)) {
+      _notifiedToday = false;
+      _notifyInFlight = false;
+    }
+  }
+
+  Future<void> _handleNotifyAgain() async {
+    final notify = widget.onNotifyAgain;
+    if (_notifyInFlight ||
+        widget.dailyNoticeSentToday ||
+        _notifiedToday ||
+        notify == null) {
+      return;
+    }
+    setState(() => _notifyInFlight = true);
+    try {
+      final sent = await notify();
+      if (!mounted) return;
+      setState(() {
+        _notifyInFlight = false;
+        if (sent) {
+          _notifiedToday = true;
+        }
+      });
+    } on Object {
+      if (mounted) {
+        setState(() => _notifyInFlight = false);
+      }
+    }
+  }
+
+  VoidCallback? _compareAction(BuildContext context) {
+    if (widget.onCompareSafetyNumbers case final callback?) {
+      return callback;
+    }
+    final peerUserId = widget.peerUserId;
+    if (peerUserId == null) return null;
+    return () => unawaited(context.push('/contacts/$peerUserId/safety'));
+  }
+
+  String _peerSentenceName(BuildContext context, AppLocalizations strings) {
+    final raw = widget.peerTrustLabel;
+    final label = raw != null && raw.isNotEmpty
+        ? raw
+        : widget.model.title.isNotEmpty
+        ? widget.model.title
+        : strings.userUnknown;
+    return chatNameForSentence(context, label);
+  }
 
   void _handleIntent(ChatIntent intent) {
     if (intent is ReplyToMessageIntent || intent is BeginEditMessageIntent) {
@@ -274,18 +338,35 @@ class _ChatConversationViewState extends State<ChatConversationView> {
                 ),
               ),
             ),
-            if (!widget.isBlocked &&
-                !widget.model.savedMessages &&
-                widget.peerUserId != null)
+            if (!widget.model.savedMessages &&
+                widget.peerProtocolNoticeVersion != null &&
+                widget.peerProtocolNoticeVersion !=
+                    MutualVerificationPolicy.protocolVersion)
               Center(
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(
                     maxWidth: AppContentWidths.readable,
                   ),
-                  child: ChatUndeliveredHint(
-                    messages: widget.model.messages,
-                    peer: widget.undeliveredHintPeer,
-                    now: widget.now,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.x3,
+                      AppSpacing.x2,
+                      AppSpacing.x3,
+                      0,
+                    ),
+                    child: Notice(
+                      key: const ValueKey('chat-protocol-notice'),
+                      kind: AppStatusKind.warning,
+                      message:
+                          widget.peerProtocolNoticeVersion! >
+                              MutualVerificationPolicy.protocolVersion
+                          ? strings.chatProtocolNoticeNewer(
+                              _peerSentenceName(context, strings),
+                            )
+                          : strings.chatProtocolNoticeOlder(
+                              _peerSentenceName(context, strings),
+                            ),
+                    ),
                   ),
                 ),
               ),
@@ -303,40 +384,66 @@ class _ChatConversationViewState extends State<ChatConversationView> {
                 constraints: const BoxConstraints(
                   maxWidth: AppContentWidths.readable,
                 ),
-                child: widget.isBlocked
-                    ? Padding(
-                        padding: const EdgeInsets.all(AppSpacing.x3),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Notice(
-                              kind: AppStatusKind.danger,
-                              message: strings.chatBlockedBanner,
-                            ),
-                            const SizedBox(height: AppSpacing.x2),
-                            AppButton(
-                              key: const ValueKey('chat-unblock'),
-                              label: strings.contactUnblockAction,
-                              onPressed: widget.onToggleBlock,
-                            ),
-                          ],
-                        ),
-                      )
-                    : ChatComposerBuilder(
-                        key: _composerKey,
-                        securityGate: widget.model.securityGate,
-                        offline: widget.model.offline,
-                        savedMessages: widget.model.savedMessages,
-                        initialDraft: widget.initialDraft,
-                        attachments: widget.attachments,
-                        onIntent: _handleIntent,
-                      ),
+                child: _bottomControl(context, strings),
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _bottomControl(BuildContext context, AppLocalizations strings) {
+    if (widget.isBlocked ||
+        widget.directTrustState == DirectConversationTrustState.blocked) {
+      return SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.x3),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Notice(
+                kind: AppStatusKind.danger,
+                message: strings.chatBlockedBanner,
+              ),
+              const SizedBox(height: AppSpacing.x2),
+              AppButton(
+                key: const ValueKey('chat-unblock'),
+                label: strings.contactUnblockAction,
+                onPressed: widget.onUnblock ?? widget.onToggleBlock,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    final directState = widget.directTrustState;
+    if (!widget.model.savedMessages &&
+        directState != null &&
+        directState != DirectConversationTrustState.mutual) {
+      final peer = _peerSentenceName(context, strings);
+      final sentToday = widget.dailyNoticeSentToday || _notifiedToday;
+      return _MutualVerificationPanel(
+        state: directState,
+        securityGate: widget.model.securityGate,
+        peerSentenceName: peer,
+        hasUnauthenticatedClaim: widget.hasUnauthenticatedClaim,
+        sentToday: sentToday,
+        notifyInFlight: _notifyInFlight,
+        onCompareSafetyNumbers: _compareAction(context),
+        onNotifyAgain: widget.onNotifyAgain == null ? null : _handleNotifyAgain,
+      );
+    }
+    return ChatComposerBuilder(
+      key: _composerKey,
+      securityGate: widget.model.securityGate,
+      offline: widget.model.offline,
+      savedMessages: widget.model.savedMessages,
+      initialDraft: widget.initialDraft,
+      attachments: widget.attachments,
+      onIntent: _handleIntent,
     );
   }
 
@@ -447,6 +554,131 @@ class _ChatConversationViewState extends State<ChatConversationView> {
             },
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _MutualVerificationPanel extends StatelessWidget {
+  const _MutualVerificationPanel({
+    required this.state,
+    required this.securityGate,
+    required this.peerSentenceName,
+    required this.hasUnauthenticatedClaim,
+    required this.sentToday,
+    required this.notifyInFlight,
+    required this.onCompareSafetyNumbers,
+    required this.onNotifyAgain,
+  });
+
+  final DirectConversationTrustState state;
+  final ChatSecurityGate securityGate;
+  final String peerSentenceName;
+  final bool hasUnauthenticatedClaim;
+  final bool sentToday;
+  final bool notifyInFlight;
+  final VoidCallback? onCompareSafetyNumbers;
+  final VoidCallback? onNotifyAgain;
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = AppLocalizations.of(context);
+    final colors = context.tokens.colors;
+    final (message, isAlert) = switch (state) {
+      DirectConversationTrustState.unverified => (
+        strings.chatMutualUnverifiedPanel(peerSentenceName),
+        false,
+      ),
+      DirectConversationTrustState.peerSaysVerified => (
+        strings.chatMutualPeerSaysVerifiedPanel(peerSentenceName),
+        false,
+      ),
+      DirectConversationTrustState.awaitingPeer => (
+        strings.chatMutualAwaitingPeerPanel(peerSentenceName),
+        false,
+      ),
+      DirectConversationTrustState.keyChanged => (
+        hasUnauthenticatedClaim
+            ? strings.chatMutualKeyChangedWithClaimPanel(peerSentenceName)
+            : strings.chatMutualKeyChangedPanel(peerSentenceName),
+        true,
+      ),
+      DirectConversationTrustState.deviceProblem => (
+        switch (securityGate) {
+          ChatSecurityGate.deviceLogFork => strings.chatWithheldLogFork,
+          ChatSecurityGate.unverifiedDevice =>
+            strings.chatWithheldUnverifiedDevice,
+          _ => strings.safetyIdentityUnavailableState,
+        },
+        true,
+      ),
+      DirectConversationTrustState.blocked ||
+      DirectConversationTrustState.mutual => ('', false),
+    };
+    final accentColor = isAlert
+        ? colors.danger
+        : state == DirectConversationTrustState.awaitingPeer
+        ? colors.accent
+        : colors.warning;
+
+    return Semantics(
+      key: ValueKey('chat-mutual-panel-${state.name}'),
+      container: true,
+      liveRegion: isAlert,
+      child: Material(
+        color: colors.surface,
+        child: SafeArea(
+          top: false,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(AppSpacing.x4),
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: accentColor)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AppIcon(
+                      isAlert ? AppIcons.warning : AppIcons.security,
+                      color: accentColor,
+                    ),
+                    const SizedBox(width: AppSpacing.x3),
+                    Expanded(
+                      child: Text(
+                        message,
+                        style: context.tokens.typography.compact.copyWith(
+                          color: isAlert ? colors.danger : colors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.x3),
+                if (state == DirectConversationTrustState.awaitingPeer)
+                  AppButton(
+                    key: const ValueKey('chat-notify-again'),
+                    label: sentToday
+                        ? strings.chatMutualSentToday
+                        : strings.chatMutualNotifyAgain,
+                    onPressed: sentToday || notifyInFlight
+                        ? null
+                        : onNotifyAgain,
+                  )
+                else
+                  AppButton(
+                    key: const ValueKey('chat-compare-safety-numbers'),
+                    label: strings.chatMutualCompareSafetyNumbers,
+                    leading: AppIcons.security,
+                    onPressed: onCompareSafetyNumbers,
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

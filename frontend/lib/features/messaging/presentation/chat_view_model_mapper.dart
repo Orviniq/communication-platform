@@ -29,6 +29,30 @@ abstract final class ChatViewModelMapper {
         }
       : ChatSecurityGate.checking;
 
+  /// Maps a direct conversation's §5.5 trust state onto the composer's gate.
+  static ChatSecurityGate directSecurityGate(
+    DirectConversationTrustState? state, {
+    ContactTrustState? trustState,
+    bool resolved = true,
+  }) {
+    if (!resolved) return ChatSecurityGate.checking;
+    return switch (state) {
+      DirectConversationTrustState.mutual => ChatSecurityGate.ready,
+      DirectConversationTrustState.blocked ||
+      DirectConversationTrustState.unverified ||
+      DirectConversationTrustState.peerSaysVerified ||
+      DirectConversationTrustState.awaitingPeer ||
+      null => ChatSecurityGate.unverifiedIdentity,
+      DirectConversationTrustState.keyChanged =>
+        ChatSecurityGate.masterKeyChanged,
+      DirectConversationTrustState.deviceProblem => switch (trustState) {
+        ContactTrustState.deviceLogFork => ChatSecurityGate.deviceLogFork,
+        ContactTrustState.invalidDevice => ChatSecurityGate.unverifiedDevice,
+        _ => ChatSecurityGate.unverifiedIdentity,
+      },
+    };
+  }
+
   static List<ChatListItemViewModel> summaries(
     List<ConversationSummary> summaries, {
     required DateTime now,

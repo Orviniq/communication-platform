@@ -301,6 +301,13 @@ final class ApplicationEventCommit {
   final String? peerUserId;
   final bool localOrigin;
   final DateTime authenticatedAt;
+
+  /// Whether this commit belongs to a 1:1 direct conversation (`ConversationKind
+  /// .direct.index == 0`) with a remote peer.
+  bool get isPeerDirectConversation =>
+      conversationKind == 0 &&
+      peerUserId != null &&
+      peerUserId!.toLowerCase() != currentUserId.toLowerCase();
 }
 
 final class UnsupportedApplicationCommit {

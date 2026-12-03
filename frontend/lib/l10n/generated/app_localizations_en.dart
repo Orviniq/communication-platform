@@ -608,6 +608,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get contactsUnverified => 'Identity not verified';
 
   @override
+  String get contactStatusMutual => 'Verified each other';
+
+  @override
+  String get contactStatusAwaitingPeer => 'You verified';
+
+  @override
+  String get contactStatusPeerSaysVerified => 'Says they verified you';
+
+  @override
+  String get contactStatusUnverified => 'Not verified';
+
+  @override
+  String get contactStatusKeyChanged => 'Safety number changed';
+
+  @override
   String get contactsUsernameFallback =>
       'Backend username shown until the encrypted profile and identity are authenticated.';
 
@@ -759,6 +774,16 @@ class AppLocalizationsEn extends AppLocalizations {
       'Out-of-band comparison is required before confirmation.';
 
   @override
+  String safetyVerifiedYouVerified(String peer) {
+    return 'You verified $peer.';
+  }
+
+  @override
+  String safetyVerifiedAwaitingPeer(String peer) {
+    return 'You verified $peer. Messages start once $peer verifies you too.';
+  }
+
+  @override
   String get chatsTitle => 'Chats';
 
   @override
@@ -868,8 +893,68 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatsHeldSenderHint => 'Open the safety number';
 
   @override
-  String chatUndeliveredHint(String sender) {
-    return 'Not delivered yet. If $sender has not verified you, ask them to.';
+  String chatsClaimSenderLine(String peer) {
+    return '$peer says they verified you. Verify them to start messaging.';
+  }
+
+  @override
+  String chatsClaimKeyChangedLine(String peer) {
+    return '$peer\'s safety number changed. $peer says they verified you again.';
+  }
+
+  @override
+  String get chatsPreviewNotVerified => 'Not verified yet';
+
+  @override
+  String chatsPreviewWaitingForPeer(String peer) {
+    return 'Waiting for $peer to verify you';
+  }
+
+  @override
+  String get chatsPreviewSafetyNumberChanged => 'Safety number changed';
+
+  @override
+  String chatMutualUnverifiedPanel(String peer) {
+    return 'Messages start once you and $peer have verified each other. Compare safety numbers in person or on another trusted channel.';
+  }
+
+  @override
+  String chatMutualPeerSaysVerifiedPanel(String peer) {
+    return '$peer says they verified you. Messages start once you verify $peer too.';
+  }
+
+  @override
+  String chatMutualAwaitingPeerPanel(String peer) {
+    return 'You verified $peer. Messages start once $peer verifies you too. If $peer already has, their app needs the update that sends that confirmation.';
+  }
+
+  @override
+  String chatMutualKeyChangedPanel(String peer) {
+    return '$peer\'s safety number changed. Messages stop until you verify $peer again.';
+  }
+
+  @override
+  String chatMutualKeyChangedWithClaimPanel(String peer) {
+    return '$peer\'s safety number changed. Messages stop until you verify $peer again. $peer says they verified you again.';
+  }
+
+  @override
+  String get chatMutualCompareSafetyNumbers => 'Compare safety numbers';
+
+  @override
+  String get chatMutualNotifyAgain => 'Notify again';
+
+  @override
+  String get chatMutualSentToday => 'Sent today';
+
+  @override
+  String chatProtocolNoticeNewer(String peer) {
+    return '$peer\'s app uses a newer protocol version. Update this app to match.';
+  }
+
+  @override
+  String chatProtocolNoticeOlder(String peer) {
+    return '$peer\'s app uses an older protocol version and may need an update.';
   }
 
   @override

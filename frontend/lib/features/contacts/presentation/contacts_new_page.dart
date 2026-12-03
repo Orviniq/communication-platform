@@ -497,10 +497,15 @@ class _ContactRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
     final name = contact.presentationNameOr(strings.userUnknown);
+    final status = contactTrustStatus(strings, contact);
+    final usernameLine = contact.username.isEmpty
+        ? null
+        : name == contact.username
+        ? Text(strings.contactsUsernameFallback)
+        : Text('@${contact.username}', textDirection: TextDirection.ltr);
     return Semantics(
       button: true,
-      label:
-          '$name, ${contact.isVerified ? strings.contactsVerified : strings.contactsUnverified}',
+      label: '$name, ${status.label}',
       child: ListTile(
         minTileHeight: 64,
         contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.x2),
@@ -511,24 +516,17 @@ class _ContactRow extends StatelessWidget {
           semanticLabel: name,
         ),
         title: Text(name),
-        subtitle: contact.username.isEmpty
-            ? null
-            : name == contact.username
-            ? Text(strings.contactsUsernameFallback)
-            : Text('@${contact.username}', textDirection: TextDirection.ltr),
-        trailing: contact.isBlocked
-            ? AppStatusBadge(
-                kind: AppStatusKind.danger,
-                label: strings.contactBlocked,
-              )
-            : contact.isVerified
-            ? AppIcon(
-                AppIcons.security,
-                decorative: false,
-                semanticLabel: strings.contactsVerified,
-                color: context.tokens.colors.success,
-              )
-            : null,
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ?usernameLine,
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.x1),
+              child: AppStatusBadge(kind: status.kind, label: status.label),
+            ),
+          ],
+        ),
         onTap: onTap,
       ),
     );

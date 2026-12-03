@@ -151,8 +151,14 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
                     textAlign: TextAlign.center,
                   ),
                 const SizedBox(height: AppSpacing.x3),
-                Center(child: _TrustBadge(state: contact.trustState)),
-                if (contact.sensitiveActionsBlocked) ...[
+                Center(child: _TrustBadge(contact: contact)),
+                if (contact.isBlocked) ...[
+                  const SizedBox(height: AppSpacing.x4),
+                  Notice(
+                    kind: AppStatusKind.danger,
+                    message: strings.chatBlockedBanner,
+                  ),
+                ] else if (contact.sensitiveActionsBlocked) ...[
                   const SizedBox(height: AppSpacing.x4),
                   Notice(
                     kind: AppStatusKind.danger,
@@ -179,8 +185,10 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
                   key: const ValueKey('contact-verify-action'),
                   label: strings.contactVerifyAction,
                   icon: AppIcons.security,
-                  onTap: () =>
-                      context.push('/contacts/${widget.userId}/safety'),
+                  subtitle: contact.isBlocked ? strings.contactBlocked : null,
+                  onTap: contact.isBlocked
+                      ? null
+                      : () => context.push('/contacts/${widget.userId}/safety'),
                 ),
                 ActionRow(
                   label: strings.contactSharedMediaAction,
@@ -228,22 +236,13 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
 }
 
 class _TrustBadge extends StatelessWidget {
-  const _TrustBadge({required this.state});
+  const _TrustBadge({required this.contact});
 
-  final ContactTrustState state;
+  final ContactProjection contact;
 
   @override
   Widget build(BuildContext context) {
-    final strings = AppLocalizations.of(context);
-    return AppStatusBadge(
-      kind: state == ContactTrustState.verified
-          ? AppStatusKind.success
-          : state == ContactTrustState.unverified
-          ? AppStatusKind.warning
-          : AppStatusKind.danger,
-      label: state == ContactTrustState.verified
-          ? strings.contactsVerified
-          : strings.contactsUnverified,
-    );
+    final status = contactTrustStatus(AppLocalizations.of(context), contact);
+    return AppStatusBadge(kind: status.kind, label: status.label);
   }
 }

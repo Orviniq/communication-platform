@@ -25,9 +25,11 @@ void main() {
   late _Sweep sweep;
   late SendConversationEvents sender;
   late Set<String> blocked;
+  late Set<String> nonMutual;
 
   setUp(() {
     blocked = {};
+    nonMutual = {};
     repository = _Repository();
     protocol = _Protocol();
     fanout = _Fanout();
@@ -39,6 +41,7 @@ void main() {
       clock: const _Clock(),
       attachments: sweep,
       isBlocked: (id) async => blocked.contains(id),
+      isDirectMutual: (id) async => !nonMutual.contains(id),
     );
   });
 
@@ -64,6 +67,52 @@ void main() {
     expect(fanout.events, isEmpty);
     expect(fanout.rearmed, isEmpty);
   });
+
+  test(
+    'non-mutual direct target refuses sendText and retrySend while groups remain unaffected',
+    () async {
+      nonMutual.add(peerUser);
+      const target = DirectConversationTarget(peerUser);
+      final send = await sender.sendText(
+        currentUserId: currentUser,
+        currentDeviceId: currentDevice,
+        target: target,
+        text: 'message',
+      );
+      final retry = await sender.retrySend(
+        currentUserId: currentUser,
+        currentDeviceId: currentDevice,
+        target: target,
+        messageId: 'aabb',
+        text: 'message',
+      );
+      const refusal = SecurityFailure(SecurityFailureKind.policyBlocked);
+      expect((send as FailureResult<SendMessageOutcome>).failure, refusal);
+      expect((retry as FailureResult<void>).failure, refusal);
+      expect(fanout.events, isEmpty);
+      expect(fanout.rearmed, isEmpty);
+
+      repository.conversation = const ConversationSummary(
+        conversationId: _directConversationHex,
+        kind: ConversationKind.group,
+        peerUserId: null,
+        lastMessage: null,
+        lastActivityMs: 0,
+        unreadCount: 0,
+        mutedUntil: null,
+        draft: null,
+        pinnedMessageIds: {},
+      );
+      final groupSend = await sender.sendText(
+        currentUserId: currentUser,
+        currentDeviceId: currentDevice,
+        target: const GroupConversationTarget(_directConversationHex),
+        text: 'group message',
+      );
+      expect(groupSend, isA<Success<SendMessageOutcome>>());
+      expect(fanout.events, hasLength(1));
+    },
+  );
 
   test(
     'text and Saved Messages sends expose honest optimistic states',

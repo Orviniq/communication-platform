@@ -658,7 +658,16 @@ final class DurableSyncEngine {
         }
         continue;
       }
-      final inspectedEnvelope = outcome as OpaqueEnvelopeInspection;
+      final inspectedEnvelope = switch (outcome) {
+        OpaqueEnvelopeInspection() => outcome,
+        DroppedEnvelopeOutcome(:final opaqueEventId, :final pairwiseCommit) =>
+          OpaqueEnvelopeInspection(
+            opaqueEventId: opaqueEventId,
+            dependency: EnvelopeDependency.directOrLocal,
+            pairwiseCommit: pairwiseCommit,
+          ),
+        HeldEnvelopeInspection() => throw StateError('handled above'),
+      };
       final committed = await _store.commitOpaqueInspection(
         envelopeId: envelope.id,
         inspection: inspectedEnvelope,

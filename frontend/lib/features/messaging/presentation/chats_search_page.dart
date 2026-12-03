@@ -8,6 +8,7 @@ import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_list_row.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
@@ -58,6 +59,7 @@ class _ChatsSearchPageState extends ConsumerState<ChatsSearchPage>
       contacts: contacts.value ?? const <ContactProjection>[],
       now: mutedAsOf,
       strings: strings,
+      rtl: Directionality.of(context) == TextDirection.rtl,
     );
     // The query belongs to the field. Rebuilding the page for it would
     // re-map every conversation on every keystroke, for a list that had not
@@ -297,12 +299,14 @@ class _ContactResultRow extends StatelessWidget {
     final strings = AppLocalizations.of(context);
     final name = contact.presentationNameOr(strings.userUnknown);
     final username = contact.username;
-    final trust = contact.isVerified
-        ? strings.contactsVerified
-        : strings.contactsUnverified;
+    final status = contactTrustStatus(strings, contact);
     return Semantics(
       button: true,
-      label: [name, if (username.isNotEmpty) '@$username', trust].join(', '),
+      label: [
+        name,
+        if (username.isNotEmpty) '@$username',
+        status.label,
+      ].join(', '),
       // The tile's own tap action goes with `excludeSemantics`, so the node
       // carries it.
       onTap: onTap,
@@ -325,11 +329,11 @@ class _ContactResultRow extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-        trailing: contact.isVerified
+        trailing: contact.isMutual
             ? AppIcon(
                 AppIcons.security,
                 decorative: false,
-                semanticLabel: strings.contactsVerified,
+                semanticLabel: status.label,
                 color: context.tokens.colors.success,
               )
             : null,

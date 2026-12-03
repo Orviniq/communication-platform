@@ -176,6 +176,11 @@
   "contactsLoadMore": "نمایش مخاطبان بیشتر",
   "contactsVerified": "هویت تأیید شده",
   "contactsUnverified": "هویت تأیید نشده",
+  "contactStatusMutual": "تأیید دوطرفه",
+  "contactStatusAwaitingPeer": "شما تأیید کرده‌اید",
+  "contactStatusPeerSaysVerified": "می‌گوید شما را تأیید کرده است",
+  "contactStatusUnverified": "تأیید نشده",
+  "contactStatusKeyChanged": "شمارهٔ امنیتی تغییر کرده است",
   "contactsUsernameFallback": "تا احراز هویت و پروفایل رمزنگاری‌شده، نام کاربری سرور نمایش داده می‌شود.",
   "contactProfileTitle": "پروفایل مخاطب",
   "contactMessageAction": "پیام",
@@ -220,6 +225,18 @@
   "safetyRefreshing": "در حال بررسی هویت، دستگاه‌ها، پیش‌کلیدها و دفتر دستگاه…",
   "safetyRetryAction": "تلاش دوباره",
   "safetyConfirmationRequired": "پیش از تأیید، مقایسه خارج از برنامه الزامی است.",
+  "safetyVerifiedYouVerified": "شما {peer} را تأیید کردید.",
+  "@safetyVerifiedYouVerified": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "safetyVerifiedAwaitingPeer": "شما {peer} را تأیید کردید. ارسال پیام زمانی آغاز می‌شود که {peer} هم شما را تأیید کند.",
+  "@safetyVerifiedAwaitingPeer": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
   "chatsTitle": "گفت‌وگوها",
   "chatsSearchAction": "جست‌وجوی گفت‌وگوها",
   "chatsClearSearchAction": "پاک کردن جست‌وجو",
@@ -264,10 +281,69 @@
     }
   },
   "chatsHeldSenderHint": "شمارهٔ امنیتی را باز کنید",
-  "chatUndeliveredHint": "هنوز تحویل نشده است. اگر {sender} شما را تأیید نکرده است، از او بخواهید این کار را بکند.",
-  "@chatUndeliveredHint": {
+  "chatsClaimSenderLine": "{peer} می‌گوید شما را تأیید کرده است. برای شروع پیام‌رسانی او را تأیید کنید.",
+  "@chatsClaimSenderLine": {
     "placeholders": {
-      "sender": {"type": "String"}
+      "peer": {"type": "String"}
+    }
+  },
+  "chatsClaimKeyChangedLine": "شمارهٔ امنیتی {peer} تغییر کرده است. {peer} می‌گوید دوباره شما را تأیید کرده است.",
+  "@chatsClaimKeyChangedLine": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatsPreviewNotVerified": "هنوز تأیید نشده است",
+  "chatsPreviewWaitingForPeer": "در انتظار تأیید شما توسط {peer}",
+  "@chatsPreviewWaitingForPeer": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatsPreviewSafetyNumberChanged": "شمارهٔ امنیتی تغییر کرد",
+  "chatMutualUnverifiedPanel": "ارسال پیام زمانی آغاز می‌شود که شما و {peer} یکدیگر را تأیید کرده باشید. شماره‌های امنیتی را حضوری یا از یک راه مورد اعتماد دیگر مقایسه کنید.",
+  "@chatMutualUnverifiedPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualPeerSaysVerifiedPanel": "{peer} می‌گوید شما را تأیید کرده است. ارسال پیام زمانی آغاز می‌شود که شما هم {peer} را تأیید کنید.",
+  "@chatMutualPeerSaysVerifiedPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualAwaitingPeerPanel": "شما {peer} را تأیید کرده‌اید. ارسال پیام زمانی آغاز می‌شود که {peer} هم شما را تأیید کند. اگر {peer} پیش‌تر تأیید کرده باشد، برنامهٔ او به به‌روزرسانی‌ای نیاز دارد که این تأییدیه را می‌فرستد.",
+  "@chatMutualAwaitingPeerPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualKeyChangedPanel": "شمارهٔ امنیتی {peer} تغییر کرده است. تا زمانی که {peer} را دوباره تأیید نکنید، پیام‌ها متوقف می‌مانند.",
+  "@chatMutualKeyChangedPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualKeyChangedWithClaimPanel": "شمارهٔ امنیتی {peer} تغییر کرده است. تا زمانی که {peer} را دوباره تأیید نکنید، پیام‌ها متوقف می‌مانند. {peer} می‌گوید دوباره شما را تأیید کرده است.",
+  "@chatMutualKeyChangedWithClaimPanel": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatMutualCompareSafetyNumbers": "مقایسهٔ شماره‌های امنیتی",
+  "chatMutualNotifyAgain": "اطلاع دوباره",
+  "chatMutualSentToday": "امروز ارسال شد",
+  "chatProtocolNoticeNewer": "برنامهٔ {peer} از نسخهٔ جدیدتری از پروتکل استفاده می‌کند. برای هماهنگی این برنامه را به‌روزرسانی کنید.",
+  "@chatProtocolNoticeNewer": {
+    "placeholders": {
+      "peer": {"type": "String"}
+    }
+  },
+  "chatProtocolNoticeOlder": "برنامهٔ {peer} از نسخهٔ قدیمی‌تری از پروتکل استفاده می‌کند و ممکن است به به‌روزرسانی نیاز داشته باشد.",
+  "@chatProtocolNoticeOlder": {
+    "placeholders": {
+      "peer": {"type": "String"}
     }
   },
   "userUnknown": "کاربر ناشناس",

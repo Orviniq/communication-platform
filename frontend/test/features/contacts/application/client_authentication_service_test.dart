@@ -1,7 +1,12 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
+import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/time_source.dart';
+import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
@@ -338,6 +343,179 @@ void main() {
       expect(result, isA<FailureResult<ContactTrustRecord>>());
       expect(observer.verified, isEmpty);
     });
+
+    test(
+      'confirmOutOfBand refuses a blocked peer with policyBlocked',
+      () async {
+        final harness = _Harness();
+        harness.local.blockedPeers[_peerUserId] = BlockedPeerRecord(
+          targetUserId: protocolUuidBytes(_peerUserId),
+          revision: 1,
+          authorDeviceId: protocolUuidBytes(_localDeviceId),
+          blocked: true,
+        );
+
+        final result = await harness.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: harness.remote.identity.masterPublic,
+        );
+
+        expect(
+          (result as FailureResult<ContactTrustRecord>).failure,
+          const SecurityFailure(SecurityFailureKind.policyBlocked),
+        );
+        expect(harness.remote.identityCalls, 0);
+        expect(harness.local.trust, isNull);
+        expect(harness.dispatches.sent, isEmpty);
+      },
+    );
+
+    test(
+      'confirmOutOfBand sends notice with replyRequested=true when unconfirmed and false when claim already held',
+      () async {
+        final noClaim = _Harness();
+        final r1 = await noClaim.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: noClaim.remote.identity.masterPublic,
+        );
+        expect(r1, isA<Success<ContactTrustRecord>>());
+        expect(noClaim.dispatches.sent, hasLength(1));
+        expect(noClaim.dispatches.sent.single.includeOwnDevices, isTrue);
+        expect(noClaim.dispatches.sent.single.record.replyRequested, isTrue);
+
+        final withClaim = _Harness();
+        final ownMaster = Uint8List.fromList(
+          IdentityKeyPackage.fromNative(_identityPackage()).masterPub,
+        );
+        withClaim.local.claims[_peerUserId] = PeerVerificationClaim(
+          peerUserId: _peerUserId,
+          signerUserId: _peerUserId,
+          subjectMasterPublic: ownMaster,
+          signature: _bytes(64, 9),
+          rawNoticeBytes: _bytes(140, 3),
+          replyRequested: true,
+          receivedAtMs: 1000,
+          fromSnapshot: false,
+        );
+        final r2 = await withClaim.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: withClaim.remote.identity.masterPublic,
+        );
+        expect(r2, isA<Success<ContactTrustRecord>>());
+        expect(withClaim.dispatches.sent, hasLength(1));
+        expect(withClaim.dispatches.sent.single.includeOwnDevices, isTrue);
+        expect(withClaim.dispatches.sent.single.record.replyRequested, isFalse);
+        expect(withClaim.local.claims[_peerUserId]!.replyRequested, isFalse);
+      },
+    );
+
+    test(
+      'sendManualVerificationNotice enforces verified state, blocked check, and UTC-day quota',
+      () async {
+        final harness = _Harness();
+        // Unverified peer is refused.
+        final unverified = await harness.service.sendManualVerificationNotice(
+          _peerUserId,
+        );
+        expect(
+          (unverified as FailureResult<void>).failure,
+          const SecurityFailure(SecurityFailureKind.policyBlocked),
+        );
+
+        // Initial confirmOutOfBand does not consume the daily manual/reply/gap quota.
+        await harness.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: harness.remote.identity.masterPublic,
+        );
+        expect(harness.dispatches.sent, hasLength(1));
+
+        // First manual Notify again today succeeds (to peer devices only).
+        final manual1 = await harness.service.sendManualVerificationNotice(
+          _peerUserId,
+        );
+        expect(manual1, isA<Success<void>>());
+        expect(harness.dispatches.sent, hasLength(2));
+        expect(harness.dispatches.sent.last.includeOwnDevices, isFalse);
+        expect(harness.dispatches.sent.last.record.replyRequested, isTrue);
+
+        // Second manual Notify again on the same UTC day is refused.
+        final manual2 = await harness.service.sendManualVerificationNotice(
+          _peerUserId,
+        );
+        expect(
+          (manual2 as FailureResult<void>).failure,
+          const SecurityFailure(SecurityFailureKind.policyBlocked),
+        );
+        expect(harness.dispatches.sent, hasLength(2));
+
+        // Next UTC day allows sending again.
+        harness.clock.current = DateTime.utc(2026, 6, 2, 0, 1);
+        final manual3 = await harness.service.sendManualVerificationNotice(
+          _peerUserId,
+        );
+        expect(manual3, isA<Success<void>>());
+        expect(harness.dispatches.sent, hasLength(3));
+      },
+    );
+
+    test(
+      'processPostInboxNotices auto-replies once with replyRequested=false and resends queue-gap to AWAITING_PEER respecting UTC quota',
+      () async {
+        final harness = _Harness();
+        await harness.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: harness.remote.identity.masterPublic,
+        );
+        expect(harness.dispatches.sent, hasLength(1));
+
+        // Peer is now AWAITING_PEER. Trigger a queue gap -> sends notice & uses quota.
+        final gap1 = await harness.service.processPostInboxNotices(
+          queueGapPending: true,
+        );
+        expect(gap1, isTrue);
+        expect(harness.dispatches.sent, hasLength(2));
+        expect(harness.dispatches.sent.last.includeOwnDevices, isFalse);
+        expect(harness.dispatches.sent.last.record.replyRequested, isTrue);
+
+        // Second gap on the same UTC day skips sending due to §5.8 quota.
+        final gap2 = await harness.service.processPostInboxNotices(
+          queueGapPending: true,
+        );
+        expect(gap2, isTrue);
+        expect(harness.dispatches.sent, hasLength(2));
+
+        // Next UTC day: authentic claim arrives with replyRequested=true -> auto-replies once with replyRequested=false and clears flag.
+        harness.clock.current = DateTime.utc(2026, 6, 3, 10);
+        final ownMaster = Uint8List.fromList(
+          IdentityKeyPackage.fromNative(_identityPackage()).masterPub,
+        );
+        harness.local.claims[_peerUserId] = PeerVerificationClaim(
+          peerUserId: _peerUserId,
+          signerUserId: _peerUserId,
+          subjectMasterPublic: ownMaster,
+          signature: _bytes(64, 9),
+          rawNoticeBytes: _bytes(140, 7),
+          replyRequested: true,
+          receivedAtMs: 2000,
+          fromSnapshot: false,
+        );
+        final replyRun = await harness.service.processPostInboxNotices(
+          queueGapPending: false,
+        );
+        expect(replyRun, isTrue);
+        expect(harness.dispatches.sent, hasLength(3));
+        expect(harness.dispatches.sent.last.includeOwnDevices, isFalse);
+        expect(harness.dispatches.sent.last.record.replyRequested, isFalse);
+        expect(harness.local.claims[_peerUserId]!.replyRequested, isFalse);
+
+        // Repeat pass triggers zero ping-pong replies.
+        final repeatRun = await harness.service.processPostInboxNotices(
+          queueGapPending: true,
+        );
+        expect(repeatRun, isTrue);
+        expect(harness.dispatches.sent, hasLength(3));
+      },
+    );
 
     test(
       'selective refresh claims only the explicitly requested live device',
@@ -1050,22 +1228,98 @@ final _unsignedDeviceJson = <String, Object?>{
   'bundle_version': 0,
 };
 
+final class _MutableClock implements TimeSource {
+  _MutableClock(this.current);
+  DateTime current;
+
+  @override
+  DateTime now() => current;
+}
+
+final class _NoticeControlCrypto implements ContactControlCryptoPort {
+  final encoded = <MasterVerificationNoticeRecord>[];
+
+  @override
+  Future<Result<Uint8List>> encodeContactControl(
+    ContactControlPayload payload,
+  ) async {
+    if (payload is! MasterVerificationNoticeRecord) {
+      throw UnimplementedError();
+    }
+    encoded.add(payload);
+    final out = Uint8List(140);
+    out.setAll(0, 'CPCTV001'.codeUnits);
+    out[8] = 3;
+    out[139] = payload.replyRequested ? 1 : 0;
+    return Result.success(out);
+  }
+
+  @override
+  Future<Result<ContactControlPayload>> decodeContactControl(Uint8List bytes) =>
+      throw UnimplementedError();
+}
+
+final class _NoticeDispatch implements VerificationNoticeDispatchPort {
+  _NoticeDispatch(this.codec);
+
+  final _NoticeControlCrypto codec;
+  final sent =
+      <({MasterVerificationNoticeRecord record, bool includeOwnDevices})>[];
+
+  @override
+  Future<Result<void>> sendNotice({
+    required String operationId,
+    required String eventId,
+    required String peerUserId,
+    required Uint8List noticeBytes,
+    required bool includeOwnDevices,
+  }) async {
+    sent.add((
+      record: codec.encoded.last,
+      includeOwnDevices: includeOwnDevices,
+    ));
+    return const Result.success(null);
+  }
+}
+
+final class _Protocol implements ApplicationProtocolPort {
+  var _counter = 1;
+
+  @override
+  Future<Result<Uint8List>> generateEventId() async {
+    final id = Uint8List(16);
+    id[15] = _counter++;
+    return Result.success(id);
+  }
+
+  @override
+  Never noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
 final class _Harness {
   _Harness({PeerVerificationObserver? observer}) {
     remote = _Remote();
     local = _Local();
     crypto = _Crypto();
+    dispatches = _NoticeDispatch(controlCrypto);
     service = ClientAuthenticationService(
       remote: remote,
       local: local,
       crypto: crypto,
       verificationObserver: observer,
+      controlCrypto: controlCrypto,
+      applicationProtocol: _Protocol(),
+      noticeDispatch: dispatches,
+      clock: clock,
     );
   }
 
   late final _Remote remote;
   late final _Local local;
   late final _Crypto crypto;
+  final controlCrypto = _NoticeControlCrypto();
+  late final _NoticeDispatch dispatches;
+  final clock = _MutableClock(DateTime.utc(2026, 6, 1, 12));
   late final ClientAuthenticationService service;
 }
 
@@ -1290,6 +1544,105 @@ final class _Local implements ContactLocalPort {
   @override
   Stream<List<ContactProjection>> watchContacts({required String ownUserId}) =>
       const Stream.empty();
+
+  final blockedPeers = <String, BlockedPeerRecord>{};
+  final claims = <String, PeerVerificationClaim>{};
+  final carriedOver = <String, CarriedOverConfirmation>{};
+  final noticeStates = <String, int>{};
+
+  @override
+  Future<BlockedPeerRecord?> readBlockedPeer(String userId) async =>
+      blockedPeers[userId.toLowerCase()];
+
+  @override
+  Future<DirectConversationTrustState> readDirectConversationTrustState(
+    String peerUserId,
+  ) async {
+    final peerId = peerUserId.toLowerCase();
+    if (blockedPeers[peerId]?.blocked == true) {
+      return DirectConversationTrustState.blocked;
+    }
+    final record = trusts[peerId];
+    return evaluateDirectConversationTrustState(
+      isBlocked: false,
+      trust: record,
+      hasAnyDeviceLogFork:
+          anyFork ||
+          trusts.values.any(
+            (trust) => trust.state == ContactTrustState.deviceLogFork,
+          ),
+      claim: claims[peerId],
+      carriedOverConfirmation: carriedOver[peerId],
+      ownMasterPublic: Uint8List.fromList(
+        IdentityKeyPackage.fromNative(_identityPackage()).masterPub,
+      ),
+      ownAttestationValid: true,
+      claimSignatureValid: claims[peerId] != null,
+      nowMs: 0,
+    );
+  }
+
+  @override
+  Future<PeerVerificationClaim?> readVerificationClaim(
+    String peerUserId,
+  ) async => claims[peerUserId.toLowerCase()];
+
+  @override
+  Future<List<PeerVerificationClaim>> readAllVerificationClaims() async =>
+      claims.values.toList(growable: false);
+
+  @override
+  Future<void> clearVerificationClaimReplyRequested({
+    required String peerUserId,
+    required Uint8List rawNoticeBytes,
+  }) async {
+    final peerId = peerUserId.toLowerCase();
+    final existing = claims[peerId];
+    if (existing == null || !existing.replyRequested) {
+      return;
+    }
+    claims[peerId] = PeerVerificationClaim(
+      peerUserId: existing.peerUserId,
+      signerUserId: existing.signerUserId,
+      subjectMasterPublic: existing.subjectMasterPublic,
+      signature: existing.signature,
+      rawNoticeBytes: existing.rawNoticeBytes,
+      replyRequested: false,
+      receivedAtMs: existing.receivedAtMs,
+      fromSnapshot: existing.fromSnapshot,
+    );
+  }
+
+  @override
+  Future<PeerNoticeState?> readPeerNoticeState(String peerUserId) async {
+    final day = noticeStates[peerUserId.toLowerCase()];
+    return day == null
+        ? null
+        : PeerNoticeState(
+            peerUserId: peerUserId.toLowerCase(),
+            lastDailyNoticeUtcDay: day,
+          );
+  }
+
+  @override
+  Future<void> recordDailyNoticeSent({
+    required String peerUserId,
+    required int utcDay,
+  }) async {
+    noticeStates[peerUserId.toLowerCase()] = utcDay;
+  }
+
+  @override
+  Future<List<String>> readAwaitingPeerUserIds() async {
+    final awaiting = <String>[];
+    for (final entry in trusts.entries) {
+      if (await readDirectConversationTrustState(entry.key) ==
+          DirectConversationTrustState.awaitingPeer) {
+        awaiting.add(entry.key);
+      }
+    }
+    return awaiting;
+  }
 
   @override
   Future<Result<void>> writeProfile(

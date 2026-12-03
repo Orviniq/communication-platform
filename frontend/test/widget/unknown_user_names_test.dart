@@ -62,6 +62,7 @@ void main() {
           userId: _alice,
           username: 'alice_u',
           trustState: ContactTrustState.verified,
+          directTrustState: DirectConversationTrustState.mutual,
           authenticatedProfile: AuthenticatedProfile(
             displayName: 'Alice Smith',
             avatarSeed: 7,
@@ -143,7 +144,7 @@ void main() {
     });
   });
 
-  group('Direct chat header and hint', () {
+  group('Direct chat header and panel', () {
     testWidgets('waits for contact answer without showing "Unknown user", '
         'then shows "Unknown user" with an id-seeded avatar or the contact '
         'name', (tester) async {
@@ -184,12 +185,12 @@ void main() {
       );
 
       // While contact read has not answered: no "Unknown user" word in header
-      // or hint.
+      // or panel, and no withdrawn undelivered hint.
       expect(find.text('Unknown user'), findsNothing);
-      expect(find.byKey(const ValueKey('chat-undelivered-hint')), findsNothing);
+      expect(find.textContaining('Not delivered yet'), findsNothing);
 
-      // Resolves as absent -> "Unknown user" in header and hint, id-seeded
-      // avatar.
+      // Resolves as absent -> "Unknown user" in header and unverified panel
+      // without "@", id-seeded avatar.
       contact.add(null);
       await tester.pumpAndSettle();
 
@@ -202,11 +203,12 @@ void main() {
       );
       expect(
         find.text(
-          'Not delivered yet. If Unknown user has not verified you, ask them '
-          'to.',
+          'Messages start once you and Unknown user have verified each other. '
+          'Compare safety numbers in person or on another trusted channel.',
         ),
         findsOneWidget,
       );
+      expect(find.textContaining('@Unknown user'), findsNothing);
       final unknownAvatar = tester.widget<ContactAvatar>(
         find.descendant(
           of: find.byType(AppBar),
@@ -215,13 +217,13 @@ void main() {
       );
       expect(unknownAvatar.authenticatedSeed, groupAvatarSeed(_stranger1));
 
-      // Resolves as a contact -> presentationName in header, @username in hint,
-      // and no id seed on avatar.
+      // Resolves as awaitingPeer -> "Samira" in header, @sam_u in panel.
       contact.add(
         const ContactProjection(
           userId: _stranger1,
           username: 'sam_u',
           trustState: ContactTrustState.verified,
+          directTrustState: DirectConversationTrustState.awaitingPeer,
           authenticatedProfile: AuthenticatedProfile(
             displayName: 'Samira',
             avatarSeed: 9,
@@ -236,12 +238,7 @@ void main() {
         find.descendant(of: find.byType(AppBar), matching: find.text('Samira')),
         findsOneWidget,
       );
-      expect(
-        find.text(
-          'Not delivered yet. If @sam_u has not verified you, ask them to.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.textContaining('You verified @sam_u.'), findsOneWidget);
       final contactAvatar = tester.widget<ContactAvatar>(
         find.descendant(
           of: find.byType(AppBar),
@@ -249,6 +246,24 @@ void main() {
         ),
       );
       expect(contactAvatar.authenticatedSeed, isNull);
+
+      // Resolves as mutual -> composer is shown.
+      contact.add(
+        const ContactProjection(
+          userId: _stranger1,
+          username: 'sam_u',
+          trustState: ContactTrustState.verified,
+          directTrustState: DirectConversationTrustState.mutual,
+          authenticatedProfile: AuthenticatedProfile(
+            displayName: 'Samira',
+            avatarSeed: 9,
+            version: 1,
+            authorDeviceId: 'd2',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('chat-composer-field')), findsOneWidget);
     });
 
     testWidgets('two unknown peers in direct chat draw different avatar '
