@@ -398,17 +398,13 @@ cached display names. A pairwise session distributes
 peers. Only a successfully authenticated profile with a live-device signer may
 replace the fallback.
 
-Until pairwise transport is implemented, development builds may use the explicitly
-non-production `ProfileProtectionPort` and `ProfileKeyDistributionPort` fake adapters.
-Production composition remains fail-closed. The fake envelope exists only to exercise
-profile versioning, cache authentication, presentation gating, and distribution hooks;
-it is not cryptographic acceptance evidence. Under the binding contract
+When native profile crypto (`ProfileCryptoPort`) and local identity storage are composed, both production and development compositions resolve `ProfilePublishing.available` via [the native profile protection adapter](../../lib/features/contacts/infrastructure/native_profile_protection_adapter.dart) and [the pairwise key distribution adapter](../../lib/features/contacts/infrastructure/pairwise_profile_key_distribution_adapter.dart), failing closed to unsupported ports only when `cryptoCore` or identity storage is absent. Explicitly non-production `DevelopmentFakeProfileProtection` and `DevelopmentFakeProfileKeyDistribution` remain solely for isolated unit/widget test harnesses; they are never composed in production builds and are not cryptographic evidence. Under the binding contract
 ([`CLIENT_CONTACTS_AND_TRUST.md`](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md) §7),
 every published profile version uses a fresh 32-byte key distributed via `CPCTV001` kind 5
 to the active audience (excluding blocked peers and removed contacts outside shared
-groups), and blocking a peer or removing a contact immediately publishes a new version.
+groups or voice rooms), and blocking a peer or removing a contact immediately publishes a rotated version.
 
-The [Rust profile codec](../../native/crypto_core/src/profile.rs) signs account profiles with the device key and opens them against an authenticated live signer set supplied by its caller. [ADR-107 §5](../architecture/decisions/107-profile-publishing.md#5-rust-operations-and-interoperability-vectors) defines operations 10–13. The [profile fixtures](../../native/crypto_core/vectors/profile-v1.json) pin the signed record, 1024-byte blob and FFI frames. The [profile protection adapter](../../lib/features/contacts/infrastructure/native_profile_protection_adapter.dart) supplies the authenticated signer set and confirmed predecessor. Inbound key admission and production Edit Profile activation remain pending.
+The [Rust profile codec](../../native/crypto_core/src/profile.rs) signs account profiles with the device key and opens them against an authenticated live signer set supplied by its caller. [ADR-107 §5](../architecture/decisions/107-profile-publishing.md#5-rust-operations-and-interoperability-vectors) defines operations 10–13. The [profile fixtures](../../native/crypto_core/vectors/profile-v1.json) pin the signed record, 1024-byte blob and FFI frames. The [profile protection adapter](../../lib/features/contacts/infrastructure/native_profile_protection_adapter.dart) supplies the authenticated signer set and confirmed predecessor; inbound kind-5 admission, §7.4 revocation rotation, §7.5 convergence, §3.5 snapshot export/import, and `ProfilePublishing.available` UI presentation are active under [ADR-107](../architecture/decisions/107-profile-publishing.md).
 
 Fixed-bucket metadata uses `MetadataBlobV1`:
 

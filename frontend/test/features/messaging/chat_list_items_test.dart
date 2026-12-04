@@ -56,7 +56,7 @@ void main() {
 
       final byId = {for (final item in items) item.conversationId: item};
       expect(byId['c-alice']!.title, 'Alice Smith');
-      expect(byId['c-alice']!.avatarSeed, isNull);
+      expect(byId['c-alice']!.avatarSeed, 42);
       expect(byId['c-bob']!.title, 'bob_u');
       expect(byId['c-bob']!.avatarSeed, isNull);
       expect(byId['c-s1']!.title, 'Unknown user');
@@ -131,7 +131,7 @@ void main() {
           )
           .backgroundColor!;
 
-      expect(avatarFor('c-alice').authenticatedSeed, isNull);
+      expect(avatarFor('c-alice').authenticatedSeed, 42);
       expect(avatarFor('c-s1').authenticatedSeed, groupAvatarSeed(_stranger1));
       expect(avatarFor('c-s2').authenticatedSeed, groupAvatarSeed(_stranger2));
       expect(colorFor('c-s1'), isNot(colorFor('c-s2')));

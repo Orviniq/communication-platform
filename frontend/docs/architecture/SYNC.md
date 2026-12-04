@@ -442,11 +442,11 @@ event before acknowledging it. Transfer is resumable, may be partial when the so
 device has partial history, and excludes ratchet private state. After history batches the source stages the §3.5 `CPCTV001` snapshot and queues it to the
 transfer target before the terminal control: contact entries (kind `1`), block registers (kind
 `2`), verification attestations and claims (kind `3`, stored with `from_snapshot = true` so no
-banner alert shows), and carried-over confirmations (kind `6`). With no local history, it queues
+banner alert shows), profile keys (kind `5`, own key with audience followed by peer keys chunked at the 256-record ceiling), and carried-over confirmations (kind `6`). With no local history, it queues
 the same snapshot before the history-unavailable control. Snapshot batches include removed and
-unblocked registers with their original revisions. The receiver applies the same LWW and
-verification rules as for live changes. Privacy settings (kind `7`) and profile keys (kind `5`)
-are outstanding snapshot sections. See [client contract §G](../../../docs/client/CLIENT_CONTRACT.md#g-history-sync--changed-the-server-no-longer-stores-history).
+unblocked registers with their original revisions. The receiver applies the same LWW,
+verification, and key-admission rules as for live changes. Privacy settings (kind `7`)
+remain an outstanding snapshot section. See [client contract §G](../../../docs/client/CLIENT_CONTRACT.md#g-history-sync--changed-the-server-no-longer-stores-history).
 
 The durable inspector checks `CPCTV001` before the application decoder. Only this
 account's devices can send kinds `1`, `2`, `6`, and `7` (or scope-0 kind `5`), and any

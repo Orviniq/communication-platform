@@ -139,7 +139,11 @@ enum DisclosurePoint {
   /// attachment, and both were out of date. Voice rooms are built (phase 6),
   /// and attachments work in a direct chat and in Saved Messages (ADR-089), so
   /// only a group's missing attachments remain, beside the unpublished profile.
-  unbuiltSurfaces(since: 10),
+  ///
+  /// Revised at revision 12 (ADR-107): encrypted display name and avatar style
+  /// publishing is live, so only profile photos and file sharing in group
+  /// chats remain unavailable.
+  unbuiltSurfaces(since: 12),
 
   /// Who this artifact is for, and who it is not for.
   intendedUse(since: 1);
@@ -197,7 +201,7 @@ final class DeploymentDisclosure {
   /// Experimental artifact's statement until ADR-075 deleted the `beta` flavor
   /// that carried it, and since ADR-076 production carries it.
   static const distributed = DeploymentDisclosure._(
-    revision: 11,
+    revision: 12,
     points: [
       DisclosurePoint.noIndependentReview,
       DisclosurePoint.bestEffortDelivery,

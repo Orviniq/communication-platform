@@ -6,6 +6,7 @@ The frontend architecture decision records have moved to [architecture/decisions
 - Non-ADR notes previously at the bottom of this file (`Dependency opinion` and `Decisions that do not block development`) are mapped under [Disposition of Legacy Non-ADR Sections](architecture/decisions/README.md#disposition-of-legacy-non-adr-sections).
 
 <!-- Compatibility fragment anchors preserved from the single-file register -->
+<a id="adr-107-in-full--publish-profiles-over-pairwise-sessions-2026-12-04"></a>
 <a id="adr-106-in-full--mutual-verification-and-admission-2026-12-03"></a>
 <a id="adr-105-in-full--client-contacts-and-blocking-2026-12-03"></a>
 <a id="adr-104-in-full--exact-username-lookup-discoverability-setting-and-cpctv001-codec-foundation-2026-12-02"></a>

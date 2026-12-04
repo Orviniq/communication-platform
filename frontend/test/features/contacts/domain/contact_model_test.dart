@@ -38,12 +38,22 @@ void main() {
       trustState: ContactTrustState.verified,
       authenticatedProfile: profile,
     );
+    const blockedVerified = ContactProjection(
+      userId: 'user',
+      username: 'backend_username',
+      trustState: ContactTrustState.verified,
+      isBlocked: true,
+      authenticatedProfile: profile,
+    );
 
     expect(unverified.presentationName, 'backend_username');
     expect(unverified.authenticatedAvatarSeed, isNull);
     expect(unverified.sensitiveActionsBlocked, isTrue);
     expect(verified.presentationName, 'Server-substituted name');
     expect(verified.authenticatedAvatarSeed, 7);
+    expect(blockedVerified.canUseAuthenticatedProfile, isFalse);
+    expect(blockedVerified.presentationName, 'backend_username');
+    expect(blockedVerified.authenticatedAvatarSeed, isNull);
   });
 
   test('username placeholder avatar is deterministic and case-normalized', () {

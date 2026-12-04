@@ -52,6 +52,7 @@ void main() {
       DirectoryUser(userId: _carol, username: 'carol_u'),
     ],
     String? storedUsername = 'me_u',
+    AuthenticatedProfile? ownProfile,
   }) async {
     await repository.saveLocalContact(
       userId: _alice,
@@ -101,6 +102,9 @@ void main() {
       overrides: [
         authenticationUseCasesProvider.overrideWithValue(harness.useCases),
         contactLocalProvider.overrideWith((ref) => repository),
+        ownAuthenticatedProfileProvider.overrideWith(
+          (ref) => Stream<AuthenticatedProfile?>.value(ownProfile),
+        ),
         directoryServiceProvider.overrideWith(
           (ref) => DirectoryService(remote: remote, local: repository),
         ),
@@ -151,12 +155,42 @@ void main() {
 
     expect(names.nameOf(_alice), 'Alice Smith');
     expect(names.isVerified(_alice), isTrue);
+    expect(names.avatarSeedOf(_alice), 1);
     expect(names.nameOf(_bob), 'bob_u');
     expect(names.isVerified(_bob), isFalse);
+    expect(names.avatarSeedOf(_bob), isNull);
     expect(names.nameOf(self), 'me_u');
+    expect(names.avatarSeedOf(self), isNull);
     // Nothing was missing, so the directory was not read.
     expect(rig_.directory.reads, 0);
   });
+
+  test(
+    'this account uses its authenticated display name and avatar seed when published',
+    () async {
+      final rig_ = await rig(
+        ownProfile: const AuthenticatedProfile(
+          displayName: 'Me Published',
+          avatarSeed: 4,
+          version: 2,
+          authorDeviceId: _device,
+        ),
+      );
+      final self = rig_.container
+          .read(authenticationControllerProvider)
+          .userId!;
+
+      final names = await namesWhen(
+        rig_,
+        GroupMemberNamesRequest([self, _alice]),
+      );
+
+      expect(names.nameOf(self), 'Me Published');
+      expect(names.avatarSeedOf(self), 4);
+      expect(names.nameOf(_alice), 'Alice Smith');
+      expect(names.avatarSeedOf(_alice), 1);
+    },
+  );
 
   test(
     'a member that the store lacks stays unnamed, and the directory is never '

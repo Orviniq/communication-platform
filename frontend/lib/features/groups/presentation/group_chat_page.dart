@@ -541,6 +541,7 @@ class _GroupChatViewState extends State<GroupChatView> {
           widget.watchReaders?.call(messageId) ?? const Stream.empty(),
       memberOf: (userId) => widget.state.member(userId),
       nameOf: (userId) => widget.memberNames.labelOf(userId, _strings),
+      avatarSeedOf: (userId) => widget.memberNames.avatarSeedOf(userId),
     );
   }
 
@@ -839,6 +840,7 @@ final class _GroupMessageReaders implements ChatMessageReaders {
     required this.source,
     required this.memberOf,
     required this.nameOf,
+    required this.avatarSeedOf,
   });
 
   final WatchGroupMessageReadersCallback source;
@@ -846,29 +848,31 @@ final class _GroupMessageReaders implements ChatMessageReaders {
 
   /// What this phone calls a member: never blank, never the user id.
   final String Function(String userId) nameOf;
+  final int? Function(String userId) avatarSeedOf;
 
   @override
-  Stream<List<ChatMessageReader>> watch(String messageId) =>
-      source(messageId).map(
-        (readers) => [
-          for (final reader in readers)
-            ChatMessageReader(
-              userId: reader.userId,
-              name: nameOf(reader.userId),
-              // The seed Group Info gives the same member.
-              avatarSeed: groupAvatarSeed(
-                memberOf(reader.userId)?.userId ?? reader.userId,
-              ),
-              readAt: switch (reader.readAtMs) {
-                final ms? => DateTime.fromMillisecondsSinceEpoch(
-                  ms,
-                  isUtc: true,
-                ).toLocal(),
-                null => null,
-              },
-            ),
-        ],
-      );
+  Stream<List<ChatMessageReader>> watch(
+    String messageId,
+  ) => source(messageId).map(
+    (readers) => [
+      for (final reader in readers)
+        ChatMessageReader(
+          userId: reader.userId,
+          name: nameOf(reader.userId),
+          // Authenticated avatar style when available, else Group Info seed.
+          avatarSeed:
+              avatarSeedOf(reader.userId) ??
+              groupAvatarSeed(memberOf(reader.userId)?.userId ?? reader.userId),
+          readAt: switch (reader.readAtMs) {
+            final ms? => DateTime.fromMillisecondsSinceEpoch(
+              ms,
+              isUtc: true,
+            ).toLocal(),
+            null => null,
+          },
+        ),
+    ],
+  );
 }
 
 /// What the 56 px slot of a 48 px bar button leaves on each side of it.

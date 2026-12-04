@@ -196,6 +196,15 @@ final class ProfileService {
   final ProfileKeyDistributionPort keyDistribution;
 
   Future<Result<AuthenticatedProfile?>> refreshPeer(String userId) async {
+    var isOwn = false;
+    try {
+      final localIdentity = await local.readLocalIdentity();
+      if (localIdentity case Success(:final value)) {
+        isOwn = value.userId.toLowerCase() == userId.toLowerCase();
+      }
+    } on Object {
+      isOwn = false;
+    }
     final authenticated = await authentication.refreshPeer(
       userId: userId,
       requirePrekeys: false,
@@ -204,12 +213,18 @@ final class ProfileService {
       return Result.failure(failure);
     }
     final peer = (authenticated as Success<AuthenticatedPeer>).value;
-    if (!peer.trust.isSensitiveActionAllowed) {
+    final ownIdentityAuthenticated =
+        isOwn &&
+        peer.trust.identity != null &&
+        peer.trust.state == ContactTrustState.unverified;
+    if (!peer.trust.isSensitiveActionAllowed && !ownIdentityAuthenticated) {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.policyBlocked),
       );
     }
-    final fetched = await remote.fetchProfile(userId: userId);
+    final fetched = isOwn
+        ? await remote.fetchOwnProfile()
+        : await remote.fetchProfile(userId: userId);
     if (fetched case FailureResult(failure: final failure)) {
       return Result.failure(failure);
     }
@@ -261,9 +276,10 @@ final class ProfileService {
     final profile = (opened as Success<OpenedProfile>).value;
     final liveSigner = peer.devices.any(
       (device) =>
-          !device.isUnsigned && device.deviceId == profile.authorDeviceId,
+          !device.isUnsigned &&
+          device.deviceId.toLowerCase() == profile.authorDeviceId.toLowerCase(),
     );
-    if (profile.authorUserId != userId ||
+    if (profile.authorUserId.toLowerCase() != userId.toLowerCase() ||
         profile.revision != ciphertext.version ||
         !liveSigner) {
       await local.writeProfile(userId, ciphertext, null);

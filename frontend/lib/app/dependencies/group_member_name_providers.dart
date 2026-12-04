@@ -1,5 +1,6 @@
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/groups/domain/group_member_names.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -10,7 +11,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// group, which carries user ids and roles only. It comes from the local
 /// contact and profile stores:
 ///
-/// - this account is named by the username its session holds;
+/// - this account is named by its published profile when available, else the
+///   username its session holds;
 /// - a verified peer by its authenticated display name when available;
 /// - other named members by a saved contact label or a kept co-member name;
 /// - a member without a local name stays unnamed.
@@ -25,6 +27,12 @@ final groupMemberNamesProvider = StreamProvider.autoDispose
       );
       final ownUserId = own.userId?.toLowerCase();
       final ownUsername = own.username?.trim();
+      AuthenticatedProfile? ownProfile;
+      try {
+        ownProfile = ref.watch(ownAuthenticatedProfileProvider).value;
+      } on Object {
+        ownProfile = null;
+      }
       final local = await ref.watch(contactLocalProvider.future);
       final peers = request.userIds.where((id) => id != ownUserId).toSet();
       await for (final contacts in local.watchMemberContacts(peers)) {
@@ -34,7 +42,14 @@ final groupMemberNamesProvider = StreamProvider.autoDispose
         final entries = <String, GroupMemberName>{};
         for (final userId in request.userIds) {
           if (userId == ownUserId) {
-            if (ownUsername != null && ownUsername.isNotEmpty) {
+            final ownName = ownProfile?.displayName.trim();
+            if (ownName != null && ownName.isNotEmpty) {
+              entries[userId] = GroupMemberName(
+                name: ownName,
+                verified: false,
+                avatarSeed: ownProfile?.avatarSeed,
+              );
+            } else if (ownUsername != null && ownUsername.isNotEmpty) {
               entries[userId] = GroupMemberName(
                 name: ownUsername,
                 verified: false,
@@ -49,6 +64,7 @@ final groupMemberNamesProvider = StreamProvider.autoDispose
           entries[userId] = GroupMemberName(
             name: name,
             verified: contact.isVerified,
+            avatarSeed: contact.authenticatedAvatarSeed,
           );
         }
         yield GroupMemberNames(entries);

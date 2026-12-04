@@ -1,4 +1,3 @@
-import 'package:communication_platform/app/config/app_environment.dart';
 import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
@@ -16,11 +15,13 @@ import 'package:communication_platform/features/contacts/infrastructure/drift_co
 import 'package:communication_platform/features/contacts/infrastructure/fake_profile_ports.dart';
 import 'package:communication_platform/features/contacts/infrastructure/native_profile_protection_adapter.dart';
 import 'package:communication_platform/features/contacts/infrastructure/pairwise_profile_key_distribution_adapter.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/pairwise_verification_notice_dispatcher.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
+import 'package:communication_platform/shared/infrastructure/crypto/crypto_core_runtime.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -180,21 +181,64 @@ final directPeerContactsProvider = StreamProvider.autoDispose
       yield* local.watchMemberContacts(ids);
     });
 
-final profileProtectionProvider = Provider<ProfileProtectionPort>((ref) {
-  final environment = ref.watch(appEnvironmentProvider);
-  return environment == AppEnvironment.development
-      ? DevelopmentFakeProfileProtection()
-      : const UnsupportedProfileProtection();
+final profileProtectionProvider = FutureProvider<ProfileProtectionPort>((
+  ref,
+) async {
+  final crypto = ref.watch(profileCryptoProvider);
+  if (crypto is UnsupportedCryptoCore) {
+    return const UnsupportedProfileProtection();
+  }
+  final LocalDatabase database;
+  try {
+    database = await ref.watch(localDatabaseProvider.future);
+  } on Object {
+    return const UnsupportedProfileProtection();
+  }
+  return NativeProfileProtectionAdapter(
+    crypto: crypto,
+    transport: DriftPairwiseTransportStore(
+      database,
+      config: ref.watch(serverConfigSnapshotProvider),
+    ),
+    maxDevicesPerUser: ref
+        .watch(serverConfigSnapshotProvider)
+        .current
+        .maxDevicesPerUser,
+  );
 });
 
-final profileKeyDistributionProvider = Provider<ProfileKeyDistributionPort>((
-  ref,
-) {
-  final environment = ref.watch(appEnvironmentProvider);
-  return environment == AppEnvironment.development
-      ? DevelopmentFakeProfileKeyDistribution()
-      : const UnsupportedProfileKeyDistribution();
-});
+final profileKeyDistributionProvider =
+    FutureProvider<ProfileKeyDistributionPort>((ref) async {
+      final crypto = ref.watch(profileCryptoProvider);
+      final protocol = ref.watch(applicationProtocolProvider);
+      if (crypto is UnsupportedCryptoCore ||
+          protocol is UnsupportedCryptoCore) {
+        return const UnsupportedProfileKeyDistribution();
+      }
+      try {
+        ref.watch(
+          authenticationControllerProvider.select((state) => state.userId),
+        );
+      } on Object {
+        // Isolated tests without authenticationUseCasesProvider fall back to
+        // the persisted local identity.
+      }
+      try {
+        final local = await ref.watch(contactLocalProvider.future);
+        final identity = await local.readLocalIdentity();
+        if (identity case Success(:final value)) {
+          return await ref.watch(
+            durableProfileKeyDistributionProvider((
+              userId: value.userId,
+              deviceId: value.deviceId,
+            )).future,
+          );
+        }
+      } on Object {
+        // Fail closed when local storage or account identity is unavailable.
+      }
+      return const UnsupportedProfileKeyDistribution();
+    });
 
 /// What the composed profile ports can actually do in the running build.
 enum ProfilePublishing {
@@ -208,6 +252,24 @@ enum ProfilePublishing {
   notBuilt;
 
   bool get canPublish => this != ProfilePublishing.notBuilt;
+
+  static ProfilePublishing fromPorts(
+    ProfileProtectionPort protection,
+    ProfileKeyDistributionPort distribution,
+  ) {
+    if (protection is UnsupportedProfileProtection ||
+        distribution is UnsupportedProfileKeyDistribution) {
+      return ProfilePublishing.notBuilt;
+    }
+    if (protection.isProductionReady && distribution.isProductionReady) {
+      return ProfilePublishing.available;
+    }
+    if (protection is DevelopmentFakeProfileProtection &&
+        distribution is DevelopmentFakeProfileKeyDistribution) {
+      return ProfilePublishing.developmentStandIn;
+    }
+    return ProfilePublishing.notBuilt;
+  }
 }
 
 /// Read from the adapters this build actually composed, never from the
@@ -216,20 +278,46 @@ enum ProfilePublishing {
 /// A second environment comparison beside the one above is how a screen ends up
 /// claiming a capability the composition root did not install - which is the
 /// defect ADR-044 found in the group boundary and which ADR-045 keeps out of
-/// this one. Today every flavor but development resolves the unsupported
-/// adapters, so a production build cannot publish a profile and says so
-/// instead of failing with a generic error.
+/// this one. When native profile crypto and local identity storage are
+/// available, both production and development compose the real adapters;
+/// otherwise they fail closed to unsupported ports.
 final profilePublishingProvider = Provider<ProfilePublishing>((ref) {
-  final protection = ref.watch(profileProtectionProvider);
-  final distribution = ref.watch(profileKeyDistributionProvider);
-  if (protection is UnsupportedProfileProtection ||
-      distribution is UnsupportedProfileKeyDistribution) {
+  final protection = ref.watch(profileProtectionProvider).value;
+  final distribution = ref.watch(profileKeyDistributionProvider).value;
+  if (protection == null || distribution == null) {
     return ProfilePublishing.notBuilt;
   }
-  return protection.isProductionReady && distribution.isProductionReady
-      ? ProfilePublishing.available
-      : ProfilePublishing.developmentStandIn;
+  return ProfilePublishing.fromPorts(protection, distribution);
 });
+
+final ownAuthenticatedProfileProvider =
+    StreamProvider.autoDispose<AuthenticatedProfile?>((ref) async* {
+      String? userId;
+      try {
+        userId = ref.watch(
+          authenticationControllerProvider.select((state) => state.userId),
+        );
+      } on Object {
+        userId = null;
+      }
+      final database = await ref.watch(localDatabaseProvider.future);
+      final repository = DriftContactRepository(
+        database,
+        crypto: ref.watch(identityCryptoProvider),
+        clock: ref.watch(timeSourceProvider).now,
+      );
+      if (userId == null) {
+        final identity = await repository.readLocalIdentity();
+        if (identity case Success(:final value)) {
+          userId = value.userId;
+        }
+      }
+      if (userId == null) {
+        yield null;
+        return;
+      }
+      yield* repository.watchOwnProfile(userId);
+    });
 
 final directoryServiceProvider = FutureProvider<DirectoryService>((ref) async {
   final local = await ref.watch(contactLocalProvider.future);
@@ -304,8 +392,8 @@ final profileServiceProvider = FutureProvider<ProfileService>((ref) async {
     remote: ref.watch(contactRemoteProvider),
     local: local,
     authentication: authentication,
-    protection: ref.watch(profileProtectionProvider),
-    keyDistribution: ref.watch(profileKeyDistributionProvider),
+    protection: await ref.watch(profileProtectionProvider.future),
+    keyDistribution: await ref.watch(profileKeyDistributionProvider.future),
   );
 });
 

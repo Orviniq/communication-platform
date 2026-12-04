@@ -1098,6 +1098,7 @@ class _PeoplePane extends StatelessWidget {
                     child: _ParticipantTile(
                       participant: participant,
                       name: names[participant.deviceId]!,
+                      avatarSeed: people.avatarSeedOf(participant.userId),
                       onTap: () => unawaited(
                         onTile(participant, names[participant.deviceId]!),
                       ),
@@ -1259,10 +1260,12 @@ class _ParticipantTile extends StatelessWidget {
     required this.name,
     required this.onTap,
     required this.onTryAgain,
+    this.avatarSeed,
   });
 
   final VoiceCallParticipant participant;
   final String name;
+  final int? avatarSeed;
   final VoidCallback onTap;
   final VoidCallback onTryAgain;
 
@@ -1279,7 +1282,12 @@ class _ParticipantTile extends StatelessWidget {
       live: status.stopped || status.restarting,
       onTap: onTap,
       dashed: participant.status != VoiceParticipantStatus.connected,
-      avatar: VoiceAvatar(name: name, seed: participant.userId, radius: 28),
+      avatar: VoiceAvatar(
+        name: name,
+        seed: participant.userId,
+        avatarSeed: avatarSeed,
+        radius: 28,
+      ),
       name: name,
       status: _StatusLine(icon: status.icon, label: label, color: color),
       action: switch (participant.status) {

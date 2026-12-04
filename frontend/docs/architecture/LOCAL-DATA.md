@@ -516,4 +516,4 @@ never leave the device. Each surface states its own scope.
 
 ### Schema 29
 
-The migration creates `profile_keys` and `own_profile_states` in the account database. Both tables start empty on upgrade. Reopening a database stamped back to version 28 preserves existing keys, the own head and rotation progress.
+The migration creates `profile_keys` and `own_profile_states` in the account database, and rebuilds `profiles` without a foreign key to `users` so authenticated co-member profiles can live independently of saved contact rows while clearing legacy unauthenticated rows. Both new tables start empty on upgrade, and existing logout/revocation wipes cover them. Reopening a database stamped back to version 28 preserves existing keys, the own head and rotation progress.

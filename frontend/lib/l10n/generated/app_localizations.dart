@@ -902,10 +902,10 @@ abstract class AppLocalizations {
   /// **'While this app is open on your screen, verified contacts you share a chat with can see that you are online and when you are typing, and they learn when you open your chat with them or a group you share. After you leave the app, they see when they last saw you online. The server cannot read any of this, but it can see that your phone sends short signals to theirs while a chat is open. You can turn this off for this phone in Settings, under Show my online status. While it is off, you do not see anyone else\'s either.'**
   String get disclosureOnlineStatus;
 
-  /// Revision 5 (ADR-052) removed 'search' from this list. Search is built: the chat list filters by name and latest message, and a conversation's own search reads that conversation's whole local history. What was wrong was the claim, not the feature. Revision 10 (ADR-094) removed voice rooms (built since phase 6) and narrowed file attachments to groups, the only chats that still cannot send them (ADR-089).
+  /// Revision 5 (ADR-052) removed 'search' from this list. Search is built: the chat list filters by name and latest message, and a conversation's own search reads that conversation's whole local history. What was wrong was the claim, not the feature. Revision 10 (ADR-094) removed voice rooms (built since phase 6) and narrowed file attachments to groups, the only chats that still cannot send them (ADR-089). Revision 12 (ADR-107) removes unpublished profiles now that encrypted display name and avatar style publishing are live, while profile photos and group file sharing remain unavailable.
   ///
   /// In en, this message translates to:
-  /// **'Some things you can see are not built yet: group chats cannot send files, and the display name and photo you choose are not published — other people see the username you registered with.'**
+  /// **'You can share a display name and choose an avatar style. Profile photos and file sharing in group chats are unavailable.'**
   String get disclosureUnbuiltSurfaces;
 
   /// No description provided for @disclosureIntendedUse.
@@ -1247,7 +1247,7 @@ abstract class AppLocalizations {
   /// No description provided for @profileVisibilityNote.
   ///
   /// In en, this message translates to:
-  /// **'This encrypted profile is visible only to contacts who receive an authenticated profile key. Keep personal information minimal.'**
+  /// **'Your display name and avatar style are end-to-end encrypted and shared only with people you share mutual verification with, and active members of shared groups or voice rooms. Blocking or removing someone stops future updates from reaching them, though unblocked members of a shared group or voice room keep access until the group or room ends. Keep personal information minimal.'**
   String get profileVisibilityNote;
 
   /// No description provided for @profileAvatarStyleLabel.

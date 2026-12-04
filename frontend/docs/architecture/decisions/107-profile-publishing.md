@@ -1,6 +1,6 @@
 # ADR-107: Publish profiles over pairwise sessions
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-04); proposed 2026-12-01
 - **Date:** 2026-12-01
 - **Related:** [Contacts and trust §§3, 5–7](../../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md), [profiles and labels](../../contracts/CRYPTO.md#profiles-and-labels), [message registry](../../contracts/MESSAGES.md#event-registry), [accounts API](../../../../backend/accounts/API.md#read-or-write-my-profile), [ADR-021](021-profile-fallback.md), [ADR-045](045-maturity-disclosure.md), [ADR-102](102-unknown-user-names.md)
 
@@ -127,3 +127,30 @@ Each prompt runs its positive cases first. Apply each listed mutation separately
 | 4 · production UI and disclosure | Verify production composition, successful save/restart on own and eligible receiving devices, localized validation and retry, name/seed only for verified contacts, and username/unknown fallbacks. Check English and Persian disclosure, revision-11 upgrade acknowledgement and repeat launch after acceptance. | Restore an unsupported adapter → production Save test. Show the cached name after unverification → contact projection/widget test. Keep `since` or global revision at its old value → revision-11 change-gate test. |
 
 Prompt 3 must satisfy the §3/§5 trust and block prerequisites and §7 snapshot/rotation rules before prompt 4 advertises publication. The full §6.6 interoperability gate includes reproducing the contact vectors and verifying both attestation signatures. If prerequisite state is unavailable, the production composition stays gated. On a production-configured phone in prompt 4, the owner edits and reopens a name and style, observes an eligible peer update with no chat entry, compares an unverified contact's fallback, and checks the revised disclosure on upgrade. Prompt 1 proposes the protocol. It supplies no implementation or device acceptance evidence.
+
+## As built, verified, and remaining
+
+### As built
+
+- **Composition & fail-closed adapters (`contact_providers.dart`):** `profileProtectionProvider` and `profileKeyDistributionProvider` resolve `NativeProfileProtectionAdapter` and `PairwiseProfileKeyDistributionAdapter` for both `AppEnvironment.production` and `AppEnvironment.development` whenever `profileCryptoProvider`, `applicationProtocolProvider`, `localDatabaseProvider`, and local identity (`readLocalIdentity()`) are available; otherwise they fail closed to `UnsupportedProfileProtection` / `UnsupportedProfileKeyDistribution` (`ProfilePublishing.notBuilt`). No fake XOR profile adapter runs in production.
+- **Own-profile reactivity & refresh (`drift_contact_repository.dart`, `contact_services.dart`, `contact_providers.dart`):** Added `watchOwnProfile` and `ownAuthenticatedProfileProvider`, updated `ProfileService.refreshPeer` so own-account refreshes use `remote.fetchOwnProfile()` while still requiring verified non-blocked peer trust for peers, and updated `ContactProjection.canUseAuthenticatedProfile` and `DriftContactRepository._buildProjections` to suppress authenticated profiles on blocked contacts (`!isBlocked`).
+- **Profile UI & identity surfaces:** `EditProfilePage` watches `ownAuthenticatedProfileProvider` and adapter loading state, hydrates initial/cached own profile with dirty-edit preservation, triggers background own-profile refresh, validates display names and avatar seeds in English and Persian RTL, and publishes via `ProfileService.publishOwn`. Authenticated display names and avatar seeds (strictly gated on verified, non-blocked state for peers; `ownAuthenticatedProfileProvider` for self) now flow through `SettingsPage`, `ChatsListPage` (`chat_list_row.dart`), `DirectChatPage`, `GroupChatPage`, `GroupInfoPage` (`GroupMemberNames`), `ContactProfilePage`, and `VoiceRooms` (`VoiceRoomPerson` / `VoiceAvatar`), with username and localized `"Unknown user"` / `"کاربر ناشناس"` fallbacks otherwise.
+- **Deployment disclosure (`deployment_disclosure.dart`, `app_en.arb`, `app_fa.arb`):** Bumped `DeploymentDisclosure.distributed.revision` from `11` to `12` (`DisclosurePoint.unbuiltSurfaces(since: 12)`) with the exact English and Persian ADR-107 §6 wording.
+
+### Verified by
+
+- Rust native crypto core: `cargo fmt --manifest-path native/crypto_core/Cargo.toml -- --check` (passed), `cargo clippy --locked --all-targets --all-features --manifest-path native/crypto_core/Cargo.toml -- -D warnings` (passed), `cargo test --locked --manifest-path native/crypto_core/Cargo.toml` (`99 passed; 0 failed`).
+- Dart formatting & static analysis: `dart format lib test integration_test` (`0 changed`), `flutter analyze --no-pub --fatal-infos --fatal-warnings` (`No issues found!`).
+- Flutter unit, architecture, and widget suites covering composition (`contact_composition_test.dart`), domain gating (`contact_model_test.dart`), group member resolution (`group_member_names_provider_test.dart`), chat list items (`chat_list_items_test.dart`), disclosure revision/change gate (`deployment_disclosure_test.dart`, `disclosure_change_gate_test.dart`, `device_enrollment_page_test.dart`), Settings & Edit/Contact Profile widgets (`settings_surfaces_test.dart`, `contact_pages_test.dart`, `unknown_user_names_test.dart`), and protocol/sync tests (`profile_service_test.dart`, `profile_publish_sync_test.dart`).
+- Targeted mutation checks: temporarily forcing `profileProtectionProvider` to return `DevelopmentFakeProfileProtection()` broke `contact_composition_test.dart` (restored byte-exact and re-passed); temporarily raising `DeploymentDisclosure.distributed.revision` to `13` without matching `since` broke `deployment_disclosure_test.dart` (restored byte-exact and re-passed).
+- Android development APK build (`flutter build apk --debug --flavor development --no-pub`): succeeded (`app-development-debug.apk`), with `llvm-nm -D --defined-only` confirming the packaged `lib/arm64-v8a/libcommunication_crypto_core.so` exports only the 16 `cp_crypto_v1_*` symbols and omits `cp_crypto_v1_beta_mls_operation`.
+
+### Not verified
+
+- Live two-phone production end-to-end walkthrough against a running backend (save on device A, peer convergence without timeline entries on device B, unverified fallback, and Android upgrade re-acknowledgement gate on device).
+- Production signed release APK build (`tool/build_production_release.sh` / `tool/verify_release_apk.sh` `--production`) on Windows host.
+
+### Not done
+
+- Profile photos and group-chat file attachments remain unavailable (`unbuiltSurfaces` at disclosure revision `12`).
+- Backend directory/API files (`backend/`) were not modified.

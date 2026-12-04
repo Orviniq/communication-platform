@@ -84,7 +84,7 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 | `contact.carried_over` | `CPCTV001` kind 6, pre-upgrade carried-over mutual confirmation anchor | yes, own devices only |
 | `privacy.settings_set` | Required account presence and read-receipt preferences, pending `CPCTV001` kind 7 | yes, own devices only |
 
-[^profile-publish]: The [native codec](../../native/crypto_core/src/profile.rs) encodes and decodes `CPCTV001` kind 5. Its [fixtures](../../native/crypto_core/vectors/profile-v1.json) cover own-device, direct and group scopes. The [distribution adapter](../../lib/features/contacts/infrastructure/pairwise_profile_key_distribution_adapter.dart) queues own-device grants before direct and shared-roster grants. Inbound admission remains pending.
+[^profile-publish]: The [native codec](../../native/crypto_core/src/profile.rs) encodes and decodes `CPCTV001` kind 5. Its [fixtures](../../native/crypto_core/vectors/profile-v1.json) cover own-device, direct and group scopes. The [distribution adapter](../../lib/features/contacts/infrastructure/pairwise_profile_key_distribution_adapter.dart) queues own-device grants before direct and shared-roster grants, and the opaque inspector + post-inbox pipeline ([`ProfilePostInboxWork`](../../lib/features/synchronization/infrastructure/profile_post_inbox_work.dart)) admit inbound keys, rotate on revocation, converge on §7.5 conflicts, and refresh authenticated profiles.
 
 Unknown kinds are stored as unsupported encrypted events, bounded in size, and never
 partially interpreted.

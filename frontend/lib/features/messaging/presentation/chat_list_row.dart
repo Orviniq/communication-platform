@@ -47,6 +47,8 @@ List<ChatListItemViewModel> chatListItems(
     },
     peerAvatarSeed: (id) {
       final contact = contactById[id.toLowerCase()];
+      final seed = contact?.authenticatedAvatarSeed;
+      if (seed != null) return seed;
       final name = contact?.presentationName ?? '';
       return name.isEmpty ? groupAvatarSeed(id) : null;
     },

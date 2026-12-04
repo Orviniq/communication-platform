@@ -204,7 +204,7 @@ void main() {
         'stored only on this phone',
         'never restores messages',
         'the same encryption as direct messages',
-        'not built yet',
+        'file sharing in group chats are unavailable',
         'already trust each other',
       ]) {
         expect(

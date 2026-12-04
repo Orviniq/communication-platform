@@ -52,6 +52,22 @@ final class AuthenticatedProfile {
   final int avatarSeed;
   final int version;
   final String authorDeviceId;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AuthenticatedProfile &&
+          displayName == other.displayName &&
+          avatarSeed == other.avatarSeed &&
+          version == other.version &&
+          authorDeviceId == other.authorDeviceId;
+
+  @override
+  int get hashCode =>
+      Object.hash(displayName, avatarSeed, version, authorDeviceId);
+
+  @override
+  String toString() => 'AuthenticatedProfile(<redacted>)';
 }
 
 enum DirectConversationTrustState {
@@ -393,7 +409,7 @@ final class ContactProjection {
   bool get canInvite => isSavedContact && isVerified && !isBlocked;
 
   bool get canUseAuthenticatedProfile =>
-      isVerified && authenticatedProfile != null;
+      isVerified && !isBlocked && authenticatedProfile != null;
 
   String get presentationName =>
       canUseAuthenticatedProfile ? authenticatedProfile!.displayName : username;
