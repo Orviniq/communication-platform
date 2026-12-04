@@ -294,6 +294,7 @@ final class PairwiseReceiveCommit {
     this.deviceControlEvent,
     this.contactControl,
     this.contactControlPlan,
+    this.profilePublishPlan,
     this.discardOpenedPayload = false,
     List<ApplicationEventCommit> historyApplicationEvents = const [],
   }) : replayMarker = Uint8List.fromList(replayMarker),
@@ -324,6 +325,7 @@ final class PairwiseReceiveCommit {
   final DeviceControlEvent? deviceControlEvent;
   final ContactControlPayload? contactControl;
   final ContactControlCommitPlan? contactControlPlan;
+  final ProfilePublishCommitPlan? profilePublishPlan;
   final bool discardOpenedPayload;
   final List<ApplicationEventCommit> historyApplicationEvents;
 }

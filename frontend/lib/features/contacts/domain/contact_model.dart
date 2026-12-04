@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 
 enum ContactTrustState {
   unverified,
@@ -34,8 +35,9 @@ final class ProfileDraft {
   final String displayName;
   final int avatarSeed;
 
-  bool get isValid =>
-      displayName.trim().isNotEmpty && displayName.trim().length <= 64;
+  String get trimmedName => ProfileProtocolV1.trimName(displayName);
+
+  bool get isValid => ProfileProtocolV1.validContent(trimmedName, avatarSeed);
 }
 
 final class AuthenticatedProfile {
@@ -50,6 +52,22 @@ final class AuthenticatedProfile {
   final int avatarSeed;
   final int version;
   final String authorDeviceId;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AuthenticatedProfile &&
+          displayName == other.displayName &&
+          avatarSeed == other.avatarSeed &&
+          version == other.version &&
+          authorDeviceId == other.authorDeviceId;
+
+  @override
+  int get hashCode =>
+      Object.hash(displayName, avatarSeed, version, authorDeviceId);
+
+  @override
+  String toString() => 'AuthenticatedProfile(<redacted>)';
 }
 
 enum DirectConversationTrustState {
@@ -391,7 +409,7 @@ final class ContactProjection {
   bool get canInvite => isSavedContact && isVerified && !isBlocked;
 
   bool get canUseAuthenticatedProfile =>
-      isVerified && authenticatedProfile != null;
+      isVerified && !isBlocked && authenticatedProfile != null;
 
   String get presentationName =>
       canUseAuthenticatedProfile ? authenticatedProfile!.displayName : username;
@@ -525,12 +543,14 @@ final class OpenedProfile {
     required this.authorUserId,
     required this.authorDeviceId,
     required this.revision,
+    this.recordHash,
   });
 
   final ProfileDraft draft;
   final String authorUserId;
   final String authorDeviceId;
   final int revision;
+  final Uint8List? recordHash;
 }
 
 /// What `GET /api/v1/users/{user_id}/identity` answered.

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
@@ -23,11 +24,12 @@ final class DevelopmentFakeProfileProtection implements ProfileProtectionPort {
   bool get isProductionReady => false;
 
   @override
-  Future<Result<(ProfileCiphertext, ProfileKeyMaterial)>> seal({
+  Future<Result<(ProfileCiphertext, ProfileKeyMaterial, Uint8List)>> seal({
     required ProfileDraft profile,
     required String authorUserId,
     required String authorDeviceId,
     required int revision,
+    Uint8List? previousHash,
   }) async {
     if (!profile.isValid || revision <= 0) {
       return const Result.failure(
@@ -38,7 +40,7 @@ final class DevelopmentFakeProfileProtection implements ProfileProtectionPort {
       utf8.encode(
         jsonEncode({
           'format': 1,
-          'display_name': profile.displayName.trim(),
+          'display_name': profile.trimmedName,
           'avatar_seed': profile.avatarSeed,
           'author_user_id': authorUserId,
           'author_device_id': authorDeviceId,
@@ -74,12 +76,15 @@ final class DevelopmentFakeProfileProtection implements ProfileProtectionPort {
     return Result.success((
       ProfileCiphertext(blob: blob, version: revision),
       ProfileKeyMaterial(key),
+      Uint8List(32),
     ));
   }
 
   @override
   Future<Result<OpenedProfile>> open({
     required ProfileCiphertext ciphertext,
+    required String ownerUserId,
+    required List<ProfileSigner> liveSigners,
     required ProfileKeyMaterial key,
   }) async {
     try {
@@ -172,6 +177,8 @@ final class DevelopmentFakeProfileKeyDistribution
     required String ownerUserId,
     required int profileVersion,
     required ProfileKeyMaterial key,
+    required ProfileDraft draft,
+    required Uint8List recordHash,
   }) async {
     _keys['$ownerUserId:$profileVersion'] = ProfileKeyMaterial(key.bytes);
     return const Result.success(null);
@@ -201,15 +208,18 @@ final class UnsupportedProfileProtection implements ProfileProtectionPort {
   @override
   Future<Result<OpenedProfile>> open({
     required ProfileCiphertext ciphertext,
+    required String ownerUserId,
+    required List<ProfileSigner> liveSigners,
     required ProfileKeyMaterial key,
   }) => _blocked();
 
   @override
-  Future<Result<(ProfileCiphertext, ProfileKeyMaterial)>> seal({
+  Future<Result<(ProfileCiphertext, ProfileKeyMaterial, Uint8List)>> seal({
     required ProfileDraft profile,
     required String authorUserId,
     required String authorDeviceId,
     required int revision,
+    Uint8List? previousHash,
   }) => _blocked();
 
   Future<Result<T>> _blocked<T>() async => const Result.failure(
@@ -229,6 +239,8 @@ final class UnsupportedProfileKeyDistribution
     required String ownerUserId,
     required int profileVersion,
     required ProfileKeyMaterial key,
+    required ProfileDraft draft,
+    required Uint8List recordHash,
   }) => _blocked();
 
   @override

@@ -368,6 +368,7 @@ class VoiceInvitePicker extends StatelessWidget {
             secondary: VoiceAvatar(
               name: candidate.name,
               seed: candidate.userId,
+              avatarSeed: candidate.avatarSeed,
               radius: 20,
             ),
             title: VoiceUserText(candidate.name, maxLines: 2),

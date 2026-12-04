@@ -164,6 +164,7 @@ class _GroupInfoViewState extends State<GroupInfoView> {
             _MemberRow(
               member: member,
               name: widget.memberNames.labelOf(member.userId, strings),
+              avatarSeed: widget.memberNames.avatarSeedOf(member.userId),
               verified: widget.memberNames.isVerified(member.userId),
               onTap: () => _showMember(member),
             ),
@@ -399,12 +400,14 @@ class _MemberRow extends StatelessWidget {
     required this.name,
     required this.verified,
     required this.onTap,
+    this.avatarSeed,
   });
 
   final GroupMember member;
 
   /// What this phone calls the member: never blank, never the user id.
   final String name;
+  final int? avatarSeed;
 
   /// This phone's trust state of the member, not the group's.
   final bool verified;
@@ -422,7 +425,7 @@ class _MemberRow extends StatelessWidget {
         leading: ContactAvatar(
           username: name,
           semanticLabel: name,
-          authenticatedSeed: groupAvatarSeed(member.userId),
+          authenticatedSeed: avatarSeed ?? groupAvatarSeed(member.userId),
         ),
         title: Text(name),
         subtitle: verified ? Text(strings.groupVerifiedMember) : null,

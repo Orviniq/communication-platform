@@ -22,6 +22,8 @@ import 'package:communication_platform/shared/infrastructure/crypto/native/pairw
 import 'package:communication_platform/shared/infrastructure/crypto/native/pairwise_session_crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../features/contacts/infrastructure/profile_adapter_cases.dart';
+
 Uint8List _hex(String hex) => Uint8List.fromList([
   for (var i = 0; i < hex.length; i += 2)
     int.parse(hex.substring(i, i + 2), radix: 16),
@@ -83,6 +85,13 @@ void main() {
     inputs = (fixture['inputs'] as Map<String, dynamic>).cast<String, String>();
   });
   tearDownAll(() => runtime.close());
+  group('profile adapters', () {
+    registerProfileAdapterTests(
+      () => runtime,
+      (owner) =>
+          DeviceKeyPackage.fromNative(enrollment.prepareDevice(owner).bytes!),
+    );
+  });
 
   test('section 6.6 wire vectors decode and encode through FFI', () async {
     Uint8List input(String key) => _hex(inputs[key]!);

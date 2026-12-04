@@ -214,6 +214,7 @@ class _VoiceRoomInfoViewState extends State<VoiceRoomInfoView> {
               _MemberRow(
                 userId: userId,
                 name: widget.people.nameOf(userId),
+                avatarSeed: widget.people.avatarSeedOf(userId),
                 verified: widget.people.isVerified(userId),
                 onTap: () => _showMember(userId),
               ),
@@ -510,10 +511,12 @@ class _MemberRow extends StatelessWidget {
     required this.name,
     required this.verified,
     required this.onTap,
+    this.avatarSeed,
   });
 
   final String userId;
   final String name;
+  final int? avatarSeed;
 
   /// Null for this account itself, which has nothing to verify.
   final bool? verified;
@@ -537,7 +540,7 @@ class _MemberRow extends StatelessWidget {
       excludeSemantics: true,
       child: ListTile(
         minTileHeight: AppFocus.minimumTarget,
-        leading: VoiceAvatar(name: name, seed: userId),
+        leading: VoiceAvatar(name: name, seed: userId, avatarSeed: avatarSeed),
         title: VoiceUserText(name, maxLines: 2),
         subtitle: verified == null
             ? null

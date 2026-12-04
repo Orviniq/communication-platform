@@ -21,6 +21,7 @@ final class CreateRoom {
     required this.identity,
     required this.clock,
     this.stateMachine = const RoomControlStateMachine(),
+    this.onMembersAdded,
   });
 
   final RoomRepositoryPort repository;
@@ -28,6 +29,7 @@ final class CreateRoom {
   final RoomIdentityPort identity;
   final TimeSource clock;
   final RoomControlStateMachine stateMachine;
+  final Future<void> Function(Iterable<String> userIds)? onMembersAdded;
 
   /// [memberUserIds] are the accounts invited besides this one.
   Future<Result<RoomState>> call({
@@ -86,7 +88,7 @@ final class CreateRoom {
         ValidationFailure(ValidationFailureKind.invalidInput),
       );
     }
-    return _signApplyAndCommit(
+    final committed = await _signApplyAndCommit(
       repository: repository,
       crypto: crypto,
       stateMachine: stateMachine,
@@ -94,6 +96,19 @@ final class CreateRoom {
       event: event,
       localUserId: currentUserId,
     );
+    if (committed case Success(
+      :final value,
+    ) when value.lifecycle == RoomLifecycle.active) {
+      try {
+        await onMembersAdded?.call([
+          for (final member in value.activeMembers)
+            if (member.userId != currentUserId.toLowerCase()) member.userId,
+        ]);
+      } on Object {
+        // Room grant reconciliation runs in sync post-inbox as backup.
+      }
+    }
+    return committed;
   }
 }
 
@@ -107,6 +122,7 @@ final class MutateRoom {
     required this.identity,
     required this.clock,
     this.stateMachine = const RoomControlStateMachine(),
+    this.onMembersAdded,
   });
 
   final RoomRepositoryPort repository;
@@ -114,6 +130,7 @@ final class MutateRoom {
   final RoomIdentityPort identity;
   final TimeSource clock;
   final RoomControlStateMachine stateMachine;
+  final Future<void> Function(Iterable<String> userIds)? onMembersAdded;
 
   Future<Result<RoomState>> call({
     required String roomId,
@@ -165,7 +182,7 @@ final class MutateRoom {
         ValidationFailure(ValidationFailureKind.invalidInput),
       );
     }
-    return _signApplyAndCommit(
+    final committed = await _signApplyAndCommit(
       repository: repository,
       crypto: crypto,
       stateMachine: stateMachine,
@@ -173,6 +190,20 @@ final class MutateRoom {
       event: event,
       localUserId: actorUserId,
     );
+    if (committed case Success(:final value)
+        when value.lifecycle == RoomLifecycle.active &&
+            operation is AddRoomMembersOperation) {
+      try {
+        await onMembersAdded?.call([
+          for (final userId in operation.userIds)
+            if (userId.toLowerCase() != actorUserId.toLowerCase())
+              userId.toLowerCase(),
+        ]);
+      } on Object {
+        // Room grant reconciliation runs in sync post-inbox as backup.
+      }
+    }
+    return committed;
   }
 
   bool _authorized(

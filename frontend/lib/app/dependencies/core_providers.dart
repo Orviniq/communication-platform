@@ -11,6 +11,7 @@ import 'package:communication_platform/core/application/ports/enrollment_crypto_
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/pairwise_session_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/profile_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
@@ -103,6 +104,13 @@ final deviceControlCryptoProvider = Provider<DeviceControlCryptoPort>((ref) {
   final cryptoCore = ref.watch(cryptoCoreProvider);
   return cryptoCore is DeviceControlCryptoPort
       ? cryptoCore as DeviceControlCryptoPort
+      : const UnsupportedCryptoCore();
+});
+
+final profileCryptoProvider = Provider<ProfileCryptoPort>((ref) {
+  final cryptoCore = ref.watch(cryptoCoreProvider);
+  return cryptoCore is ProfileCryptoPort
+      ? cryptoCore as ProfileCryptoPort
       : const UnsupportedCryptoCore();
 });
 

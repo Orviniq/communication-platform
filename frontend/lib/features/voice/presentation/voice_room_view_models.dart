@@ -6,10 +6,12 @@ final class VoiceRoomPerson {
   const VoiceRoomPerson({
     required this.name,
     required this.verified,
+    this.avatarSeed,
     bool? canInvite,
   }) : canInvite = canInvite ?? verified;
 
   final String name;
+  final int? avatarSeed;
   final bool canInvite;
 
   /// Its safety number is verified: the user cross-signed this exact key.
@@ -44,6 +46,7 @@ final class VoiceRoomPeople {
         contact.userId: VoiceRoomPerson(
           name: contact.presentationNameOr(unknownName),
           verified: contact.isVerified,
+          avatarSeed: contact.authenticatedAvatarSeed,
           canInvite: contact.canInvite,
         ),
     },
@@ -57,6 +60,8 @@ final class VoiceRoomPeople {
 
   String nameOf(String userId) =>
       _people[userId.toLowerCase()]?.name ?? unknownName;
+
+  int? avatarSeedOf(String userId) => _people[userId.toLowerCase()]?.avatarSeed;
 
   bool isVerified(String userId) =>
       _people[userId.toLowerCase()]?.verified ?? false;
@@ -72,7 +77,11 @@ final class VoiceRoomPeople {
         if (person.canInvite &&
             userId != currentUserId &&
             !excluded.contains(userId))
-          VoiceInviteCandidate(userId: userId, name: person.name),
+          VoiceInviteCandidate(
+            userId: userId,
+            name: person.name,
+            avatarSeed: person.avatarSeed,
+          ),
     ]..sort(
       (left, right) =>
           left.name.toLowerCase().compareTo(right.name.toLowerCase()),
@@ -82,10 +91,15 @@ final class VoiceRoomPeople {
 
 /// A verified contact a room may invite.
 final class VoiceInviteCandidate {
-  const VoiceInviteCandidate({required this.userId, required this.name});
+  const VoiceInviteCandidate({
+    required this.userId,
+    required this.name,
+    this.avatarSeed,
+  });
 
   final String userId;
   final String name;
+  final int? avatarSeed;
 }
 
 /// What a room's row in the list says about it.

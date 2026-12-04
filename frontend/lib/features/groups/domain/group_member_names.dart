@@ -5,7 +5,11 @@
 /// event carries a user id and a role, and the name of a member is each
 /// device's own view of that user.
 final class GroupMemberName {
-  const GroupMemberName({required this.name, required this.verified});
+  const GroupMemberName({
+    required this.name,
+    required this.verified,
+    this.avatarSeed,
+  });
 
   /// The display name of a verified contact, else the directory username.
   /// Never empty.
@@ -15,14 +19,18 @@ final class GroupMemberName {
   /// and not something the group says.
   final bool verified;
 
+  /// Authenticated avatar seed when verified and published, else null.
+  final int? avatarSeed;
+
   @override
   bool operator ==(Object other) =>
       other is GroupMemberName &&
       other.name == name &&
-      other.verified == verified;
+      other.verified == verified &&
+      other.avatarSeed == avatarSeed;
 
   @override
-  int get hashCode => Object.hash(name, verified);
+  int get hashCode => Object.hash(name, verified, avatarSeed);
 }
 
 /// The names this device holds for a set of group members, by user id.
@@ -42,6 +50,9 @@ final class GroupMemberNames {
 
   /// The name of [userId], or null when this device holds none.
   String? nameOf(String userId) => _entries[userId.toLowerCase()]?.name;
+
+  int? avatarSeedOf(String userId) =>
+      _entries[userId.toLowerCase()]?.avatarSeed;
 
   bool isVerified(String userId) =>
       _entries[userId.toLowerCase()]?.verified ?? false;

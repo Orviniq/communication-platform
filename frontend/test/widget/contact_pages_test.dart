@@ -7,13 +7,17 @@ import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_theme.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
+import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
+import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/application/contact_services.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/infrastructure/fake_profile_ports.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_profile_page.dart';
 import 'package:communication_platform/features/contacts/presentation/contacts_new_page.dart';
@@ -800,7 +804,11 @@ void main() {
   testWidgets('the development stand-in keeps its own distinct wording', (
     tester,
   ) async {
-    await _pump(tester, const EditProfilePage());
+    await _pump(
+      tester,
+      const EditProfilePage(),
+      publishing: ProfilePublishing.developmentStandIn,
+    );
 
     expect(
       find.byKey(const ValueKey('development-profile-transport-warning')),
@@ -813,21 +821,225 @@ void main() {
   });
 
   test('publishing support is read from the composed adapters', () {
-    ProfilePublishing publishingIn(AppEnvironment environment) {
+    expect(
+      ProfilePublishing.fromPorts(
+        const _ReadyProtection(),
+        const _ReadyDistribution(),
+      ),
+      ProfilePublishing.available,
+    );
+    expect(
+      ProfilePublishing.fromPorts(
+        DevelopmentFakeProfileProtection(),
+        DevelopmentFakeProfileKeyDistribution(),
+      ),
+      ProfilePublishing.developmentStandIn,
+    );
+    expect(
+      ProfilePublishing.fromPorts(
+        const _UnusedProtection(),
+        const _UnusedDistribution(),
+      ),
+      ProfilePublishing.notBuilt,
+    );
+
+    for (final environment in AppEnvironment.values) {
       final container = ProviderContainer(
         overrides: [appEnvironmentProvider.overrideWithValue(environment)],
       );
       addTearDown(container.dispose);
-      return container.read(profilePublishingProvider);
+      expect(
+        container.read(profilePublishingProvider),
+        ProfilePublishing.notBuilt,
+      );
     }
-
-    expect(
-      publishingIn(AppEnvironment.development),
-      ProfilePublishing.developmentStandIn,
-    );
-    expect(publishingIn(AppEnvironment.production), ProfilePublishing.notBuilt);
     expect(ProfilePublishing.notBuilt.canPublish, isFalse);
   });
+
+  testWidgets(
+    'EditProfilePage pre-loads own profile, preserves unsaved edits across '
+    'stream updates, validates, and publishes when available',
+    (tester) async {
+      final local = _RecordingProfileLocal();
+      final remote = _RecordingProfileRemote();
+      final service = ProfileService(
+        remote: remote,
+        local: local,
+        authentication: const _UnusedAuthentication(),
+        protection: _ReadyProfileProtection(DevelopmentFakeProfileProtection()),
+        keyDistribution: _ReadyProfileKeyDistribution(
+          DevelopmentFakeProfileKeyDistribution(),
+        ),
+      );
+      final streamController =
+          StreamController<AuthenticatedProfile?>.broadcast();
+      addTearDown(streamController.close);
+
+      await _pump(
+        tester,
+        EditProfilePage(
+          service: service,
+          initialProfile: const AuthenticatedProfile(
+            displayName: 'Samira',
+            avatarSeed: 2,
+            version: 1,
+            authorDeviceId: _selfDeviceId,
+          ),
+        ),
+        ownProfileStream: streamController.stream,
+      );
+
+      expect(
+        find.byKey(const ValueKey('development-profile-transport-warning')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('profile-not-built-notice')),
+        findsNothing,
+      );
+      expect(find.text('Samira'), findsOneWidget);
+
+      // Simulate an external stream update arriving after initial hydration while
+      // user begins editing: unsaved display name and avatar selection must stay.
+      await tester.enterText(find.byType(TextField), '   ');
+      await tester.tap(find.byKey(const ValueKey('profile-avatar-5')));
+      streamController.add(
+        const AuthenticatedProfile(
+          displayName: 'RemoteOverwrite',
+          avatarSeed: 0,
+          version: 2,
+          authorDeviceId: _selfDeviceId,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('RemoteOverwrite'), findsNothing);
+
+      // Whitespace-only input fails validation and does not publish.
+      await tester.ensureVisible(find.byKey(const ValueKey('profile-save')));
+      await tester.tap(find.byKey(const ValueKey('profile-save')));
+      await tester.pumpAndSettle();
+      expect(remote.published, isEmpty);
+
+      // Valid display name publishes selected avatar seed + trimmed name.
+      await tester.enterText(find.byType(TextField), 'Samira Karimi');
+      await tester.ensureVisible(find.byKey(const ValueKey('profile-save')));
+      await tester.tap(find.byKey(const ValueKey('profile-save')));
+      await tester.pumpAndSettle();
+      expect(remote.published, hasLength(1));
+      expect(local.writtenProfiles[_selfUserId]?.displayName, 'Samira Karimi');
+      expect(local.writtenProfiles[_selfUserId]?.avatarSeed, 5);
+    },
+  );
+
+  testWidgets(
+    'EditProfilePage enforces max display name length in Persian RTL',
+    (tester) async {
+      final service = ProfileService(
+        remote: _RecordingProfileRemote(),
+        local: _RecordingProfileLocal(),
+        authentication: const _UnusedAuthentication(),
+        protection: _ReadyProfileProtection(DevelopmentFakeProfileProtection()),
+        keyDistribution: _ReadyProfileKeyDistribution(
+          DevelopmentFakeProfileKeyDistribution(),
+        ),
+      );
+      await _pump(
+        tester,
+        EditProfilePage(service: service),
+        locale: const Locale('fa'),
+      );
+      final strings = AppLocalizations.of(
+        tester.element(find.byType(EditProfilePage)),
+      );
+
+      await tester.enterText(
+        find.byType(TextField),
+        List<String>.filled(65, 'س').join(),
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byType(TextField))
+            .controller
+            ?.text
+            .length,
+        64,
+      );
+
+      await tester.enterText(find.byType(TextField), '   ');
+      await tester.ensureVisible(find.byKey(const ValueKey('profile-save')));
+      await tester.tap(find.byKey(const ValueKey('profile-save')));
+      await tester.pumpAndSettle();
+
+      expect(find.text(strings.profileInvalidName), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ContactProfilePage renders authenticated profile only for verified '
+    'non-blocked peers',
+    (tester) async {
+      const profile = AuthenticatedProfile(
+        displayName: 'Parisa Nouri',
+        avatarSeed: 4,
+        version: 1,
+        authorDeviceId: 'dev-1',
+      );
+
+      await _pump(
+        tester,
+        const ContactProfilePage(
+          userId: _peerId,
+          contact: ContactProjection(
+            userId: _peerId,
+            username: 'parisa_u',
+            trustState: ContactTrustState.verified,
+            authenticatedProfile: profile,
+          ),
+        ),
+      );
+      expect(find.text('Parisa Nouri'), findsOneWidget);
+      expect(find.textContaining('@parisa_u'), findsOneWidget);
+      expect(
+        tester
+            .widget<ContactAvatar>(find.byType(ContactAvatar).first)
+            .authenticatedSeed,
+        4,
+      );
+
+      // Unverified peer must never show authenticated profile name or seed.
+      await _pump(
+        tester,
+        const ContactProfilePage(
+          userId: _peerId,
+          contact: ContactProjection(
+            userId: _peerId,
+            username: 'parisa_u',
+            trustState: ContactTrustState.unverified,
+            authenticatedProfile: profile,
+          ),
+        ),
+      );
+      expect(find.text('Parisa Nouri'), findsNothing);
+      expect(find.text('parisa_u'), findsWidgets);
+
+      // Blocked peer must also suppress authenticated profile name and seed.
+      await _pump(
+        tester,
+        const ContactProfilePage(
+          userId: _peerId,
+          contact: ContactProjection(
+            userId: _peerId,
+            username: 'parisa_u',
+            trustState: ContactTrustState.verified,
+            isBlocked: true,
+            authenticatedProfile: profile,
+          ),
+        ),
+      );
+      expect(find.text('Parisa Nouri'), findsNothing);
+    },
+  );
 }
 
 Future<void> _pump(
@@ -837,11 +1049,32 @@ Future<void> _pump(
   double textScale = 1,
   ContactManagementService? contactManagement,
   AppEnvironment environment = AppEnvironment.development,
+  ProfilePublishing? publishing,
+  Stream<AuthenticatedProfile?>? ownProfileStream,
 }) async {
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         appEnvironmentProvider.overrideWithValue(environment),
+        if (publishing == ProfilePublishing.developmentStandIn) ...[
+          profileProtectionProvider.overrideWith(
+            (ref) => Future<ProfileProtectionPort>.value(
+              DevelopmentFakeProfileProtection(),
+            ),
+          ),
+          profileKeyDistributionProvider.overrideWith(
+            (ref) => Future<ProfileKeyDistributionPort>.value(
+              DevelopmentFakeProfileKeyDistribution(),
+            ),
+          ),
+          profilePublishingProvider.overrideWithValue(
+            ProfilePublishing.developmentStandIn,
+          ),
+        ],
+        if (ownProfileStream != null)
+          ownAuthenticatedProfileProvider.overrideWith(
+            (ref) => ownProfileStream,
+          ),
         if (contactManagement != null) ...[
           sessionContactManagementProvider.overrideWith(
             (ref) => contactManagement,
@@ -1090,4 +1323,151 @@ final class _UnusedDistribution implements ProfileKeyDistributionPort {
 
   @override
   Never noSuchMethod(Invocation invocation) => throw StateError('unused');
+}
+
+final class _ReadyProtection extends _UnusedProtection {
+  const _ReadyProtection();
+
+  @override
+  bool get isProductionReady => true;
+}
+
+final class _ReadyDistribution extends _UnusedDistribution {
+  const _ReadyDistribution();
+
+  @override
+  bool get isProductionReady => true;
+}
+
+final class _ReadyProfileProtection implements ProfileProtectionPort {
+  const _ReadyProfileProtection(this._inner);
+
+  final ProfileProtectionPort _inner;
+
+  @override
+  bool get isProductionReady => true;
+
+  @override
+  Future<Result<(ProfileCiphertext, ProfileKeyMaterial, Uint8List)>> seal({
+    required ProfileDraft profile,
+    required String authorUserId,
+    required String authorDeviceId,
+    required int revision,
+    Uint8List? previousHash,
+  }) => _inner.seal(
+    profile: profile,
+    authorUserId: authorUserId,
+    authorDeviceId: authorDeviceId,
+    revision: revision,
+    previousHash: previousHash,
+  );
+
+  @override
+  Future<Result<OpenedProfile>> open({
+    required ProfileCiphertext ciphertext,
+    required String ownerUserId,
+    required List<ProfileSigner> liveSigners,
+    required ProfileKeyMaterial key,
+  }) => _inner.open(
+    ciphertext: ciphertext,
+    ownerUserId: ownerUserId,
+    liveSigners: liveSigners,
+    key: key,
+  );
+}
+
+final class _ReadyProfileKeyDistribution implements ProfileKeyDistributionPort {
+  const _ReadyProfileKeyDistribution(this._inner);
+
+  final ProfileKeyDistributionPort _inner;
+
+  @override
+  bool get isProductionReady => true;
+
+  @override
+  Future<Result<void>> publish({
+    required String ownerUserId,
+    required int profileVersion,
+    required ProfileKeyMaterial key,
+    required ProfileDraft draft,
+    required Uint8List recordHash,
+  }) => _inner.publish(
+    ownerUserId: ownerUserId,
+    profileVersion: profileVersion,
+    key: key,
+    draft: draft,
+    recordHash: recordHash,
+  );
+
+  @override
+  Future<Result<ProfileKeyMaterial?>> receive({
+    required String ownerUserId,
+    required int profileVersion,
+  }) =>
+      _inner.receive(ownerUserId: ownerUserId, profileVersion: profileVersion);
+}
+
+final class _RecordingProfileRemote implements ProfileRemotePort {
+  final published = <ProfileCiphertext>[];
+
+  @override
+  Future<Result<ProfileCiphertext?>> fetchOwnProfile() async =>
+      const Result.success(null);
+
+  @override
+  Future<Result<ProfileCiphertext?>> fetchProfile({
+    required String userId,
+  }) async => const Result.success(null);
+
+  @override
+  Future<Result<void>> publishOwnProfile(ProfileCiphertext profile) async {
+    published.add(profile);
+    return const Result.success(null);
+  }
+}
+
+const _selfUserId = '10000000-0000-4000-8000-000000000001';
+const _selfDeviceId = '10000000-0000-4000-8000-000000000002';
+
+final class _RecordingProfileLocal extends _UnusedLocal {
+  final writtenProfiles = <String, AuthenticatedProfile?>{};
+
+  @override
+  Future<Result<LocalAccountIdentity>> readLocalIdentity() async {
+    final compact = _selfUserId.replaceAll('-', '');
+    final identityPackage = BytesBuilder(copy: false)
+      ..add('CPIDV001'.codeUnits)
+      ..addByte(0)
+      ..add([
+        for (var index = 0; index < compact.length; index += 2)
+          int.parse(compact.substring(index, index + 2), radix: 16),
+      ])
+      ..add(Uint8List(32))
+      ..add(Uint8List(32))
+      ..add(Uint8List(32))
+      ..add(Uint8List(64))
+      ..add([0, 0])
+      ..add([0, 0, 0, 0])
+      ..add(Uint8List(96));
+    return Result.success(
+      LocalAccountIdentity(
+        userId: _selfUserId,
+        deviceId: _selfDeviceId,
+        username: 'samira_u',
+        identityPackage: IdentityKeyPackage.fromNative(
+          identityPackage.toBytes(),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Future<Result<void>> writeProfile(
+    String userId,
+    ProfileCiphertext ciphertext,
+    AuthenticatedProfile? authenticated,
+  ) async {
+    writtenProfiles[userId] = authenticated;
+    return const Result.success(null);
+  }
 }

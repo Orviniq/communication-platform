@@ -11,6 +11,8 @@ import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
 import 'package:communication_platform/features/devices/application/rotate_recovery_secret.dart';
 import 'package:communication_platform/features/devices/presentation/sensitive_screen_control.dart';
 import 'package:communication_platform/features/diagnostics/domain/diagnostics_report.dart';
@@ -101,6 +103,30 @@ void main() {
       expect(find.byKey(const ValueKey('settings-log-out')), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'displays authenticated own profile name and avatar beside username in '
+      'Persian RTL at 200% text scale',
+      (tester) async {
+        await _pump(
+          tester,
+          const SettingsPage(),
+          locale: const Locale('fa'),
+          textScale: 2,
+          signedIn: true,
+          ownProfile: const AuthenticatedProfile(
+            displayName: 'سمیرا کریمی',
+            avatarSeed: 5,
+            version: 1,
+            authorDeviceId: 'dev-1',
+          ),
+        );
+
+        expect(find.text('سمیرا کریمی'), findsOneWidget);
+        expect(find.byType(ContactAvatar), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('Discoverability', () {
@@ -491,7 +517,7 @@ void main() {
       expect(find.byKey(const ValueKey('about-version')), findsOneWidget);
       expect(find.text('0.1.0+1'), findsOneWidget);
       expect(find.byKey(const ValueKey('about-disclosure')), findsOneWidget);
-      expect(find.text('11'), findsOneWidget);
+      expect(find.text('12'), findsOneWidget);
       // The build is named once, in the reviewed title, and the flavor
       // identifier never reaches a user: `PRODUCTION` beneath that title would
       // be a second name for one artifact. Nor does production carry a
@@ -636,6 +662,7 @@ Future<ProviderContainer> _pump(
   RotateRecoverySecret? rotate,
   DiagnosticsReport? report,
   AccountDiscoverabilityRemotePort? discoverability,
+  AuthenticatedProfile? ownProfile,
 }) async {
   final harness = signedIn ? AuthenticationHarness() : null;
   if (harness != null) {
@@ -646,6 +673,10 @@ Future<ProviderContainer> _pump(
       appEnvironmentProvider.overrideWithValue(environment),
       if (signedIn)
         authenticationUseCasesProvider.overrideWithValue(harness!.useCases),
+      if (ownProfile != null)
+        ownAuthenticatedProfileProvider.overrideWith(
+          (ref) => Stream<AuthenticatedProfile?>.value(ownProfile),
+        ),
       if (appearance != null)
         appearancePreferencesProvider.overrideWith(appearance),
       if (rotate != null)

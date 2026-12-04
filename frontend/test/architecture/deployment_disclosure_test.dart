@@ -86,7 +86,7 @@ void main() {
   test('the disclosure revision moves whenever the disclosure moves', () {
     // ADR-045 rejects periodic re-consent - repetition of an unchanged warning
     // measurably destroys it - and makes re-consent content-triggered instead.
-    expect(DeploymentDisclosure.distributed.revision, 11);
+    expect(DeploymentDisclosure.distributed.revision, 12);
 
     final english = _catalogue('lib/l10n/app_en.arb');
 
@@ -164,9 +164,8 @@ void main() {
     );
     expect(
       english['disclosureUnbuiltSurfaces'],
-      'Some things you can see are not built yet: group chats cannot send '
-      'files, and the display name and photo you choose are not published — '
-      'other people see the username you registered with.',
+      'You can share a display name and choose an avatar style. '
+      'Profile photos and file sharing in group chats are unavailable.',
     );
     expect(
       english['disclosureIntendedUse'],
@@ -401,13 +400,16 @@ void main() {
       isNot(contains('search')),
       reason: 'the artifact searches; the claim was the thing that was wrong',
     );
-    // Voice rooms are built since phase 6 and attachments work in a direct
-    // chat and in Saved Messages (ADR-089), so neither may be named as unbuilt.
-    // What revision 10 still names, a group's missing attachments and the
-    // unpublished profile, must still be unbuilt.
+    // Voice rooms are built since phase 6, attachments work in a direct chat
+    // and in Saved Messages (ADR-089), and profiles (display name and avatar
+    // style) publish over pairwise sessions (ADR-107). Neither voice rooms,
+    // direct attachments, nor profiles may be named as unbuilt. What revision
+    // 12 still names — profile photos and file sharing in group chats — must
+    // still be unbuilt.
     expect(unbuilt.toLowerCase(), isNot(contains('voice')));
     expect(unbuilt, isNot(contains('file attachments')));
-    expect(unbuilt, contains('group chats cannot send files'));
+    expect(unbuilt, isNot(contains('are not published')));
+    expect(unbuilt, contains('file sharing in group chats are unavailable'));
     expect(
       File(
         'lib/features/voice/presentation/voice_rooms_page.dart',
@@ -439,8 +441,8 @@ void main() {
       File(
         'lib/features/contacts/presentation/edit_profile_page.dart',
       ).readAsStringSync(),
-      contains('profileNotBuiltNotice'),
-      reason: 'the profile is still not published',
+      contains('ProfilePublishing.'),
+      reason: 'the edit profile screen gates on ProfilePublishing capability',
     );
   });
 
@@ -522,15 +524,26 @@ void main() {
     const disclosure = DeploymentDisclosure.distributed;
 
     test('a current reader is asked nothing', () {
-      expect(disclosure.requiresReacknowledgement(11), isFalse);
-      expect(disclosure.changedSince(11), isEmpty);
+      expect(disclosure.requiresReacknowledgement(12), isFalse);
+      expect(disclosure.changedSince(12), isEmpty);
     });
 
-    test('a reader from revision 10 sees the online status point alone', () {
-      // Revision 11 added the one point: a peer can now see when the user is
-      // online and typing (ADR-098 D10). Nothing else moved.
+    test('a reader from revision 11 sees the surface point alone', () {
+      // Revision 12 moved the unbuilt surfaces point when profile publishing
+      // shipped (ADR-107). Nothing else moved.
+      expect(disclosure.requiresReacknowledgement(11), isTrue);
+      expect(disclosure.changedSince(11), {DisclosurePoint.unbuiltSurfaces});
+    });
+
+    test('a reader from revision 10 sees the online status and surface '
+        'points', () {
+      // Revision 11 added onlineStatus and revision 12 updated
+      // unbuiltSurfaces.
       expect(disclosure.requiresReacknowledgement(10), isTrue);
-      expect(disclosure.changedSince(10), {DisclosurePoint.onlineStatus});
+      expect(disclosure.changedSince(10), {
+        DisclosurePoint.onlineStatus,
+        DisclosurePoint.unbuiltSurfaces,
+      });
     });
 
     test('a reader from revision 9 sees the delivery and surface points', () {

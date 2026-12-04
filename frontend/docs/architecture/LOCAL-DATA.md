@@ -5,7 +5,7 @@
 Drift is the durable source of truth. REST, WebSocket, user commands, crypto results, and
 background work may modify durable UI-visible state only through repositories that execute
 Drift transactions. Riverpod observes database queries and exposes immutable projections.
-The current database schema is [28](#schema-28). See [sync ownership](SYNC.md#composition-and-ownership)
+The current database schema is [29](#schema-29). See [sync ownership](SYNC.md#composition-and-ownership)
 for the activity and headless isolates that use this store.
 
 ## Storage classes
@@ -47,6 +47,8 @@ Names are conceptual; migrations may refine physical layout without changing own
 | `peer_verification_claims` | Latest signed verification notice (`CPCTV001` kind `3`) received from or forwarded for a peer, keyed by peer user id |
 | `carried_over_confirmations` | Pre-upgrade mutual verification anchors (`CPCTV001` kind `6`) linking verified peer and own master keys, keyed by peer user id |
 | `peer_notice_states` | Per-peer UTC daily quota day and advisory `CPCTV001` kind `4` protocol version, keyed by peer user id |
+| `profile_keys` | Highest admitted 32-byte key and version per owner. The own key also tracks routes already queued for that version so a new contact or roster member can receive it after restart |
+| `own_profile_states` | Confirmed own revision, signed-record hash, display name and avatar, daily convergence count and pending rotation target |
 | `profiles` | Encrypted/decrypted profile cache, version, verification state |
 | `devices` | Own and peer public bundles, ETags, labels, revocation state |
 | `device_log` | Verified signed hash-chain records, last head/hash, fork state, gossip state |
@@ -511,3 +513,7 @@ loads it first. No separate
 index structure is built: it would hold a second copy of every message body, enlarge what
 a wipe has to reach, and buy nothing at this scale ([ADR-057](decisions/057-measured-settings.md)). If a browser target is approved, it must index decrypted session content in memory. Search input and results
 never leave the device. Each surface states its own scope.
+
+### Schema 29
+
+The migration creates `profile_keys` and `own_profile_states` in the account database, and rebuilds `profiles` without a foreign key to `users` so authenticated co-member profiles can live independently of saved contact rows while clearing legacy unauthenticated rows. Both new tables start empty on upgrade, and existing logout/revocation wipes cover them. Reopening a database stamped back to version 28 preserves existing keys, the own head and rotation progress.

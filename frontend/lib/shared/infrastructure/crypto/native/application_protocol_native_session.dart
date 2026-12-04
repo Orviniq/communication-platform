@@ -11,7 +11,7 @@ final class ApplicationProtocolNativeSession {
   final ApplicationProtocolNativeApi api;
 
   static bool supportsOperation(int operation) =>
-      (operation >= 1 && operation <= 9) || operation == 14 || operation == 15;
+      operation >= 1 && operation <= 15;
 
   Result<Uint8List> operation(int operation, Uint8List input) {
     if (!supportsOperation(operation) || input.length > 262144) {

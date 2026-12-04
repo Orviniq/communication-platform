@@ -82,7 +82,10 @@ final class PairwiseFanoutCoordinator {
   /// live device of every member in [OwedSendPreparation.audienceUserIds]
   /// gets one copy, in the same commit, under the one event id the message's
   /// transport state is read from.
-  Future<Result<void>> prepareOwedSend(OwedSendPreparation owed) async {
+  Future<Result<void>> prepareOwedSend(
+    OwedSendPreparation owed, {
+    bool includeOwnDevices = true,
+  }) async {
     final audience = owed.audienceUserIds ?? {owed.peerUserId};
     if (!_isUuid(owed.currentUserId) ||
         !_isUuid(owed.currentDeviceId) ||
@@ -121,6 +124,7 @@ final class PairwiseFanoutCoordinator {
       // account's own devices.
       peerUserIds: audience.isEmpty ? {owed.currentUserId} : audience,
       openedOpaquePayload: record.openedLocalPayload,
+      includeOwnDevices: includeOwnDevices,
       // A conversation whose only participant is this device resolves to no
       // recipient at all, which is a settled send and not a failed one.
       settleWithoutTargets: true,

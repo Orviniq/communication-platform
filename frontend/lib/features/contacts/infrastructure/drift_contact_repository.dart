@@ -62,6 +62,59 @@ final class DriftContactRepository implements ContactLocalPort {
       .watch()
       .map((rows) => {for (final row in rows) row.userId: row.username});
 
+  /// Watches this account's authenticated published profile, preferring the
+  /// verified projection row (which sibling-device sync also updates) and
+  /// falling back to `own_profile_states` when populated.
+  Stream<AuthenticatedProfile?> watchOwnProfile(String ownUserId) {
+    final normalizedOwn = ownUserId.toLowerCase();
+    return database
+        .customSelect(
+          '''
+SELECT p.profile_ciphertext, p.verification_state,
+       ops.profile_version AS own_version,
+       ops.display_name AS own_display_name,
+       ops.avatar_seed AS own_avatar_seed
+FROM (SELECT 1) AS anchor
+LEFT JOIN profiles p ON LOWER(p.user_id) = ?
+LEFT JOIN own_profile_states ops ON ops.singleton_id = 1
+''',
+          variables: [Variable(normalizedOwn)],
+          readsFrom: {database.profiles, database.ownProfileStates},
+        )
+        .watchSingleOrNull()
+        .map((row) {
+          if (row == null) return null;
+          final profileBytes = row.readNullable<Uint8List>(
+            'profile_ciphertext',
+          );
+          final verificationState = row.readNullable<int>('verification_state');
+          if (profileBytes != null && verificationState == 1) {
+            try {
+              final decoded = _decodeProfile(profileBytes).$2;
+              if (decoded != null) return decoded;
+            } on Object {
+              // Fall through to own_profile_states if stored bytes are invalid.
+            }
+          }
+          final ownName = row.readNullable<String>('own_display_name');
+          final ownSeed = row.readNullable<int>('own_avatar_seed');
+          final ownVersion = row.readNullable<int>('own_version');
+          if (ownName != null &&
+              ownName.isNotEmpty &&
+              ownSeed != null &&
+              ownVersion != null) {
+            return AuthenticatedProfile(
+              displayName: ownName,
+              avatarSeed: ownSeed,
+              version: ownVersion,
+              authorDeviceId: '',
+            );
+          }
+          return null;
+        })
+        .distinct();
+  }
+
   Stream<List<QueryRow>> _watchProjectionRows(
     String peers,
     List<Variable<String>> variables,
@@ -163,6 +216,7 @@ ORDER BY username, peer.user_id
       try {
         profile =
             effectiveTrustState != ContactTrustState.verified ||
+                isBlocked ||
                 profileBytes == null ||
                 profileState != 1
             ? null
@@ -1424,6 +1478,35 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
       for (var index = 0; index < compact.length; index += 2)
         int.parse(compact.substring(index, index + 2), radix: 16),
     ]);
+  }
+
+  @override
+  Future<Result<AuthenticatedProfile?>> retainLiveProfile(
+    String userId,
+    Set<String> liveDeviceIds,
+  ) async {
+    try {
+      return await database.writeTransaction(() async {
+        final query = database.select(database.profiles)
+          ..where((p) => p.userId.equals(userId));
+        final stored = await query.getSingleOrNull();
+        if (stored == null || stored.verificationState != 1) {
+          return const Result.success(null);
+        }
+        final profile = _decodeProfile(stored.profileCiphertext).$2;
+        if (profile != null && liveDeviceIds.contains(profile.authorDeviceId)) {
+          return Result.success(profile);
+        }
+        await (database.update(database.profiles)
+              ..where((p) => p.userId.equals(userId)))
+            .write(const ProfilesCompanion(verificationState: Value(0)));
+        return const Result.success(null);
+      });
+    } on Exception {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
   }
 
   @override

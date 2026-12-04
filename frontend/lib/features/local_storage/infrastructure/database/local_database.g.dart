@@ -3053,6 +3053,950 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
   }
 }
 
+class $ProfileKeysTable extends ProfileKeys
+    with TableInfo<$ProfileKeysTable, ProfileKey> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $ProfileKeysTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _ownerUserIdMeta = const VerificationMeta(
+    'ownerUserId',
+  );
+  @override
+  late final GeneratedColumn<String> ownerUserId = GeneratedColumn<String>(
+    'owner_user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _profileVersionMeta = const VerificationMeta(
+    'profileVersion',
+  );
+  @override
+  late final GeneratedColumn<int> profileVersion = GeneratedColumn<int>(
+    'profile_version',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(profileVersion).isBiggerThanValue(0),
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _keyBytesMeta = const VerificationMeta(
+    'keyBytes',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> keyBytes = GeneratedColumn<Uint8List>(
+    'key_bytes',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _grantedRoutesMeta = const VerificationMeta(
+    'grantedRoutes',
+  );
+  @override
+  late final GeneratedColumn<String> grantedRoutes = GeneratedColumn<String>(
+    'granted_routes',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('{}'),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    ownerUserId,
+    profileVersion,
+    keyBytes,
+    grantedRoutes,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'profile_keys';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<ProfileKey> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('owner_user_id')) {
+      context.handle(
+        _ownerUserIdMeta,
+        ownerUserId.isAcceptableOrUnknown(
+          data['owner_user_id']!,
+          _ownerUserIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_ownerUserIdMeta);
+    }
+    if (data.containsKey('profile_version')) {
+      context.handle(
+        _profileVersionMeta,
+        profileVersion.isAcceptableOrUnknown(
+          data['profile_version']!,
+          _profileVersionMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_profileVersionMeta);
+    }
+    if (data.containsKey('key_bytes')) {
+      context.handle(
+        _keyBytesMeta,
+        keyBytes.isAcceptableOrUnknown(data['key_bytes']!, _keyBytesMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_keyBytesMeta);
+    }
+    if (data.containsKey('granted_routes')) {
+      context.handle(
+        _grantedRoutesMeta,
+        grantedRoutes.isAcceptableOrUnknown(
+          data['granted_routes']!,
+          _grantedRoutesMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {ownerUserId};
+  @override
+  ProfileKey map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return ProfileKey(
+      ownerUserId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}owner_user_id'],
+      )!,
+      profileVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}profile_version'],
+      )!,
+      keyBytes: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}key_bytes'],
+      )!,
+      grantedRoutes: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}granted_routes'],
+      )!,
+    );
+  }
+
+  @override
+  $ProfileKeysTable createAlias(String alias) {
+    return $ProfileKeysTable(attachedDatabase, alias);
+  }
+}
+
+class ProfileKey extends DataClass implements Insertable<ProfileKey> {
+  final String ownerUserId;
+  final int profileVersion;
+  final Uint8List keyBytes;
+
+  /// Used only on the own key. Tying grants to the key allows a sibling to
+  /// share an admitted version before it has fetched the matching profile.
+  final String grantedRoutes;
+  const ProfileKey({
+    required this.ownerUserId,
+    required this.profileVersion,
+    required this.keyBytes,
+    required this.grantedRoutes,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['owner_user_id'] = Variable<String>(ownerUserId);
+    map['profile_version'] = Variable<int>(profileVersion);
+    map['key_bytes'] = Variable<Uint8List>(keyBytes);
+    map['granted_routes'] = Variable<String>(grantedRoutes);
+    return map;
+  }
+
+  ProfileKeysCompanion toCompanion(bool nullToAbsent) {
+    return ProfileKeysCompanion(
+      ownerUserId: Value(ownerUserId),
+      profileVersion: Value(profileVersion),
+      keyBytes: Value(keyBytes),
+      grantedRoutes: Value(grantedRoutes),
+    );
+  }
+
+  factory ProfileKey.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return ProfileKey(
+      ownerUserId: serializer.fromJson<String>(json['ownerUserId']),
+      profileVersion: serializer.fromJson<int>(json['profileVersion']),
+      keyBytes: serializer.fromJson<Uint8List>(json['keyBytes']),
+      grantedRoutes: serializer.fromJson<String>(json['grantedRoutes']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'ownerUserId': serializer.toJson<String>(ownerUserId),
+      'profileVersion': serializer.toJson<int>(profileVersion),
+      'keyBytes': serializer.toJson<Uint8List>(keyBytes),
+      'grantedRoutes': serializer.toJson<String>(grantedRoutes),
+    };
+  }
+
+  ProfileKey copyWith({
+    String? ownerUserId,
+    int? profileVersion,
+    Uint8List? keyBytes,
+    String? grantedRoutes,
+  }) => ProfileKey(
+    ownerUserId: ownerUserId ?? this.ownerUserId,
+    profileVersion: profileVersion ?? this.profileVersion,
+    keyBytes: keyBytes ?? this.keyBytes,
+    grantedRoutes: grantedRoutes ?? this.grantedRoutes,
+  );
+  ProfileKey copyWithCompanion(ProfileKeysCompanion data) {
+    return ProfileKey(
+      ownerUserId: data.ownerUserId.present
+          ? data.ownerUserId.value
+          : this.ownerUserId,
+      profileVersion: data.profileVersion.present
+          ? data.profileVersion.value
+          : this.profileVersion,
+      keyBytes: data.keyBytes.present ? data.keyBytes.value : this.keyBytes,
+      grantedRoutes: data.grantedRoutes.present
+          ? data.grantedRoutes.value
+          : this.grantedRoutes,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ProfileKey(')
+          ..write('ownerUserId: $ownerUserId, ')
+          ..write('profileVersion: $profileVersion, ')
+          ..write('keyBytes: $keyBytes, ')
+          ..write('grantedRoutes: $grantedRoutes')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    ownerUserId,
+    profileVersion,
+    $driftBlobEquality.hash(keyBytes),
+    grantedRoutes,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ProfileKey &&
+          other.ownerUserId == this.ownerUserId &&
+          other.profileVersion == this.profileVersion &&
+          $driftBlobEquality.equals(other.keyBytes, this.keyBytes) &&
+          other.grantedRoutes == this.grantedRoutes);
+}
+
+class ProfileKeysCompanion extends UpdateCompanion<ProfileKey> {
+  final Value<String> ownerUserId;
+  final Value<int> profileVersion;
+  final Value<Uint8List> keyBytes;
+  final Value<String> grantedRoutes;
+  final Value<int> rowid;
+  const ProfileKeysCompanion({
+    this.ownerUserId = const Value.absent(),
+    this.profileVersion = const Value.absent(),
+    this.keyBytes = const Value.absent(),
+    this.grantedRoutes = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  ProfileKeysCompanion.insert({
+    required String ownerUserId,
+    required int profileVersion,
+    required Uint8List keyBytes,
+    this.grantedRoutes = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : ownerUserId = Value(ownerUserId),
+       profileVersion = Value(profileVersion),
+       keyBytes = Value(keyBytes);
+  static Insertable<ProfileKey> custom({
+    Expression<String>? ownerUserId,
+    Expression<int>? profileVersion,
+    Expression<Uint8List>? keyBytes,
+    Expression<String>? grantedRoutes,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (ownerUserId != null) 'owner_user_id': ownerUserId,
+      if (profileVersion != null) 'profile_version': profileVersion,
+      if (keyBytes != null) 'key_bytes': keyBytes,
+      if (grantedRoutes != null) 'granted_routes': grantedRoutes,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  ProfileKeysCompanion copyWith({
+    Value<String>? ownerUserId,
+    Value<int>? profileVersion,
+    Value<Uint8List>? keyBytes,
+    Value<String>? grantedRoutes,
+    Value<int>? rowid,
+  }) {
+    return ProfileKeysCompanion(
+      ownerUserId: ownerUserId ?? this.ownerUserId,
+      profileVersion: profileVersion ?? this.profileVersion,
+      keyBytes: keyBytes ?? this.keyBytes,
+      grantedRoutes: grantedRoutes ?? this.grantedRoutes,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (ownerUserId.present) {
+      map['owner_user_id'] = Variable<String>(ownerUserId.value);
+    }
+    if (profileVersion.present) {
+      map['profile_version'] = Variable<int>(profileVersion.value);
+    }
+    if (keyBytes.present) {
+      map['key_bytes'] = Variable<Uint8List>(keyBytes.value);
+    }
+    if (grantedRoutes.present) {
+      map['granted_routes'] = Variable<String>(grantedRoutes.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('ProfileKeysCompanion(')
+          ..write('ownerUserId: $ownerUserId, ')
+          ..write('profileVersion: $profileVersion, ')
+          ..write('keyBytes: $keyBytes, ')
+          ..write('grantedRoutes: $grantedRoutes, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $OwnProfileStatesTable extends OwnProfileStates
+    with TableInfo<$OwnProfileStatesTable, OwnProfileState> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $OwnProfileStatesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _singletonIdMeta = const VerificationMeta(
+    'singletonId',
+  );
+  @override
+  late final GeneratedColumn<int> singletonId = GeneratedColumn<int>(
+    'singleton_id',
+    aliasedName,
+    false,
+    check: () => singletonId.equals(1),
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1),
+  );
+  static const VerificationMeta _profileVersionMeta = const VerificationMeta(
+    'profileVersion',
+  );
+  @override
+  late final GeneratedColumn<int> profileVersion = GeneratedColumn<int>(
+    'profile_version',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(profileVersion).isBiggerThanValue(0),
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _recordHashMeta = const VerificationMeta(
+    'recordHash',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> recordHash = GeneratedColumn<Uint8List>(
+    'record_hash',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _displayNameMeta = const VerificationMeta(
+    'displayName',
+  );
+  @override
+  late final GeneratedColumn<String> displayName = GeneratedColumn<String>(
+    'display_name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _avatarSeedMeta = const VerificationMeta(
+    'avatarSeed',
+  );
+  @override
+  late final GeneratedColumn<int> avatarSeed = GeneratedColumn<int>(
+    'avatar_seed',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(avatarSeed).isBetweenValues(0, 7),
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _convergenceUtcDayMeta = const VerificationMeta(
+    'convergenceUtcDay',
+  );
+  @override
+  late final GeneratedColumn<int> convergenceUtcDay = GeneratedColumn<int>(
+    'convergence_utc_day',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _convergenceCountMeta = const VerificationMeta(
+    'convergenceCount',
+  );
+  @override
+  late final GeneratedColumn<int> convergenceCount = GeneratedColumn<int>(
+    'convergence_count',
+    aliasedName,
+    false,
+    check: () => ComparableExpr(convergenceCount).isBetweenValues(0, 4),
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _pendingRotationMeta = const VerificationMeta(
+    'pendingRotation',
+  );
+  @override
+  late final GeneratedColumn<bool> pendingRotation = GeneratedColumn<bool>(
+    'pending_rotation',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("pending_rotation" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _pendingTargetVersionMeta =
+      const VerificationMeta('pendingTargetVersion');
+  @override
+  late final GeneratedColumn<int> pendingTargetVersion = GeneratedColumn<int>(
+    'pending_target_version',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    singletonId,
+    profileVersion,
+    recordHash,
+    displayName,
+    avatarSeed,
+    convergenceUtcDay,
+    convergenceCount,
+    pendingRotation,
+    pendingTargetVersion,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'own_profile_states';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<OwnProfileState> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('singleton_id')) {
+      context.handle(
+        _singletonIdMeta,
+        singletonId.isAcceptableOrUnknown(
+          data['singleton_id']!,
+          _singletonIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('profile_version')) {
+      context.handle(
+        _profileVersionMeta,
+        profileVersion.isAcceptableOrUnknown(
+          data['profile_version']!,
+          _profileVersionMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_profileVersionMeta);
+    }
+    if (data.containsKey('record_hash')) {
+      context.handle(
+        _recordHashMeta,
+        recordHash.isAcceptableOrUnknown(data['record_hash']!, _recordHashMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_recordHashMeta);
+    }
+    if (data.containsKey('display_name')) {
+      context.handle(
+        _displayNameMeta,
+        displayName.isAcceptableOrUnknown(
+          data['display_name']!,
+          _displayNameMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_displayNameMeta);
+    }
+    if (data.containsKey('avatar_seed')) {
+      context.handle(
+        _avatarSeedMeta,
+        avatarSeed.isAcceptableOrUnknown(data['avatar_seed']!, _avatarSeedMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_avatarSeedMeta);
+    }
+    if (data.containsKey('convergence_utc_day')) {
+      context.handle(
+        _convergenceUtcDayMeta,
+        convergenceUtcDay.isAcceptableOrUnknown(
+          data['convergence_utc_day']!,
+          _convergenceUtcDayMeta,
+        ),
+      );
+    }
+    if (data.containsKey('convergence_count')) {
+      context.handle(
+        _convergenceCountMeta,
+        convergenceCount.isAcceptableOrUnknown(
+          data['convergence_count']!,
+          _convergenceCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('pending_rotation')) {
+      context.handle(
+        _pendingRotationMeta,
+        pendingRotation.isAcceptableOrUnknown(
+          data['pending_rotation']!,
+          _pendingRotationMeta,
+        ),
+      );
+    }
+    if (data.containsKey('pending_target_version')) {
+      context.handle(
+        _pendingTargetVersionMeta,
+        pendingTargetVersion.isAcceptableOrUnknown(
+          data['pending_target_version']!,
+          _pendingTargetVersionMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {singletonId};
+  @override
+  OwnProfileState map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return OwnProfileState(
+      singletonId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}singleton_id'],
+      )!,
+      profileVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}profile_version'],
+      )!,
+      recordHash: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}record_hash'],
+      )!,
+      displayName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}display_name'],
+      )!,
+      avatarSeed: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}avatar_seed'],
+      )!,
+      convergenceUtcDay: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}convergence_utc_day'],
+      ),
+      convergenceCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}convergence_count'],
+      )!,
+      pendingRotation: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}pending_rotation'],
+      )!,
+      pendingTargetVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}pending_target_version'],
+      ),
+    );
+  }
+
+  @override
+  $OwnProfileStatesTable createAlias(String alias) {
+    return $OwnProfileStatesTable(attachedDatabase, alias);
+  }
+}
+
+class OwnProfileState extends DataClass implements Insertable<OwnProfileState> {
+  final int singletonId;
+  final int profileVersion;
+  final Uint8List recordHash;
+  final String displayName;
+  final int avatarSeed;
+  final int? convergenceUtcDay;
+  final int convergenceCount;
+  final bool pendingRotation;
+  final int? pendingTargetVersion;
+  const OwnProfileState({
+    required this.singletonId,
+    required this.profileVersion,
+    required this.recordHash,
+    required this.displayName,
+    required this.avatarSeed,
+    this.convergenceUtcDay,
+    required this.convergenceCount,
+    required this.pendingRotation,
+    this.pendingTargetVersion,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['singleton_id'] = Variable<int>(singletonId);
+    map['profile_version'] = Variable<int>(profileVersion);
+    map['record_hash'] = Variable<Uint8List>(recordHash);
+    map['display_name'] = Variable<String>(displayName);
+    map['avatar_seed'] = Variable<int>(avatarSeed);
+    if (!nullToAbsent || convergenceUtcDay != null) {
+      map['convergence_utc_day'] = Variable<int>(convergenceUtcDay);
+    }
+    map['convergence_count'] = Variable<int>(convergenceCount);
+    map['pending_rotation'] = Variable<bool>(pendingRotation);
+    if (!nullToAbsent || pendingTargetVersion != null) {
+      map['pending_target_version'] = Variable<int>(pendingTargetVersion);
+    }
+    return map;
+  }
+
+  OwnProfileStatesCompanion toCompanion(bool nullToAbsent) {
+    return OwnProfileStatesCompanion(
+      singletonId: Value(singletonId),
+      profileVersion: Value(profileVersion),
+      recordHash: Value(recordHash),
+      displayName: Value(displayName),
+      avatarSeed: Value(avatarSeed),
+      convergenceUtcDay: convergenceUtcDay == null && nullToAbsent
+          ? const Value.absent()
+          : Value(convergenceUtcDay),
+      convergenceCount: Value(convergenceCount),
+      pendingRotation: Value(pendingRotation),
+      pendingTargetVersion: pendingTargetVersion == null && nullToAbsent
+          ? const Value.absent()
+          : Value(pendingTargetVersion),
+    );
+  }
+
+  factory OwnProfileState.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return OwnProfileState(
+      singletonId: serializer.fromJson<int>(json['singletonId']),
+      profileVersion: serializer.fromJson<int>(json['profileVersion']),
+      recordHash: serializer.fromJson<Uint8List>(json['recordHash']),
+      displayName: serializer.fromJson<String>(json['displayName']),
+      avatarSeed: serializer.fromJson<int>(json['avatarSeed']),
+      convergenceUtcDay: serializer.fromJson<int?>(json['convergenceUtcDay']),
+      convergenceCount: serializer.fromJson<int>(json['convergenceCount']),
+      pendingRotation: serializer.fromJson<bool>(json['pendingRotation']),
+      pendingTargetVersion: serializer.fromJson<int?>(
+        json['pendingTargetVersion'],
+      ),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'singletonId': serializer.toJson<int>(singletonId),
+      'profileVersion': serializer.toJson<int>(profileVersion),
+      'recordHash': serializer.toJson<Uint8List>(recordHash),
+      'displayName': serializer.toJson<String>(displayName),
+      'avatarSeed': serializer.toJson<int>(avatarSeed),
+      'convergenceUtcDay': serializer.toJson<int?>(convergenceUtcDay),
+      'convergenceCount': serializer.toJson<int>(convergenceCount),
+      'pendingRotation': serializer.toJson<bool>(pendingRotation),
+      'pendingTargetVersion': serializer.toJson<int?>(pendingTargetVersion),
+    };
+  }
+
+  OwnProfileState copyWith({
+    int? singletonId,
+    int? profileVersion,
+    Uint8List? recordHash,
+    String? displayName,
+    int? avatarSeed,
+    Value<int?> convergenceUtcDay = const Value.absent(),
+    int? convergenceCount,
+    bool? pendingRotation,
+    Value<int?> pendingTargetVersion = const Value.absent(),
+  }) => OwnProfileState(
+    singletonId: singletonId ?? this.singletonId,
+    profileVersion: profileVersion ?? this.profileVersion,
+    recordHash: recordHash ?? this.recordHash,
+    displayName: displayName ?? this.displayName,
+    avatarSeed: avatarSeed ?? this.avatarSeed,
+    convergenceUtcDay: convergenceUtcDay.present
+        ? convergenceUtcDay.value
+        : this.convergenceUtcDay,
+    convergenceCount: convergenceCount ?? this.convergenceCount,
+    pendingRotation: pendingRotation ?? this.pendingRotation,
+    pendingTargetVersion: pendingTargetVersion.present
+        ? pendingTargetVersion.value
+        : this.pendingTargetVersion,
+  );
+  OwnProfileState copyWithCompanion(OwnProfileStatesCompanion data) {
+    return OwnProfileState(
+      singletonId: data.singletonId.present
+          ? data.singletonId.value
+          : this.singletonId,
+      profileVersion: data.profileVersion.present
+          ? data.profileVersion.value
+          : this.profileVersion,
+      recordHash: data.recordHash.present
+          ? data.recordHash.value
+          : this.recordHash,
+      displayName: data.displayName.present
+          ? data.displayName.value
+          : this.displayName,
+      avatarSeed: data.avatarSeed.present
+          ? data.avatarSeed.value
+          : this.avatarSeed,
+      convergenceUtcDay: data.convergenceUtcDay.present
+          ? data.convergenceUtcDay.value
+          : this.convergenceUtcDay,
+      convergenceCount: data.convergenceCount.present
+          ? data.convergenceCount.value
+          : this.convergenceCount,
+      pendingRotation: data.pendingRotation.present
+          ? data.pendingRotation.value
+          : this.pendingRotation,
+      pendingTargetVersion: data.pendingTargetVersion.present
+          ? data.pendingTargetVersion.value
+          : this.pendingTargetVersion,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OwnProfileState(')
+          ..write('singletonId: $singletonId, ')
+          ..write('profileVersion: $profileVersion, ')
+          ..write('recordHash: $recordHash, ')
+          ..write('displayName: $displayName, ')
+          ..write('avatarSeed: $avatarSeed, ')
+          ..write('convergenceUtcDay: $convergenceUtcDay, ')
+          ..write('convergenceCount: $convergenceCount, ')
+          ..write('pendingRotation: $pendingRotation, ')
+          ..write('pendingTargetVersion: $pendingTargetVersion')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    singletonId,
+    profileVersion,
+    $driftBlobEquality.hash(recordHash),
+    displayName,
+    avatarSeed,
+    convergenceUtcDay,
+    convergenceCount,
+    pendingRotation,
+    pendingTargetVersion,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is OwnProfileState &&
+          other.singletonId == this.singletonId &&
+          other.profileVersion == this.profileVersion &&
+          $driftBlobEquality.equals(other.recordHash, this.recordHash) &&
+          other.displayName == this.displayName &&
+          other.avatarSeed == this.avatarSeed &&
+          other.convergenceUtcDay == this.convergenceUtcDay &&
+          other.convergenceCount == this.convergenceCount &&
+          other.pendingRotation == this.pendingRotation &&
+          other.pendingTargetVersion == this.pendingTargetVersion);
+}
+
+class OwnProfileStatesCompanion extends UpdateCompanion<OwnProfileState> {
+  final Value<int> singletonId;
+  final Value<int> profileVersion;
+  final Value<Uint8List> recordHash;
+  final Value<String> displayName;
+  final Value<int> avatarSeed;
+  final Value<int?> convergenceUtcDay;
+  final Value<int> convergenceCount;
+  final Value<bool> pendingRotation;
+  final Value<int?> pendingTargetVersion;
+  const OwnProfileStatesCompanion({
+    this.singletonId = const Value.absent(),
+    this.profileVersion = const Value.absent(),
+    this.recordHash = const Value.absent(),
+    this.displayName = const Value.absent(),
+    this.avatarSeed = const Value.absent(),
+    this.convergenceUtcDay = const Value.absent(),
+    this.convergenceCount = const Value.absent(),
+    this.pendingRotation = const Value.absent(),
+    this.pendingTargetVersion = const Value.absent(),
+  });
+  OwnProfileStatesCompanion.insert({
+    this.singletonId = const Value.absent(),
+    required int profileVersion,
+    required Uint8List recordHash,
+    required String displayName,
+    required int avatarSeed,
+    this.convergenceUtcDay = const Value.absent(),
+    this.convergenceCount = const Value.absent(),
+    this.pendingRotation = const Value.absent(),
+    this.pendingTargetVersion = const Value.absent(),
+  }) : profileVersion = Value(profileVersion),
+       recordHash = Value(recordHash),
+       displayName = Value(displayName),
+       avatarSeed = Value(avatarSeed);
+  static Insertable<OwnProfileState> custom({
+    Expression<int>? singletonId,
+    Expression<int>? profileVersion,
+    Expression<Uint8List>? recordHash,
+    Expression<String>? displayName,
+    Expression<int>? avatarSeed,
+    Expression<int>? convergenceUtcDay,
+    Expression<int>? convergenceCount,
+    Expression<bool>? pendingRotation,
+    Expression<int>? pendingTargetVersion,
+  }) {
+    return RawValuesInsertable({
+      if (singletonId != null) 'singleton_id': singletonId,
+      if (profileVersion != null) 'profile_version': profileVersion,
+      if (recordHash != null) 'record_hash': recordHash,
+      if (displayName != null) 'display_name': displayName,
+      if (avatarSeed != null) 'avatar_seed': avatarSeed,
+      if (convergenceUtcDay != null) 'convergence_utc_day': convergenceUtcDay,
+      if (convergenceCount != null) 'convergence_count': convergenceCount,
+      if (pendingRotation != null) 'pending_rotation': pendingRotation,
+      if (pendingTargetVersion != null)
+        'pending_target_version': pendingTargetVersion,
+    });
+  }
+
+  OwnProfileStatesCompanion copyWith({
+    Value<int>? singletonId,
+    Value<int>? profileVersion,
+    Value<Uint8List>? recordHash,
+    Value<String>? displayName,
+    Value<int>? avatarSeed,
+    Value<int?>? convergenceUtcDay,
+    Value<int>? convergenceCount,
+    Value<bool>? pendingRotation,
+    Value<int?>? pendingTargetVersion,
+  }) {
+    return OwnProfileStatesCompanion(
+      singletonId: singletonId ?? this.singletonId,
+      profileVersion: profileVersion ?? this.profileVersion,
+      recordHash: recordHash ?? this.recordHash,
+      displayName: displayName ?? this.displayName,
+      avatarSeed: avatarSeed ?? this.avatarSeed,
+      convergenceUtcDay: convergenceUtcDay ?? this.convergenceUtcDay,
+      convergenceCount: convergenceCount ?? this.convergenceCount,
+      pendingRotation: pendingRotation ?? this.pendingRotation,
+      pendingTargetVersion: pendingTargetVersion ?? this.pendingTargetVersion,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (singletonId.present) {
+      map['singleton_id'] = Variable<int>(singletonId.value);
+    }
+    if (profileVersion.present) {
+      map['profile_version'] = Variable<int>(profileVersion.value);
+    }
+    if (recordHash.present) {
+      map['record_hash'] = Variable<Uint8List>(recordHash.value);
+    }
+    if (displayName.present) {
+      map['display_name'] = Variable<String>(displayName.value);
+    }
+    if (avatarSeed.present) {
+      map['avatar_seed'] = Variable<int>(avatarSeed.value);
+    }
+    if (convergenceUtcDay.present) {
+      map['convergence_utc_day'] = Variable<int>(convergenceUtcDay.value);
+    }
+    if (convergenceCount.present) {
+      map['convergence_count'] = Variable<int>(convergenceCount.value);
+    }
+    if (pendingRotation.present) {
+      map['pending_rotation'] = Variable<bool>(pendingRotation.value);
+    }
+    if (pendingTargetVersion.present) {
+      map['pending_target_version'] = Variable<int>(pendingTargetVersion.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OwnProfileStatesCompanion(')
+          ..write('singletonId: $singletonId, ')
+          ..write('profileVersion: $profileVersion, ')
+          ..write('recordHash: $recordHash, ')
+          ..write('displayName: $displayName, ')
+          ..write('avatarSeed: $avatarSeed, ')
+          ..write('convergenceUtcDay: $convergenceUtcDay, ')
+          ..write('convergenceCount: $convergenceCount, ')
+          ..write('pendingRotation: $pendingRotation, ')
+          ..write('pendingTargetVersion: $pendingTargetVersion')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $DevicesTable extends Devices with TableInfo<$DevicesTable, Device> {
   @override
   final GeneratedDatabase attachedDatabase;
@@ -28890,6 +29834,10 @@ abstract class _$LocalDatabase extends GeneratedDatabase {
       $EnrollmentIntentsTable(this);
   late final $UsersTable users = $UsersTable(this);
   late final $ProfilesTable profiles = $ProfilesTable(this);
+  late final $ProfileKeysTable profileKeys = $ProfileKeysTable(this);
+  late final $OwnProfileStatesTable ownProfileStates = $OwnProfileStatesTable(
+    this,
+  );
   late final $DevicesTable devices = $DevicesTable(this);
   late final $DeviceLogRecordsTable deviceLogRecords = $DeviceLogRecordsTable(
     this,
@@ -29030,6 +29978,8 @@ abstract class _$LocalDatabase extends GeneratedDatabase {
     enrollmentIntents,
     users,
     profiles,
+    profileKeys,
+    ownProfileStates,
     devices,
     deviceLogRecords,
     deviceLogMutations,
@@ -31097,6 +32047,491 @@ typedef $$ProfilesTableProcessedTableManager =
       (Profile, $$ProfilesTableReferences),
       Profile,
       PrefetchHooks Function({bool userId})
+    >;
+typedef $$ProfileKeysTableCreateCompanionBuilder =
+    ProfileKeysCompanion Function({
+      required String ownerUserId,
+      required int profileVersion,
+      required Uint8List keyBytes,
+      Value<String> grantedRoutes,
+      Value<int> rowid,
+    });
+typedef $$ProfileKeysTableUpdateCompanionBuilder =
+    ProfileKeysCompanion Function({
+      Value<String> ownerUserId,
+      Value<int> profileVersion,
+      Value<Uint8List> keyBytes,
+      Value<String> grantedRoutes,
+      Value<int> rowid,
+    });
+
+class $$ProfileKeysTableFilterComposer
+    extends Composer<_$LocalDatabase, $ProfileKeysTable> {
+  $$ProfileKeysTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get ownerUserId => $composableBuilder(
+    column: $table.ownerUserId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get profileVersion => $composableBuilder(
+    column: $table.profileVersion,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get keyBytes => $composableBuilder(
+    column: $table.keyBytes,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get grantedRoutes => $composableBuilder(
+    column: $table.grantedRoutes,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$ProfileKeysTableOrderingComposer
+    extends Composer<_$LocalDatabase, $ProfileKeysTable> {
+  $$ProfileKeysTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get ownerUserId => $composableBuilder(
+    column: $table.ownerUserId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get profileVersion => $composableBuilder(
+    column: $table.profileVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get keyBytes => $composableBuilder(
+    column: $table.keyBytes,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get grantedRoutes => $composableBuilder(
+    column: $table.grantedRoutes,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$ProfileKeysTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $ProfileKeysTable> {
+  $$ProfileKeysTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get ownerUserId => $composableBuilder(
+    column: $table.ownerUserId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get profileVersion => $composableBuilder(
+    column: $table.profileVersion,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<Uint8List> get keyBytes =>
+      $composableBuilder(column: $table.keyBytes, builder: (column) => column);
+
+  GeneratedColumn<String> get grantedRoutes => $composableBuilder(
+    column: $table.grantedRoutes,
+    builder: (column) => column,
+  );
+}
+
+class $$ProfileKeysTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $ProfileKeysTable,
+          ProfileKey,
+          $$ProfileKeysTableFilterComposer,
+          $$ProfileKeysTableOrderingComposer,
+          $$ProfileKeysTableAnnotationComposer,
+          $$ProfileKeysTableCreateCompanionBuilder,
+          $$ProfileKeysTableUpdateCompanionBuilder,
+          (
+            ProfileKey,
+            BaseReferences<_$LocalDatabase, $ProfileKeysTable, ProfileKey>,
+          ),
+          ProfileKey,
+          PrefetchHooks Function()
+        > {
+  $$ProfileKeysTableTableManager(_$LocalDatabase db, $ProfileKeysTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$ProfileKeysTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$ProfileKeysTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$ProfileKeysTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> ownerUserId = const Value.absent(),
+                Value<int> profileVersion = const Value.absent(),
+                Value<Uint8List> keyBytes = const Value.absent(),
+                Value<String> grantedRoutes = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ProfileKeysCompanion(
+                ownerUserId: ownerUserId,
+                profileVersion: profileVersion,
+                keyBytes: keyBytes,
+                grantedRoutes: grantedRoutes,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String ownerUserId,
+                required int profileVersion,
+                required Uint8List keyBytes,
+                Value<String> grantedRoutes = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => ProfileKeysCompanion.insert(
+                ownerUserId: ownerUserId,
+                profileVersion: profileVersion,
+                keyBytes: keyBytes,
+                grantedRoutes: grantedRoutes,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$ProfileKeysTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $ProfileKeysTable,
+      ProfileKey,
+      $$ProfileKeysTableFilterComposer,
+      $$ProfileKeysTableOrderingComposer,
+      $$ProfileKeysTableAnnotationComposer,
+      $$ProfileKeysTableCreateCompanionBuilder,
+      $$ProfileKeysTableUpdateCompanionBuilder,
+      (
+        ProfileKey,
+        BaseReferences<_$LocalDatabase, $ProfileKeysTable, ProfileKey>,
+      ),
+      ProfileKey,
+      PrefetchHooks Function()
+    >;
+typedef $$OwnProfileStatesTableCreateCompanionBuilder =
+    OwnProfileStatesCompanion Function({
+      Value<int> singletonId,
+      required int profileVersion,
+      required Uint8List recordHash,
+      required String displayName,
+      required int avatarSeed,
+      Value<int?> convergenceUtcDay,
+      Value<int> convergenceCount,
+      Value<bool> pendingRotation,
+      Value<int?> pendingTargetVersion,
+    });
+typedef $$OwnProfileStatesTableUpdateCompanionBuilder =
+    OwnProfileStatesCompanion Function({
+      Value<int> singletonId,
+      Value<int> profileVersion,
+      Value<Uint8List> recordHash,
+      Value<String> displayName,
+      Value<int> avatarSeed,
+      Value<int?> convergenceUtcDay,
+      Value<int> convergenceCount,
+      Value<bool> pendingRotation,
+      Value<int?> pendingTargetVersion,
+    });
+
+class $$OwnProfileStatesTableFilterComposer
+    extends Composer<_$LocalDatabase, $OwnProfileStatesTable> {
+  $$OwnProfileStatesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get singletonId => $composableBuilder(
+    column: $table.singletonId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get profileVersion => $composableBuilder(
+    column: $table.profileVersion,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get recordHash => $composableBuilder(
+    column: $table.recordHash,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get displayName => $composableBuilder(
+    column: $table.displayName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get avatarSeed => $composableBuilder(
+    column: $table.avatarSeed,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get convergenceUtcDay => $composableBuilder(
+    column: $table.convergenceUtcDay,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get convergenceCount => $composableBuilder(
+    column: $table.convergenceCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get pendingRotation => $composableBuilder(
+    column: $table.pendingRotation,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get pendingTargetVersion => $composableBuilder(
+    column: $table.pendingTargetVersion,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$OwnProfileStatesTableOrderingComposer
+    extends Composer<_$LocalDatabase, $OwnProfileStatesTable> {
+  $$OwnProfileStatesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get singletonId => $composableBuilder(
+    column: $table.singletonId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get profileVersion => $composableBuilder(
+    column: $table.profileVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get recordHash => $composableBuilder(
+    column: $table.recordHash,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get displayName => $composableBuilder(
+    column: $table.displayName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get avatarSeed => $composableBuilder(
+    column: $table.avatarSeed,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get convergenceUtcDay => $composableBuilder(
+    column: $table.convergenceUtcDay,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get convergenceCount => $composableBuilder(
+    column: $table.convergenceCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get pendingRotation => $composableBuilder(
+    column: $table.pendingRotation,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get pendingTargetVersion => $composableBuilder(
+    column: $table.pendingTargetVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$OwnProfileStatesTableAnnotationComposer
+    extends Composer<_$LocalDatabase, $OwnProfileStatesTable> {
+  $$OwnProfileStatesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get singletonId => $composableBuilder(
+    column: $table.singletonId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get profileVersion => $composableBuilder(
+    column: $table.profileVersion,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<Uint8List> get recordHash => $composableBuilder(
+    column: $table.recordHash,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get displayName => $composableBuilder(
+    column: $table.displayName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get avatarSeed => $composableBuilder(
+    column: $table.avatarSeed,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get convergenceUtcDay => $composableBuilder(
+    column: $table.convergenceUtcDay,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get convergenceCount => $composableBuilder(
+    column: $table.convergenceCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get pendingRotation => $composableBuilder(
+    column: $table.pendingRotation,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get pendingTargetVersion => $composableBuilder(
+    column: $table.pendingTargetVersion,
+    builder: (column) => column,
+  );
+}
+
+class $$OwnProfileStatesTableTableManager
+    extends
+        RootTableManager<
+          _$LocalDatabase,
+          $OwnProfileStatesTable,
+          OwnProfileState,
+          $$OwnProfileStatesTableFilterComposer,
+          $$OwnProfileStatesTableOrderingComposer,
+          $$OwnProfileStatesTableAnnotationComposer,
+          $$OwnProfileStatesTableCreateCompanionBuilder,
+          $$OwnProfileStatesTableUpdateCompanionBuilder,
+          (
+            OwnProfileState,
+            BaseReferences<
+              _$LocalDatabase,
+              $OwnProfileStatesTable,
+              OwnProfileState
+            >,
+          ),
+          OwnProfileState,
+          PrefetchHooks Function()
+        > {
+  $$OwnProfileStatesTableTableManager(
+    _$LocalDatabase db,
+    $OwnProfileStatesTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$OwnProfileStatesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$OwnProfileStatesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$OwnProfileStatesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> singletonId = const Value.absent(),
+                Value<int> profileVersion = const Value.absent(),
+                Value<Uint8List> recordHash = const Value.absent(),
+                Value<String> displayName = const Value.absent(),
+                Value<int> avatarSeed = const Value.absent(),
+                Value<int?> convergenceUtcDay = const Value.absent(),
+                Value<int> convergenceCount = const Value.absent(),
+                Value<bool> pendingRotation = const Value.absent(),
+                Value<int?> pendingTargetVersion = const Value.absent(),
+              }) => OwnProfileStatesCompanion(
+                singletonId: singletonId,
+                profileVersion: profileVersion,
+                recordHash: recordHash,
+                displayName: displayName,
+                avatarSeed: avatarSeed,
+                convergenceUtcDay: convergenceUtcDay,
+                convergenceCount: convergenceCount,
+                pendingRotation: pendingRotation,
+                pendingTargetVersion: pendingTargetVersion,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> singletonId = const Value.absent(),
+                required int profileVersion,
+                required Uint8List recordHash,
+                required String displayName,
+                required int avatarSeed,
+                Value<int?> convergenceUtcDay = const Value.absent(),
+                Value<int> convergenceCount = const Value.absent(),
+                Value<bool> pendingRotation = const Value.absent(),
+                Value<int?> pendingTargetVersion = const Value.absent(),
+              }) => OwnProfileStatesCompanion.insert(
+                singletonId: singletonId,
+                profileVersion: profileVersion,
+                recordHash: recordHash,
+                displayName: displayName,
+                avatarSeed: avatarSeed,
+                convergenceUtcDay: convergenceUtcDay,
+                convergenceCount: convergenceCount,
+                pendingRotation: pendingRotation,
+                pendingTargetVersion: pendingTargetVersion,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$OwnProfileStatesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$LocalDatabase,
+      $OwnProfileStatesTable,
+      OwnProfileState,
+      $$OwnProfileStatesTableFilterComposer,
+      $$OwnProfileStatesTableOrderingComposer,
+      $$OwnProfileStatesTableAnnotationComposer,
+      $$OwnProfileStatesTableCreateCompanionBuilder,
+      $$OwnProfileStatesTableUpdateCompanionBuilder,
+      (
+        OwnProfileState,
+        BaseReferences<
+          _$LocalDatabase,
+          $OwnProfileStatesTable,
+          OwnProfileState
+        >,
+      ),
+      OwnProfileState,
+      PrefetchHooks Function()
     >;
 typedef $$DevicesTableCreateCompanionBuilder =
     DevicesCompanion Function({
@@ -46390,6 +47825,10 @@ class $LocalDatabaseManager {
       $$UsersTableTableManager(_db, _db.users);
   $$ProfilesTableTableManager get profiles =>
       $$ProfilesTableTableManager(_db, _db.profiles);
+  $$ProfileKeysTableTableManager get profileKeys =>
+      $$ProfileKeysTableTableManager(_db, _db.profileKeys);
+  $$OwnProfileStatesTableTableManager get ownProfileStates =>
+      $$OwnProfileStatesTableTableManager(_db, _db.ownProfileStates);
   $$DevicesTableTableManager get devices =>
       $$DevicesTableTableManager(_db, _db.devices);
   $$DeviceLogRecordsTableTableManager get deviceLogRecords =>

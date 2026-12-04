@@ -80,8 +80,12 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
   }
 
   Future<void> _refreshAuthenticatedProfile() async {
-    final service = await ref.read(profileServiceProvider.future);
-    await service.refreshPeer(widget.userId);
+    try {
+      final service = await ref.read(profileServiceProvider.future);
+      await service.refreshPeer(widget.userId);
+    } on Object {
+      // Offline or stripped composition: cached projection remains shown.
+    }
   }
 
   @override

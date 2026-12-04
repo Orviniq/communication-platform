@@ -1904,6 +1904,68 @@ void main() {
     );
   }
 
+  for (final stamped in [false, true]) {
+    test(
+      'schema 29 creates profile tables and preserves existing rows (stamp-back $stamped)',
+      () async {
+        final db = LocalDatabase(NativeDatabase(databaseFile));
+        await db.ensureUserAnchor(_userV19);
+        if (stamped) {
+          await db
+              .into(db.profileKeys)
+              .insert(
+                ProfileKeysCompanion.insert(
+                  ownerUserId: _userV19,
+                  profileVersion: 7,
+                  keyBytes: Uint8List(32)..[0] = 11,
+                ),
+              );
+          await db
+              .into(db.ownProfileStates)
+              .insert(
+                OwnProfileStatesCompanion.insert(
+                  profileVersion: 7,
+                  recordHash: Uint8List(32)..[0] = 9,
+                  displayName: 'test',
+                  avatarSeed: 2,
+                  convergenceCount: const Value(4),
+                  pendingRotation: const Value(true),
+                  pendingTargetVersion: const Value(8),
+                ),
+              );
+        }
+        await db.close();
+        final raw = sqlite3.open(databaseFile.path);
+        if (!stamped) {
+          raw.execute('DROP TABLE profile_keys');
+          raw.execute('DROP TABLE own_profile_states');
+        }
+        raw.execute('PRAGMA user_version = 28');
+        raw.close();
+        final migrated = LocalDatabase(NativeDatabase(databaseFile));
+        addTearDown(migrated.close);
+        expect((await migrated.select(migrated.users).get()).length, 1);
+        final keys = await migrated.select(migrated.profileKeys).get();
+        final heads = await migrated.select(migrated.ownProfileStates).get();
+        if (stamped) {
+          expect(keys.single.keyBytes.first, 11);
+          expect(heads.single.recordHash.first, 9);
+          expect(heads.single.convergenceCount, 4);
+          expect(heads.single.pendingRotation, isTrue);
+          expect(heads.single.pendingTargetVersion, 8);
+        } else {
+          expect(keys, isEmpty);
+          expect(heads, isEmpty);
+        }
+        expect(
+          (await migrated.customSelect('PRAGMA user_version').getSingle())
+              .read<int>('user_version'),
+          29,
+        );
+      },
+    );
+  }
+
   test('a presence row holds at most four tokens and never a negative '
       'probe count', () async {
     final fresh = LocalDatabase(NativeDatabase.memory());

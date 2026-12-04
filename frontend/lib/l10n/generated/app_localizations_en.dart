@@ -478,7 +478,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get disclosureUnbuiltSurfaces =>
-      'Some things you can see are not built yet: group chats cannot send files, and the display name and photo you choose are not published — other people see the username you registered with.';
+      'You can share a display name and choose an avatar style. Profile photos and file sharing in group chats are unavailable.';
 
   @override
   String get disclosureIntendedUse =>
@@ -690,7 +690,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get profileVisibilityNote =>
-      'This encrypted profile is visible only to contacts who receive an authenticated profile key. Keep personal information minimal.';
+      'Your display name and avatar style are end-to-end encrypted and shared only with people you share mutual verification with, and active members of shared groups or voice rooms. Blocking or removing someone stops future updates from reaching them, though unblocked members of a shared group or voice room keep access until the group or room ends. Keep personal information minimal.';
 
   @override
   String get profileAvatarStyleLabel => 'Avatar style';

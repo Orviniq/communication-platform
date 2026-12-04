@@ -68,7 +68,7 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 | `receipt.delivered` | Explicit delivered message IDs | yes |
 | `receipt.read` | Explicit read message IDs | yes |
 | `typing.set` | Short-lived typing state | no, signal only |
-| `profile.publish` | `CPCTV001` kind 5, profile version/key/material announcement (Phase 4) | yes |
+| [`profile.publish`](../architecture/decisions/107-profile-publishing.md) | Profile version/key/material announcement[^profile-publish] | yes |
 | `contact.master_verify` | `CPCTV001` kind 3, user-signing-key attestation over a verified peer master key | yes, own devices and peer |
 | `group.control` | Signed group create, membership, role, or metadata transition, carried as a `CPGSV001` group payload rather than an application-event kind (see Groups) | yes |
 | `group.history_batch` | Reserved. A group's history policy is new messages only, so nothing re-shares past events with a new member | — |
@@ -83,6 +83,8 @@ so are voice-room IDs: there is no backend room to carry a capability ID, and a 
 | `contact.block_set` | `CPCTV001` kind 2, private block or unblock register | yes, own devices only |
 | `contact.carried_over` | `CPCTV001` kind 6, pre-upgrade carried-over mutual confirmation anchor | yes, own devices only |
 | `privacy.settings_set` | Required account presence and read-receipt preferences, pending `CPCTV001` kind 7 | yes, own devices only |
+
+[^profile-publish]: The [native codec](../../native/crypto_core/src/profile.rs) encodes and decodes `CPCTV001` kind 5. Its [fixtures](../../native/crypto_core/vectors/profile-v1.json) cover own-device, direct and group scopes. The [distribution adapter](../../lib/features/contacts/infrastructure/pairwise_profile_key_distribution_adapter.dart) queues own-device grants before direct and shared-roster grants, and the opaque inspector + post-inbox pipeline ([`ProfilePostInboxWork`](../../lib/features/synchronization/infrastructure/profile_post_inbox_work.dart)) admit inbound keys, rotate on revocation, converge on §7.5 conflicts, and refresh authenticated profiles.
 
 Unknown kinds are stored as unsupported encrypted events, bounded in size, and never
 partially interpreted.

@@ -32,6 +32,7 @@ final class ClientAuthenticationService
     required this.local,
     required this.crypto,
     this.verificationObserver,
+    this.onMutualCompleted,
     this.controlCrypto,
     this.applicationProtocol,
     this.noticeDispatch,
@@ -45,6 +46,7 @@ final class ClientAuthenticationService
   /// Told after [confirmOutOfBand] writes a verified record, so that what
   /// waited for the verification can go on (ADR-093 D16).
   final PeerVerificationObserver? verificationObserver;
+  final Future<void> Function(String userId)? onMutualCompleted;
   final ContactControlCryptoPort? controlCrypto;
   final ApplicationProtocolPort? applicationProtocol;
   final VerificationNoticeDispatchPort? noticeDispatch;
@@ -591,6 +593,13 @@ final class ClientAuthenticationService
       await verificationObserver?.peerVerified(userId);
     } on Object {
       // Nothing to undo and nothing to report beyond the verification itself.
+    }
+    if (!replyRequested) {
+      try {
+        await onMutualCompleted?.call(userId);
+      } on Object {
+        // Reconciliation and periodic grants recover missed triggers.
+      }
     }
     // Best effort (§5.12): verification stays written even if the notice wait
     // or offline state defers recovery to reply, gap resend, or Notify again.

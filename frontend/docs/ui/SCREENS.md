@@ -357,7 +357,10 @@ section must not be softened or omitted.
    still lacks: group chats cannot send files, and the profile is not published. Revision 11
    ([ADR-098](../architecture/decisions/098-presence-and-typing.md)) adds the ninth fact:
    verified contacts can see online, typing, open-chat, and last-seen status (read by
-   no server, switchable off for one phone in Settings).
+   no server, switchable off for one phone in Settings). Revision 12
+   ([ADR-107](../architecture/decisions/107-profile-publishing.md)) updates the unbuilt-surfaces
+   point now that encrypted display name and avatar style publishing is live (`ProfilePublishing.available`):
+   profile photos and file sharing in group chats remain unavailable.
    **[PRIVACY]** No cryptographic identifiers, draft names, or registry state here — they
    are true and unreadable, and they would bury the facts that matter. Sections 2 and 3
    are permanent and stay true in a public release; this section describes a build handed
@@ -1286,7 +1289,7 @@ Security settings with the two screens behind it, Receiving while closed, Appear
 Security notice, and About with Diagnostics behind it.
 
 **Layout (top → bottom list):**
-1. **Profile header** — the user's avatar + display name; tap → **Edit profile** ([Edit Profile](#edit-profile)).
+1. **Profile header** — the user's authenticated display name and avatar style alongside `@username` when published (else `@username` and placeholder avatar); tap → **Edit profile** ([Edit Profile](#edit-profile)).
 2. **Saved Messages** → Saved Messages.
 3. **Linked Devices** → Linked Devices.
 4. **Security & recovery** → Security settings ([Security settings](#security-settings)).
@@ -1360,8 +1363,10 @@ Security notice, and About with Diagnostics behind it.
    missed the reversible one must not land on the irreversible one.
 
 ### Edit Profile
-- Set display name and avatar. State clearly what is visible to contacts. (Keep personal
-  info minimal.)
+- Pre-loads the current cached/published own display name and avatar style without overwriting edits in progress, and triggers a background own-profile refresh on open.
+- Set display name (1–64 Unicode scalar values) and one of eight avatar styles (profile photo upload remains unbuilt).
+- States clearly the bilingual §7 audience and revocation rules: display name and avatar style are end-to-end encrypted and shared only with mutually verified contacts and active members of shared groups or voice rooms; blocking or removing someone rotates future updates away from them, though unblocked shared group/room members retain access until blocked or the group/room ends. (Keep personal info minimal.)
+- Production and development builds compose `ProfilePublishing.available` when native crypto and identity storage are present; the `Not built yet` fallback appears only in stripped compositions lacking profile ports.
 
 ### Security settings
 - **Recovery secret** — replacement guidance; an already-saved secret is never re-shown

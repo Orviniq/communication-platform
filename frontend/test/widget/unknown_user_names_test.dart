@@ -80,7 +80,7 @@ void main() {
       final avatars = tester
           .widgetList<ContactAvatar>(find.byType(ContactAvatar))
           .toList();
-      expect(avatars[0].authenticatedSeed, isNull);
+      expect(avatars[0].authenticatedSeed, 7);
       expect(avatars[1].authenticatedSeed, groupAvatarSeed(_stranger1));
       expect(avatars[2].authenticatedSeed, groupAvatarSeed(_stranger2));
     });
@@ -245,7 +245,7 @@ void main() {
           matching: find.byType(ContactAvatar),
         ),
       );
-      expect(contactAvatar.authenticatedSeed, isNull);
+      expect(contactAvatar.authenticatedSeed, 9);
 
       // Resolves as mutual -> composer is shown.
       contact.add(

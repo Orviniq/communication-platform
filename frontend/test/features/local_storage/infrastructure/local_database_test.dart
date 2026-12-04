@@ -35,6 +35,8 @@ void main() {
       'carried_over_confirmations',
       'peer_notice_states',
       'profiles',
+      'profile_keys',
+      'own_profile_states',
       'devices',
       'device_log',
       'device_log_mutations',

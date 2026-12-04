@@ -744,6 +744,11 @@ fn regular_header_bytes(state: &RatchetState) -> Vec<u8> {
     output
 }
 
+/// Whether an opened payload fits even the largest regular durable envelope.
+pub(crate) fn check_regular_payload_size(length: usize) -> CryptoResult<()> {
+    choose_bucket(REGULAR_HEADER_BYTES, length).map(|_| ())
+}
+
 fn choose_bucket(header_len: usize, inner_len: usize) -> CryptoResult<usize> {
     let minimum = 4usize
         .checked_add(header_len)

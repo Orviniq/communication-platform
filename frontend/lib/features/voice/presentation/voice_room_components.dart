@@ -71,19 +71,21 @@ class VoiceAvatar extends StatelessWidget {
   const VoiceAvatar({
     required this.name,
     required this.seed,
+    this.avatarSeed,
     this.radius = 24,
     super.key,
   });
 
   final String name;
   final String seed;
+  final int? avatarSeed;
   final double radius;
 
   @override
   Widget build(BuildContext context) => ContactAvatar(
     username: name,
     semanticLabel: name,
-    authenticatedSeed: voiceAvatarSeed(seed),
+    authenticatedSeed: avatarSeed ?? voiceAvatarSeed(seed),
     radius: radius,
   );
 }

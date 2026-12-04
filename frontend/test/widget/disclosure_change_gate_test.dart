@@ -44,18 +44,33 @@ void main() {
     );
   });
 
-  testWidgets('a reader from revision 10 is shown the online status point '
-      'alone', (tester) async {
-    await _pump(tester, acknowledged: 10);
+  testWidgets('a reader from revision 11 is shown the surface point alone', (
+    tester,
+  ) async {
+    await _pump(tester, acknowledged: 11);
 
     expect(find.byKey(const ValueKey('disclosure-change-screen')), findsOne);
     expect(find.text('New or changed'), findsOne);
     expect(
+      find.textContaining('file sharing in group chats are unavailable'),
+      findsOne,
+    );
+  });
+
+  testWidgets('a reader from revision 10 is shown the online status and '
+      'surface points', (tester) async {
+    await _pump(tester, acknowledged: 10);
+
+    expect(find.byKey(const ValueKey('disclosure-change-screen')), findsOne);
+    expect(find.text('New or changed'), findsNWidgets(2));
+    expect(
       find.textContaining('verified contacts you share a chat with'),
       findsOne,
     );
-    // Nothing else moved at revision 11, so no other point carries a badge.
-    expect(find.textContaining('group chats cannot send files'), findsOne);
+    expect(
+      find.textContaining('file sharing in group chats are unavailable'),
+      findsOne,
+    );
   });
 
   testWidgets('a reader from revision 9 is shown the two points revision 10 '
@@ -68,7 +83,10 @@ void main() {
       find.textContaining('In Settings you can turn on receiving while closed'),
       findsOne,
     );
-    expect(find.textContaining('group chats cannot send files'), findsOne);
+    expect(
+      find.textContaining('file sharing in group chats are unavailable'),
+      findsOne,
+    );
     // The group point did not move at revision 10, so it carries no badge.
     expect(
       find.textContaining('the same encryption as direct messages'),

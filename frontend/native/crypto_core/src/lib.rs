@@ -13,6 +13,7 @@ mod group_control;
 mod mlkem_vectors;
 mod pairwise;
 mod prekey_state;
+mod profile;
 mod protocol;
 mod provider;
 mod random;
@@ -497,9 +498,8 @@ pub unsafe extern "C" fn cp_crypto_v1_pairwise_operation(
 #[unsafe(no_mangle)]
 /// Runs one bounded deterministic-CBOR application-protocol operation.
 ///
-/// The operation-specific projection frames contain authenticated application
-/// plaintext but no secret key material. They are still cleared by the Dart FFI
-/// adapter after every call.
+/// Profile operations can return private content and keys. The native result
+/// is erased after copying it into the caller-owned output buffer.
 ///
 /// # Safety
 ///

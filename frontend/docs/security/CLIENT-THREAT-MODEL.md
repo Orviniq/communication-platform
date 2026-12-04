@@ -131,7 +131,14 @@ vectors.
   - **Owner decision (ADR-076 D7):** Whether Dart runtime must also enforce SPKI pins (or
     whether exclusive private-CA anchoring in `dart:io` suffices) remains an open owner
     decision.
-- Authenticated end-to-end encryption with domain-separated associated data.
+- Authenticated end-to-end encryption with domain-separated associated data, including
+  signed 1024-byte account profiles (`MetadataBlobV1`, [ADR-107](../architecture/decisions/107-profile-publishing.md))
+  with per-version 32-byte XChaCha20-Poly1305 keys delivered via `CPCTV001` kind 5 only to
+  own live devices, `MUTUAL` contacts, and active unblocked co-members of shared groups or
+  voice rooms (never to unverified or blocked peers; rotated immediately on block or removal).
+- §4 `CP-CONTACT-V1` QR contact-code exchange, §8 full attachment metadata stripping/W1–W2
+  warnings, and [`CLIENT_PRESENCE_AND_RECEIPTS.md`](../../../docs/client/CLIENT_PRESENCE_AND_RECEIPTS.md)
+  kind-7 privacy settings remain open post-profile phases and are never claimed as shipped.
 - Safety-number / mutual verification and prominent identity-change state. Direct
   conversations require **both** people verified (`MUTUAL`, [ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)) before
   application content is sent or admitted (on both new and existing sessions), closing

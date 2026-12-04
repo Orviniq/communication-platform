@@ -1,7 +1,9 @@
+import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
 import 'package:communication_platform/features/contacts/presentation/discoverability_settings_entry.dart';
 import 'package:communication_platform/features/notifications/presentation/notification_settings_entry.dart';
@@ -152,29 +154,55 @@ final class _LiveProfileHeader extends ConsumerWidget {
     } on Object {
       username = null;
     }
-    return _ProfileRow(username: username);
+    AuthenticatedProfile? ownProfile;
+    try {
+      ownProfile = ref.watch(ownAuthenticatedProfileProvider).value;
+    } on Object {
+      ownProfile = null;
+    }
+    return _ProfileRow(username: username, ownProfile: ownProfile);
   }
 }
 
 final class _ProfileRow extends StatelessWidget {
-  const _ProfileRow({required this.username});
+  const _ProfileRow({required this.username, this.ownProfile});
 
   final String? username;
+  final AuthenticatedProfile? ownProfile;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final name = username;
+    final profile = ownProfile;
+    final avatarLabel = profile?.displayName ?? name;
     return Card(
       child: ListTile(
         key: const ValueKey('settings-profile'),
-        leading: name == null
+        leading: avatarLabel == null
             ? const AppIcon(AppIcons.settings, decorative: true)
-            : ContactAvatar(username: name, semanticLabel: name),
+            : ContactAvatar(
+                username: avatarLabel,
+                authenticatedSeed: profile?.avatarSeed,
+                semanticLabel: avatarLabel,
+              ),
         title: Text(
-          name == null ? l10n.profileEditTitle : l10n.settingsSignedInAs(name),
+          profile != null
+              ? profile.displayName
+              : name == null
+              ? l10n.profileEditTitle
+              : l10n.settingsSignedInAs(name),
         ),
-        subtitle: Text(l10n.settingsProfileSummary),
+        subtitle: profile != null && name != null
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('@$name', textDirection: TextDirection.ltr),
+                  Text(l10n.settingsProfileSummary),
+                ],
+              )
+            : Text(l10n.settingsProfileSummary),
         trailing: const AppIcon(AppIcons.forward, decorative: true),
         onTap: () => context.go('/settings/profile'),
       ),

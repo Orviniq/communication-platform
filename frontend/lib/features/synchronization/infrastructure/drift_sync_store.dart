@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
+import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
@@ -38,8 +41,11 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
     this.database, {
     this.config = const FixedServerConfig.fallback(),
     this.identityCrypto,
+    this.contactControlCrypto,
+    this.applicationProtocol,
     this.clock,
     this.verificationObserver,
+    this.mayDeliverProfileKey,
     this.maximumInboxEntries = 10000,
     this.maximumOutboxTargets = 50000,
     this.maximumHeldPerSender = HeldEnvelopePolicy.maximumPerSender,
@@ -53,8 +59,12 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
 
   final LocalDatabase database;
   final IdentityCryptoPort? identityCrypto;
+  final ContactControlCryptoPort? contactControlCrypto;
+  final ApplicationProtocolPort? applicationProtocol;
   final TimeSource? clock;
   final PeerVerificationObserver? verificationObserver;
+  final Future<bool> Function(String operationId, String peer)?
+  mayDeliverProfileKey;
 
   /// The deployment's ceilings, which this store measures the server's answers
   /// against and cuts its own batches to.
@@ -755,6 +765,7 @@ WHERE c.singleton_id = 1
         deviceControlEvent: pairwise.deviceControlEvent,
         contactControl: pairwise.contactControl,
         contactControlPlan: pairwise.contactControlPlan,
+        profilePublishPlan: pairwise.profilePublishPlan,
         discardOpenedPayload: pairwise.discardOpenedPayload,
         historyApplicationEvents: pairwise.historyApplicationEvents,
       );
@@ -762,6 +773,8 @@ WHERE c.singleton_id = 1
         database,
         config: config,
         identityCrypto: identityCrypto,
+        contactControlCrypto: contactControlCrypto,
+        applicationProtocol: applicationProtocol,
         clock: clock,
       );
       if (room != null) {
@@ -1550,6 +1563,81 @@ END
           ))
           .go();
 
+  Future<List<({String userId, int version, int attempts, int nextRetryMs})>>
+  readDuePendingProfileRefreshes({required int nowMs}) async {
+    final prefix = DriftPairwiseTransportStore.pendingProfileRefreshPrefix;
+    final rows = await (database.select(
+      database.localPreferences,
+    )..where((row) => row.preferenceKey.like('$prefix%'))).get();
+    final due =
+        <({String userId, int version, int attempts, int nextRetryMs})>[];
+    for (final row in rows) {
+      final userId = row.preferenceKey.substring(prefix.length);
+      if (userId.isEmpty) continue;
+      var version = row.valueVersion;
+      var attempts = 0;
+      var nextRetryMs = 0;
+      if (row.valueCiphertext.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(utf8.decode(row.valueCiphertext));
+          if (decoded is Map) {
+            version = (decoded['version'] as int?) ?? version;
+            attempts = (decoded['attempts'] as int?) ?? 0;
+            nextRetryMs = (decoded['next_retry_ms'] as int?) ?? 0;
+          }
+        } on Object {
+          // Use raw column version when legacy or empty marker bytes exist.
+        }
+      }
+      if (nextRetryMs <= nowMs) {
+        due.add((
+          userId: userId,
+          version: version,
+          attempts: attempts,
+          nextRetryMs: nextRetryMs,
+        ));
+      }
+    }
+    return due;
+  }
+
+  Future<void> reschedulePendingProfileRefresh({
+    required String userId,
+    required int version,
+    required int attempts,
+    required int nextRetryMs,
+  }) async {
+    final key =
+        '${DriftPairwiseTransportStore.pendingProfileRefreshPrefix}'
+        '${userId.toLowerCase()}';
+    await database
+        .into(database.localPreferences)
+        .insertOnConflictUpdate(
+          LocalPreferencesCompanion.insert(
+            preferenceKey: key,
+            valueCiphertext: Uint8List.fromList(
+              utf8.encode(
+                jsonEncode({
+                  'version': version,
+                  'attempts': attempts,
+                  'next_retry_ms': nextRetryMs,
+                }),
+              ),
+            ),
+            valueVersion: version,
+          ),
+        );
+  }
+
+  Future<void> clearPendingProfileRefresh(String userId) =>
+      (database.delete(database.localPreferences)..where(
+            (row) => row.preferenceKey.equals(
+              '${DriftPairwiseTransportStore.pendingProfileRefreshPrefix}'
+              '${userId.toLowerCase()}',
+            ),
+          ))
+          .go();
+
   Future<void> _stopBlockedDirectOutbox(DateTime now) async {
     if (identityCrypto != null) {
       await _stopNonMutualDirectOutbox(now);
@@ -1727,6 +1815,31 @@ WHERE chat.kind = ${ConversationKind.direct.index}
             .toList(growable: false);
         if (dueRows.isEmpty) {
           return null;
+        }
+        if (first.operationId.startsWith('profile-key:')) {
+          final peer = first.recipientUserId;
+          if (dueRows.any((row) => row.recipientUserId != peer) ||
+              !(await mayDeliverProfileKey?.call(first.operationId, peer) ??
+                  false)) {
+            await (database.update(database.outboxOperations)..where(
+                  (row) =>
+                      row.operationId.equals(first!.operationId) &
+                      row.attemptState.isNotIn([
+                        OutboxAttemptState.accepted.index,
+                        OutboxAttemptState.permanentlyFailed.index,
+                      ]),
+                ))
+                .write(
+                  OutboxOperationsCompanion(
+                    attemptState: Value(
+                      OutboxAttemptState.permanentlyFailed.index,
+                    ),
+                    terminalAt: Value(now),
+                    nextAttemptAt: const Value(null),
+                  ),
+                );
+            return null;
+          }
         }
         final ids = dueRows
             .map((row) => row.recipientDeviceId)

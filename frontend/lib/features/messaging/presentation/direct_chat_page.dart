@@ -479,11 +479,11 @@ class _ProjectedConversationPageState
         ? strings.userUnknown
         : '@$username';
     final peerAvatarSeed =
-        peerUserId != null &&
-            !savedMessages &&
-            contactResolved &&
-            (resolvedContact?.presentationName.isEmpty ?? true)
-        ? groupAvatarSeed(peerUserId)
+        peerUserId != null && !savedMessages && contactResolved
+        ? resolvedContact?.authenticatedAvatarSeed ??
+              ((resolvedContact?.presentationName.isEmpty ?? true)
+                  ? groupAvatarSeed(peerUserId)
+                  : null)
         : null;
     // Registering visibility here rather than inside the view keeps it tied to
     // the route that actually resolved a conversation identity, and to the
