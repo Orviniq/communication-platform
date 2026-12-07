@@ -55,6 +55,7 @@ final class AuthenticationAssembly {
       tokens: tokenStore,
       coordinator: networking.tokenCoordinator,
       runtime: localStorage,
+      lifecycle: lifecycle,
     );
     final enrollmentStore = DriftEnrollmentJournalStore(
       runtime: localStorage,

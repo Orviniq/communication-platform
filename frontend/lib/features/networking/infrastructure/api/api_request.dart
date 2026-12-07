@@ -112,6 +112,7 @@ final class ApiRequest<T> {
     this.replaySafety = ReplaySafety.never,
     this.lifecyclePolicy = RequestLifecyclePolicy.standard,
     this.capturedAccessToken,
+    this.onResponseLost,
     this.queryParameters = const {},
     this.headers = const {},
     this.body,
@@ -165,6 +166,11 @@ final class ApiRequest<T> {
   final ReplaySafety replaySafety;
   final RequestLifecyclePolicy lifecyclePolicy;
   final String? capturedAccessToken;
+
+  /// Observes a transport failure after the adapter consumed the request body
+  /// and before a response was available. Used by a terminal caller that
+  /// supports an explicit retry after an ambiguous result.
+  final void Function()? onResponseLost;
   final Map<String, Object?> queryParameters;
   final Map<String, String> headers;
   final Object? body;

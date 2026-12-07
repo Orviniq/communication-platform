@@ -372,7 +372,14 @@ final class _FakeSession implements AuthenticationSessionPort {
   Future<void> logout() async {}
 
   @override
-  Future<void> forgetErasedAccount() async {}
+  Future<AccountErasureSession?> captureErasureSession() async => null;
+
+  @override
+  bool isCurrentErasureSession(AccountErasureSession session) => false;
+
+  @override
+  Future<Result<void>> finishErasure(AccountErasureStatus status) async =>
+      const Result.success(null);
 }
 
 final class _FakeAccounts implements AccountAuthenticationRepository {
@@ -390,8 +397,11 @@ final class _FakeAccounts implements AccountAuthenticationRepository {
   }) async => throw UnimplementedError();
 
   @override
-  Future<Result<void>> eraseAccount({required String password}) async =>
-      throw UnimplementedError();
+  Future<Result<void>> eraseAccount({
+    required String password,
+    required String accessToken,
+    required void Function() onResponseLost,
+  }) async => throw UnimplementedError();
 }
 
 final class RecordingProviders extends ProviderObserver {

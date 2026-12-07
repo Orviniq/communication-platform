@@ -14,17 +14,25 @@ final class SecureLocalStorageRuntime {
     required PlatformProtectedStoragePort protectedStorage,
     required LocalArtifactCleanupPort cleanup,
     required LocalDatabaseExecutorFactory executorFactory,
-  }) => SecureLocalStorageRuntime._(protectedStorage, cleanup, executorFactory);
+    ErasureCleanupJournal? erasureCleanupJournal,
+  }) => SecureLocalStorageRuntime._(
+    protectedStorage,
+    cleanup,
+    executorFactory,
+    erasureCleanupJournal ?? _MemoryErasureCleanupJournal(),
+  );
 
   SecureLocalStorageRuntime._(
     this._protectedStorage,
     this._cleanup,
     this._executorFactory,
+    this.erasureCleanupJournal,
   );
 
   final PlatformProtectedStoragePort _protectedStorage;
   final LocalArtifactCleanupPort _cleanup;
   final LocalDatabaseExecutorFactory _executorFactory;
+  final ErasureCleanupJournal erasureCleanupJournal;
   LocalDatabase? _database;
   Future<Result<LocalDatabase>>? _openInFlight;
 
@@ -168,4 +176,17 @@ final class SecureLocalStorageRuntime {
 
   Future<void> wipeForRemoteRevocation() =>
       wipe(LocalWipeReason.remoteRevocation);
+}
+
+final class _MemoryErasureCleanupJournal implements ErasureCleanupJournal {
+  String? _status;
+
+  @override
+  Future<String?> read() async => _status;
+
+  @override
+  Future<void> write(String status) async => _status = status;
+
+  @override
+  Future<void> clear() async => _status = null;
 }

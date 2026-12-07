@@ -183,5 +183,14 @@ String authenticationMessageText(
     l10n.authStorageUnavailableMessage,
   AuthenticationMessage.localCleanupFailed =>
     l10n.authLocalCleanupFailedMessage,
+  AuthenticationMessage.erasureConfirmed => l10n.authErasureConfirmedMessage,
+  AuthenticationMessage.erasureInferred => l10n.authErasureInferredMessage,
+  AuthenticationMessage.erasureUnknown => l10n.authErasureUnknownMessage,
+  AuthenticationMessage.erasureConfirmedCleanupFailed =>
+    l10n.authErasureConfirmedCleanupFailedMessage,
+  AuthenticationMessage.erasureInferredCleanupFailed =>
+    l10n.authErasureInferredCleanupFailedMessage,
+  AuthenticationMessage.erasureUnknownCleanupFailed =>
+    l10n.authErasureUnknownCleanupFailedMessage,
   AuthenticationMessage.generic => l10n.authGenericErrorMessage,
 };

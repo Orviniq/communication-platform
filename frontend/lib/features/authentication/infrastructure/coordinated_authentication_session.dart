@@ -94,19 +94,32 @@ final class LocalAuthenticationTerminationHandler
 }
 
 final class CoordinatedAuthenticationSession
-    implements AuthenticationSessionPort, LocalCleanupRetryPort {
-  const CoordinatedAuthenticationSession({
+    implements
+        AuthenticationSessionPort,
+        LocalCleanupRetryPort,
+        ErasureCleanupStatePort {
+  CoordinatedAuthenticationSession({
     required this.tokens,
     required this.coordinator,
     required this.runtime,
+    this.lifecycle,
   });
 
   final SecureSessionTokenAdapter tokens;
   final AccessTokenCoordinator coordinator;
   final SecureLocalStorageRuntime runtime;
+  final AuthenticationLifecycleBus? lifecycle;
+  Object _sessionIdentity = Object();
+  bool _acceptingLogin = false;
+  AccountErasureStatus? _pendingErasure;
 
   @override
-  Future<LoginHint> readLoginHint() => tokens.readLoginHint();
+  Future<LoginHint> readLoginHint() async {
+    if (await pendingErasureCleanup() != null) {
+      return const LoginHint();
+    }
+    return tokens.readLoginHint();
+  }
 
   @override
   Future<Result<AccountSessionBoundary>> acceptLogin({
@@ -114,7 +127,19 @@ final class CoordinatedAuthenticationSession
     required AccountSessionGrant grant,
     required bool replacedKnownDevice,
   }) async {
+    if (_acceptingLogin) {
+      return const Result.failure(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
+    }
+    _acceptingLogin = true;
     try {
+      if (await pendingErasureCleanup() != null) {
+        return const Result.failure(
+          StorageFailure(StorageFailureKind.unavailable),
+        );
+      }
+      _sessionIdentity = Object();
       if (replacedKnownDevice) {
         await tokens.clear();
         await runtime.wipeForSelfRevocation();
@@ -151,6 +176,8 @@ final class CoordinatedAuthenticationSession
       return const Result.failure(
         StorageFailure(StorageFailureKind.unavailable),
       );
+    } finally {
+      _acceptingLogin = false;
     }
   }
 
@@ -172,6 +199,12 @@ final class CoordinatedAuthenticationSession
   }
 
   Future<Result<AccountSessionBoundary>> _restore() async {
+    if (await pendingErasureCleanup() != null) {
+      tokens.blockForErasure();
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
     final before = await tokens.read();
     if (before == null ||
         before.accessToken.scope != SessionScope.full ||
@@ -218,10 +251,132 @@ final class CoordinatedAuthenticationSession
   }
 
   @override
-  Future<void> logout() => coordinator.logout();
+  Future<void> logout() {
+    _sessionIdentity = Object();
+    return coordinator.logout();
+  }
+
+  @override
+  Future<AccountErasureSession?> captureErasureSession() async {
+    final identity = _sessionIdentity;
+    final current = await tokens.read();
+    if (_acceptingLogin ||
+        current == null ||
+        current.accessToken.scope != SessionScope.full ||
+        current.userId == null ||
+        current.deviceId == null ||
+        !identical(identity, _sessionIdentity)) {
+      return null;
+    }
+    return AccountErasureSession(
+      identity: (identity, current.userId, current.deviceId),
+      accessToken: current.accessToken.value,
+    );
+  }
+
+  @override
+  bool isCurrentErasureSession(AccountErasureSession session) =>
+      switch (session.identity) {
+        (final Object epoch, String _, String _) =>
+          !_acceptingLogin && identical(epoch, _sessionIdentity),
+        _ => false,
+      };
+
+  @override
+  Future<AccountErasureStatus?> pendingErasureCleanup() async {
+    final pending = _pendingErasure;
+    if (pending != null) {
+      return pending;
+    }
+    final stored = await runtime.erasureCleanupJournal.read();
+    return stored == null ? null : AccountErasureStatus.values.byName(stored);
+  }
+
+  @override
+  Future<Result<void>> finishErasure(AccountErasureStatus status) async {
+    _sessionIdentity = Object();
+    _pendingErasure = status;
+    tokens.blockForErasure();
+    final result = await _finishLocalErasure(status, dropDurableToken: true);
+    lifecycle?.emit(
+      status == AccountErasureStatus.unknownAfterRevocation
+          ? AuthenticationTermination.revoked
+          : AuthenticationTermination.logout,
+      localCleanupFailed: result is FailureResult<void>,
+    );
+    return result;
+  }
+
+  Future<Result<void>> _finishLocalErasure(
+    AccountErasureStatus status, {
+    required bool dropDurableToken,
+  }) async {
+    final journal = runtime.erasureCleanupJournal;
+    var recorded = false;
+    try {
+      // Record the obligation before waiting for any pending token write.
+      // Sign-in and restoration check the journal before accepting a session.
+      await journal.write(status.name);
+      recorded = true;
+    } on Object {
+      // Continue destroying credentials even if recording the status fails.
+    }
+
+    Future<void> clean() async {
+      if (dropDurableToken) {
+        try {
+          await tokens.clear();
+        } on Object {
+          // The key and database wipe below also removes the durable token.
+        }
+      }
+      try {
+        if (status == AccountErasureStatus.unknownAfterRevocation) {
+          await runtime.wipeForRemoteRevocation();
+        } else {
+          await runtime.wipeForLogout();
+        }
+      } on Object {
+        if (!recorded) {
+          await journal.write(status.name);
+        }
+        rethrow;
+      }
+      await journal.clear();
+    }
+
+    try {
+      final current = coordinator;
+      if (current is LocalSessionDiscardCoordinator) {
+        await (current as LocalSessionDiscardCoordinator).discardSessionLocally(
+          clean,
+        );
+      } else {
+        await clean();
+      }
+      _pendingErasure = null;
+      tokens.allowAfterErasure();
+      return const Result.success(null);
+    } on Object {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
 
   @override
   Future<Result<void>> retryLocalCleanup() async {
+    try {
+      if (await pendingErasureCleanup() case final status?) {
+        _pendingErasure = status;
+        tokens.blockForErasure();
+        return _finishLocalErasure(status, dropDurableToken: false);
+      }
+    } on Object {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
     tokens.clearMemory();
     var failed = false;
     try {
@@ -237,19 +392,6 @@ final class CoordinatedAuthenticationSession
     return failed
         ? const Result.failure(StorageFailure(StorageFailureKind.unavailable))
         : const Result.success(null);
-  }
-
-  @override
-  Future<void> forgetErasedAccount() async {
-    // Dropping the token first is what makes the logout below local. The
-    // coordinator sends `POST /auth/logout` only when the store still holds a
-    // token to revoke, so clearing it leaves exactly the rest of a logout: the
-    // session generation advances, the wipe runs, and the termination that
-    // lands the user on sign-in is emitted with `logout` rather than
-    // `revoked`. The token is already dead — the account it named is gone.
-    await tokens.clear();
-    tokens.clearMemory();
-    await coordinator.logout();
   }
 
   SessionScope _networkScope(AccountSessionScope scope) => switch (scope) {

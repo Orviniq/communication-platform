@@ -9,7 +9,8 @@ import 'package:communication_platform/features/networking/application/ports/tok
 import 'package:communication_platform/features/networking/domain/session_tokens.dart';
 import 'package:communication_platform/features/server_config/domain/server_config_model.dart';
 
-final class TokenCoordinator implements AccessTokenCoordinator {
+final class TokenCoordinator
+    implements AccessTokenCoordinator, LocalSessionDiscardCoordinator {
   TokenCoordinator({
     required this.store,
     required this.renewExchange,
@@ -398,7 +399,21 @@ final class TokenCoordinator implements AccessTokenCoordinator {
         return _wipe(reason);
       });
 
-  Future<void> _wipe(SessionTerminationReason reason) async {
+  @override
+  Future<void> discardSessionLocally(
+    Future<void> Function() eraseLocalState,
+  ) async {
+    while (_teardownInFlight != null) {
+      await _teardownInFlight;
+    }
+    await _singleFlightTeardown(() async {
+      _sessionGeneration += 1;
+      await _waitForTokenWrite();
+      await eraseLocalState();
+    });
+  }
+
+  Future<void> _waitForTokenWrite() async {
     final pendingWrite = _tokenWriteInFlight;
     if (pendingWrite != null) {
       try {
@@ -407,6 +422,10 @@ final class TokenCoordinator implements AccessTokenCoordinator {
         // A failing late write must never prevent local teardown.
       }
     }
+  }
+
+  Future<void> _wipe(SessionTerminationReason reason) async {
+    await _waitForTokenWrite();
     var storeClearFailed = false;
     try {
       await store.clear();

@@ -5,10 +5,15 @@ final class AuthenticationRouteState extends ChangeNotifier {
   AuthenticationRouteAccess _access = AuthenticationRouteAccess.dormant;
   String? _intendedLocation;
   bool _suppressNextSignedOutCapture = false;
+  bool _endedByErasure = false;
 
   AuthenticationRouteAccess get access => _access;
 
   void update(AuthenticationViewState state) {
+    _endedByErasure = state.erasureStatus != null;
+    if (_endedByErasure) {
+      _intendedLocation = null;
+    }
     if (_access == state.access) {
       return;
     }
@@ -51,7 +56,7 @@ final class AuthenticationRouteState extends ChangeNotifier {
         if (!isPublic || isRestoring || isPending || isEnrollment) {
           if (_suppressNextSignedOutCapture) {
             _suppressNextSignedOutCapture = false;
-          } else if (!isPublic) {
+          } else if (!isPublic && !_endedByErasure) {
             _intendedLocation ??= location;
           }
           return '/login';

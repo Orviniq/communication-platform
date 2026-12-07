@@ -584,6 +584,42 @@ abstract class AppLocalizations {
   /// **'Protected storage is unavailable. Fix device storage and try again.'**
   String get authStorageUnavailableMessage;
 
+  /// No description provided for @authErasureConfirmedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server erased your account.'**
+  String get authErasureConfirmedMessage;
+
+  /// No description provided for @authErasureInferredMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your account appears to have been erased after the previous request.'**
+  String get authErasureInferredMessage;
+
+  /// No description provided for @authErasureUnknownMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your session was revoked. We could not determine whether your account was erased.'**
+  String get authErasureUnknownMessage;
+
+  /// No description provided for @authErasureConfirmedCleanupFailedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'The server erased your account. Retry cleanup on this device before signing in again.'**
+  String get authErasureConfirmedCleanupFailedMessage;
+
+  /// No description provided for @authErasureInferredCleanupFailedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your account appears to have been erased. Retry cleanup on this device before signing in again.'**
+  String get authErasureInferredCleanupFailedMessage;
+
+  /// No description provided for @authErasureUnknownCleanupFailedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your session was revoked and account erasure is unconfirmed. Retry cleanup on this device before signing in again.'**
+  String get authErasureUnknownCleanupFailedMessage;
+
   /// No description provided for @authLocalCleanupFailedMessage.
   ///
   /// In en, this message translates to:
@@ -3502,6 +3538,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Erasing…'**
   String get eraseAccountWorkingAction;
+
+  /// No description provided for @eraseAccountResponseLostMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'We did not receive an answer. To retry erasing your account, enter your password and submit again.'**
+  String get eraseAccountResponseLostMessage;
 
   /// No description provided for @eraseAccountWrongPassword.
   ///

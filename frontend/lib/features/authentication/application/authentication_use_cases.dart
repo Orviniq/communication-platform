@@ -141,57 +141,118 @@ final class RestoreAccountSession
 
   Future<Result<AccountSessionBoundary>> call() => session.restore();
 
+  Future<AccountErasureStatus?> pendingErasureCleanup() async {
+    final current = session;
+    if (current is ErasureCleanupStatePort) {
+      return (current as ErasureCleanupStatePort).pendingErasureCleanup();
+    }
+    return null;
+  }
+
   @override
   Future<Result<AccountSessionBoundary>> execute(NoInput input) => call();
 }
 
-/// Erases the account this session belongs to, and takes the session with it.
-///
-/// The four answers the route documents are mapped here rather than in the
-/// screen, so the screen never reads a `code` and never reads a `detail`. Two
-/// of them are the same outcome: a `204` and the `401 token_revoked` that a
-/// retry of a lost answer gets both mean the account is gone.
+/// Makes one explicit erasure request with the current session's credential.
 final class EraseAccount
     implements UseCase<AccountErasureOutcome, EraseAccountInput> {
   EraseAccount(this.repository, this.session);
 
-  /// The wrong passwords that lock the username for fifteen minutes, on this
-  /// route and on `POST /api/v1/auth/login` alike. The server counts; this is
-  /// carried out so wording can warn before the last try, and gates nothing.
   static const int attemptAllowance = 5;
 
   final AccountAuthenticationRepository repository;
   final AuthenticationSessionPort session;
-
-  /// Wrong passwords sent since the server last showed the counting window
-  /// closed. A count, never the password: nothing here retains what was typed.
+  Object? _countingSession;
+  Object? _lostResponseSession;
   int _wrongPasswords = 0;
+  bool _submitting = false;
 
-  Future<Result<AccountErasureOutcome>> call({required String password}) =>
-      execute(EraseAccountInput(password: password));
-
-  @override
-  Future<Result<AccountErasureOutcome>> execute(EraseAccountInput input) async {
-    final password = input.password;
+  Future<Result<AccountErasureOutcome>> call({
+    required String password,
+    void Function(AccountErasureStatus)? onEnding,
+  }) async {
     if (password.isEmpty ||
         password.length > AuthenticationInputPolicy.maximumPasswordLength) {
-      // Deliberately not `AuthenticationInputPolicy.isPasswordValid`. That is
-      // the rule this client applies when a password is *created*, and an
-      // account whose password predates it must still be able to leave.
-      // Refused here is only what the route cannot accept — and refusing it
-      // locally spends none of the five tries the username has.
+      // Account passwords can predate the current password creation policy.
       return const Result.failure(
         ValidationFailure(ValidationFailureKind.invalidInput),
       );
     }
+    if (_submitting) {
+      return const Result.failure(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
+    }
+    _submitting = true;
+    try {
+      return await _submit(password, onEnding);
+    } finally {
+      _submitting = false;
+    }
+  }
 
-    final result = await repository.eraseAccount(password: password);
+  @override
+  Future<Result<AccountErasureOutcome>> execute(EraseAccountInput input) =>
+      call(password: input.password);
+
+  Future<Result<AccountErasureOutcome>> _submit(
+    String password,
+    void Function(AccountErasureStatus)? onEnding,
+  ) async {
+    final AccountErasureSession? captured;
+    try {
+      captured = await session.captureErasureSession();
+    } on Object {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+    if (captured == null || !session.isCurrentErasureSession(captured)) {
+      _resetAttempts();
+      _countingSession = null;
+      return const Result.failure(
+        AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+      );
+    }
+    if (_countingSession != captured.identity) {
+      _resetAttempts();
+      _countingSession = captured.identity;
+    }
+    final explicitRetry = _lostResponseSession == captured.identity;
+    var responseLost = false;
+    final result = await repository.eraseAccount(
+      password: password,
+      accessToken: captured.accessToken,
+      onResponseLost: () => responseLost = true,
+    );
+    if (!session.isCurrentErasureSession(captured)) {
+      _resetAttempts();
+      _countingSession = null;
+      return const Result.failure(
+        AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+      );
+    }
+    if (result case FailureResult(failure: TransportFailure())) {
+      if (responseLost) {
+        _lostResponseSession = captured.identity;
+      }
+      return Result.success(
+        AccountErasureTransportFailed(responseLost: responseLost),
+      );
+    }
+    _lostResponseSession = null;
     switch (result) {
       case Success():
+        return _finish(AccountErasureStatus.confirmed, onEnding);
       case FailureResult(
         failure: BackendFailure(code: BackendFailureCode.tokenRevoked),
       ):
-        return _erased();
+        return _finish(
+          explicitRetry
+              ? AccountErasureStatus.inferredFromRetry
+              : AccountErasureStatus.unknownAfterRevocation,
+          onEnding,
+        );
       case FailureResult(
         failure: BackendFailure(code: BackendFailureCode.invalidCredentials),
       ):
@@ -208,10 +269,6 @@ final class EraseAccount
           retryAfter: final retryAfter,
         ),
       ):
-        // The window this client was counting against is over: either the
-        // lock has just consumed the whole allowance, or the limit that
-        // refused was the account's ordinary one and the tally was never
-        // about it. Either way the next window starts fresh.
         _wrongPasswords = 0;
         return Result.success(AccountErasureLocked(retryAfter: retryAfter));
       case FailureResult(failure: final failure):
@@ -219,10 +276,30 @@ final class EraseAccount
     }
   }
 
-  Future<Result<AccountErasureOutcome>> _erased() async {
+  void _resetAttempts() {
+    _lostResponseSession = null;
     _wrongPasswords = 0;
-    await session.forgetErasedAccount();
-    return const Result.success(AccountErased());
+  }
+
+  Future<Result<AccountErasureOutcome>> _finish(
+    AccountErasureStatus status,
+    void Function(AccountErasureStatus)? onEnding,
+  ) async {
+    _resetAttempts();
+    var cleanupFailed = true;
+    try {
+      onEnding?.call(status);
+    } finally {
+      try {
+        cleanupFailed =
+            await session.finishErasure(status) is FailureResult<void>;
+      } on Object {
+        // The server outcome still stands if the local boundary throws.
+      }
+    }
+    return Result.success(
+      AccountErasureEnded(status, localCleanupFailed: cleanupFailed),
+    );
   }
 }
 
@@ -245,9 +322,14 @@ final class RetryLocalCleanup implements UseCase<void, NoInput> {
 
   final AuthenticationSessionPort session;
 
-  Future<Result<void>> call() {
+  Future<Result<void>> call({bool localOnly = false}) {
     if (session case final LocalCleanupRetryPort retryPort) {
       return retryPort.retryLocalCleanup();
+    }
+    if (localOnly) {
+      return Future.value(
+        const Result.failure(StorageFailure(StorageFailureKind.unavailable)),
+      );
     }
     return _fallback();
   }

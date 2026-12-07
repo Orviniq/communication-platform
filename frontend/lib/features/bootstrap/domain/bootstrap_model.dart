@@ -145,6 +145,10 @@ final class LocalStateDiscovered extends LocalStateDiscoveryResult {
   final LocalBootstrapState localState;
 }
 
+final class LocalErasureCleanupPending extends LocalStateDiscoveryResult {
+  const LocalErasureCleanupPending();
+}
+
 final class LocalStateDiscoveryUnavailable extends LocalStateDiscoveryResult {
   const LocalStateDiscoveryUnavailable();
 }

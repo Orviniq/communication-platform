@@ -91,7 +91,11 @@ final class WidgetAuthenticationRepository
   int get eraseCalls => erasePasswords.length;
 
   @override
-  Future<Result<void>> eraseAccount({required String password}) async {
+  Future<Result<void>> eraseAccount({
+    required String password,
+    required String accessToken,
+    required void Function() onResponseLost,
+  }) async {
     final index = erasePasswords.length;
     erasePasswords.add(password);
     return index < eraseResults.length
@@ -161,11 +165,22 @@ final class WidgetAuthenticationSession
   int logouts = 0;
 
   @override
-  Future<void> forgetErasedAccount() async {
-    forgotErasedAccount = true;
+  Future<AccountErasureSession?> captureErasureSession() async =>
+      AccountErasureSession(identity: this, accessToken: 'fixture-token');
+
+  @override
+  bool isCurrentErasureSession(AccountErasureSession session) =>
+      identical(session.identity, this);
+
+  @override
+  Future<Result<void>> finishErasure(AccountErasureStatus status) async {
+    erasureStatus = status;
+    return const Result.success(null);
   }
 
-  bool forgotErasedAccount = false;
+  AccountErasureStatus? erasureStatus;
+  bool get forgotErasedAccount =>
+      erasureStatus == AccountErasureStatus.confirmed;
 
   @override
   Future<Result<void>> retryLocalCleanup() async => const Result.success(null);

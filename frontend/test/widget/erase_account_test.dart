@@ -6,6 +6,7 @@ import 'package:communication_platform/app/design_system/app_theme.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/authentication/domain/authentication_model.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_route_state.dart';
 import 'package:communication_platform/features/server_config/domain/server_config_model.dart';
@@ -200,13 +201,9 @@ void main() {
       );
     });
 
-    testWidgets('a 401 token_revoked on a retry counts as success', (
+    testWidgets('first token_revoked signs out with erasure unknown', (
       tester,
     ) async {
-      // The answer to the first call was lost, the user pressed the button
-      // again, and the token that call presented died with the account. The
-      // first call landed, so this is the same outcome as a 204 and never an
-      // error the user has to interpret.
       final container = await _pump(
         tester,
         routed: true,
@@ -217,17 +214,26 @@ void main() {
       await _open(tester);
       await _submit(tester, 'correct-horse-battery-staple');
 
-      expect(_session(container).forgotErasedAccount, isTrue);
       expect(
-        container.read(authenticationControllerProvider).access,
-        AuthenticationRouteAccess.signedOut,
+        _session(container).erasureStatus,
+        AccountErasureStatus.unknownAfterRevocation,
+      );
+      expect(_repository(container).eraseCalls, 1);
+      expect(
+        container.read(authenticationControllerProvider),
+        isA<AuthenticationViewState>()
+            .having(
+              (state) => state.access,
+              'access',
+              AuthenticationRouteAccess.signedOut,
+            )
+            .having(
+              (state) => state.message,
+              'message',
+              AuthenticationMessage.erasureUnknown,
+            ),
       );
       expect(find.byKey(const ValueKey('sign-in-destination')), findsOneWidget);
-      expect(
-        find.textContaining('revoked'),
-        findsNothing,
-        reason: 'a landed erasure is never reported as a revoked session',
-      );
     });
 
     testWidgets('a wrong password counts the tries and names the lock', (

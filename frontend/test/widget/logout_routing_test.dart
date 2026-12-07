@@ -20,6 +20,7 @@ import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/application/authentication_use_cases.dart';
 import 'package:communication_platform/features/authentication/application/ports/authentication_ports.dart';
+import 'package:communication_platform/features/authentication/domain/authentication_model.dart';
 import 'package:communication_platform/features/authentication/infrastructure/coordinated_authentication_session.dart';
 import 'package:communication_platform/features/authentication/infrastructure/dio_account_authentication_repository.dart';
 import 'package:communication_platform/features/authentication/infrastructure/secure_session_token_adapter.dart';
@@ -43,7 +44,7 @@ import 'package:communication_platform/features/synchronization/domain/sync_mode
 import 'package:communication_platform/features/voice/application/room_use_cases.dart';
 import 'package:communication_platform/features/voice/application/voice_call_controller.dart';
 import 'package:dio/dio.dart';
-import 'package:drift/drift.dart' hide isNull;
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -108,6 +109,324 @@ void main() {
     // The application's route guard is not composed in this harness, so
     // whether it then leaves Settings is not asked here: what is asked is that
     // the answer of the dialog reaches the log out at all.
+  });
+
+  group('real router and terminal account erasure', () {
+    testWidgets(
+      'password refusal and throttle leave the session and form active',
+      (tester) async {
+        var response = _eraseError(401, 'invalid_credentials');
+        final env = await _pumpRealLogoutApp(
+          tester,
+          eraseHandler: (_, _, _) async => response,
+        );
+        await _signInViaUi(tester, env, username: 'account_a', userId: _userA);
+        await _openSettingsTab(tester);
+        await _openErase(tester);
+
+        await _submitErase(tester);
+        expect(find.textContaining('1 of 5 tries used'), findsOneWidget);
+        expect(
+          find.textContaining('locked for fifteen minutes'),
+          findsOneWidget,
+        );
+        _expectRequestCounts(env.adapter, deletes: 1);
+
+        response = _eraseError(429, 'throttled', retryAfter: '61');
+        await _submitErase(tester);
+        expect(find.textContaining('2 minutes'), findsOneWidget);
+        expect(
+          env.container.read(authenticationControllerProvider).access,
+          AuthenticationRouteAccess.fullScope,
+        );
+        expect(
+          find.byKey(const ValueKey('erase-account-password')),
+          findsOneWidget,
+        );
+        _expectRequestCounts(env.adapter, deletes: 2);
+        expect(env.cleanup.erases, 0);
+      },
+    );
+
+    for (final afterLostResponse in [false, true]) {
+      testWidgets(
+        'revoked erasure with prior lost response = $afterLostResponse',
+        (tester) async {
+          var first = true;
+          final env = await _pumpRealLogoutApp(
+            tester,
+            eraseHandler: (options, request, _) async {
+              await request!.drain<void>();
+              if (first && afterLostResponse) {
+                first = false;
+                throw DioException(
+                  requestOptions: options,
+                  type: DioExceptionType.connectionError,
+                );
+              }
+              return _eraseError(401, 'token_revoked');
+            },
+          );
+          await _signInViaUi(
+            tester,
+            env,
+            username: 'account_a',
+            userId: _userA,
+          );
+          await _openSettingsTab(tester);
+          await _openErase(tester);
+          await _submitErase(tester);
+
+          if (afterLostResponse) {
+            expect(
+              find.textContaining('We did not receive an answer'),
+              findsOneWidget,
+            );
+            expect(
+              find.byKey(const ValueKey('erase-account-password')),
+              findsOneWidget,
+            );
+            _expectRequestCounts(env.adapter, deletes: 1);
+            expect(env.cleanup.erases, 0);
+            await _submitErase(tester);
+          }
+
+          expect(find.byKey(const ValueKey('login-screen')), findsOneWidget);
+          expect(find.byKey(const ValueKey('settings-screen')), findsNothing);
+          final state = env.container.read(authenticationControllerProvider);
+          expect(
+            state.erasureStatus,
+            afterLostResponse
+                ? AccountErasureStatus.inferredFromRetry
+                : AccountErasureStatus.unknownAfterRevocation,
+          );
+          expect(
+            find.textContaining(
+              afterLostResponse
+                  ? 'appears to have been erased'
+                  : 'could not determine whether your account was erased',
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('login-retry-cleanup')),
+            findsNothing,
+          );
+          _expectRequestCounts(env.adapter, deletes: afterLostResponse ? 2 : 1);
+          expect(env.storage.destroys, 1);
+          expect(env.cleanup.erases, 1);
+        },
+      );
+    }
+
+    testWidgets('account B cannot use account A response-loss provenance', (
+      tester,
+    ) async {
+      var first = true;
+      final env = await _pumpRealLogoutApp(
+        tester,
+        eraseHandler: (options, request, _) async {
+          await request!.drain<void>();
+          if (first) {
+            first = false;
+            expect(
+              options.headers['authorization'],
+              'Bearer token-for-account_a',
+            );
+            throw DioException(
+              requestOptions: options,
+              type: DioExceptionType.connectionError,
+            );
+          }
+          expect(
+            options.headers['authorization'],
+            'Bearer token-for-account_b',
+          );
+          return _eraseError(401, 'token_revoked');
+        },
+      );
+      await _signInViaUi(tester, env, username: 'account_a', userId: _userA);
+      await _openSettingsTab(tester);
+      await _openErase(tester);
+      await _submitErase(tester);
+      expect(
+        find.textContaining('We did not receive an answer'),
+        findsOneWidget,
+      );
+      _expectRequestCounts(env.adapter, deletes: 1);
+
+      await env.coordinator.handleRevocation();
+      await _settle(tester);
+      await _seedEnrolledIdentity(env.runtime);
+      await _signInViaUi(tester, env, username: 'account_b', userId: _userB);
+      await _openSettingsTab(tester);
+      await _openErase(tester);
+      await _submitErase(tester);
+
+      expect(find.byKey(const ValueKey('login-screen')), findsOneWidget);
+      expect(
+        find.textContaining(
+          'could not determine whether your account was erased',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        env.container.read(authenticationControllerProvider).erasureStatus,
+        AccountErasureStatus.unknownAfterRevocation,
+      );
+      expect(env.terminations, [
+        AuthenticationTermination.revoked,
+        AuthenticationTermination.revoked,
+      ]);
+      _expectRequestCounts(env.adapter, deletes: 2);
+    });
+
+    testWidgets(
+      'duplicate submission sends one DELETE and 204 immediately blocks protected routes',
+      (tester) async {
+        final response = Completer<ResponseBody>();
+        final wipe = Completer<void>();
+        final cleanup = _FakeCleanup()..beforeErase = () => wipe.future;
+        final env = await _pumpRealLogoutApp(
+          tester,
+          cleanup: cleanup,
+          eraseHandler: (_, _, _) => response.future,
+        );
+        await _signInViaUi(tester, env, username: 'account_a', userId: _userA);
+        await _openSettingsTab(tester);
+        final router = GoRouter.of(
+          tester.element(find.byKey(const ValueKey('settings-screen'))),
+        );
+        await _openErase(tester);
+        await _enterErasePassword(tester);
+
+        final confirm = find.byKey(const ValueKey('erase-account-confirm'));
+        await tester.tap(confirm);
+        await tester.tap(confirm);
+        await _settle(tester);
+        expect(tester.widget<AppButton>(confirm).onPressed, isNull);
+        _expectRequestCounts(env.adapter, deletes: 1);
+
+        response.complete(ResponseBody.fromString('', 204));
+        await _settle(tester);
+        expect(find.text('The server erased your account.'), findsOneWidget);
+        expect(find.byKey(const ValueKey('login-screen')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('erase-account-password')),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<AppButton>(find.byKey(const ValueKey('login-submit')))
+              .onPressed,
+          isNull,
+        );
+        router.go('/settings/security');
+        await _settle(tester);
+        expect(
+          find.byKey(const ValueKey('security-settings-screen')),
+          findsNothing,
+        );
+
+        wipe.complete();
+        await _settle(tester);
+        expect(find.text('The server erased your account.'), findsOneWidget);
+        expect(
+          tester
+              .widget<AppField>(find.byKey(const ValueKey('login-username')))
+              .enabled,
+          isTrue,
+        );
+        _expectRequestCounts(env.adapter, deletes: 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '204 survives failed wipe and restart with a local-only cleanup retry',
+      (tester) async {
+        final directory = Directory.systemTemp.createTempSync(
+          'erasure-routing-test-',
+        );
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final journalPath = '${directory.path}/erasure';
+        final cleanup = _FakeCleanup()
+          ..beforeErase = () async => throw StateError('fixture wipe failure');
+        final env = await _pumpRealLogoutApp(
+          tester,
+          cleanup: cleanup,
+          erasureJournal: _FileErasureJournal(File(journalPath)),
+        );
+        await _signInViaUi(tester, env, username: 'account_a', userId: _userA);
+        await _openSettingsTab(tester);
+        await _openErase(tester);
+        await _submitErase(tester);
+
+        expect(
+          find.text(
+            'The server erased your account. Retry cleanup on this device before signing in again.',
+          ),
+          findsOneWidget,
+        );
+        expect(File(journalPath).readAsStringSync(), 'confirmed');
+        expect(await env.coordinator.store.read(), isNull);
+        _expectRequestCounts(env.adapter, deletes: 1);
+        await tester.pumpWidget(const SizedBox.shrink());
+
+        final restarted = await _pumpRealLogoutApp(
+          tester,
+          transport: env.adapter,
+          locale: const Locale('fa'),
+          erasureJournal: _FileErasureJournal(File(journalPath)),
+          initialLocation: '/settings/security',
+        );
+        expect(
+          find.byKey(const ValueKey('security-settings-screen')),
+          findsNothing,
+        );
+        expect(find.byKey(const ValueKey('login-screen')), findsOneWidget);
+        expect(
+          find.text(
+            'سرور حساب شما را پاک کرد. پیش از ورود دوباره، پاک‌سازی این دستگاه را دوباره امتحان کنید.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<AppField>(find.byKey(const ValueKey('login-username')))
+              .enabled,
+          isFalse,
+        );
+        final retry = find.byKey(const ValueKey('login-retry-cleanup'));
+        expect(tester.widget<AppButton>(retry).onPressed, isNotNull);
+
+        await tester.tap(retry);
+        await _settle(tester);
+
+        _expectRequestCounts(restarted.adapter, deletes: 1);
+        expect(restarted.cleanup.erases, 1);
+        expect(File(journalPath).existsSync(), isFalse);
+        expect(find.text('سرور حساب شما را پاک کرد.'), findsOneWidget);
+        expect(retry, findsNothing);
+        expect(
+          tester
+              .widget<AppField>(find.byKey(const ValueKey('login-username')))
+              .enabled,
+          isTrue,
+        );
+
+        await _seedEnrolledIdentity(restarted.runtime);
+        await _signInViaUi(
+          tester,
+          restarted,
+          username: 'account_b',
+          userId: _userB,
+        );
+        expect(find.byKey(const ValueKey('chats-list-screen')), findsOneWidget);
+        expect(restarted.cleanup.erases, 1);
+        _expectRequestCounts(restarted.adapter, deletes: 1);
+      },
+    );
   });
 
   group('real router and shared HTTP logout composition', () {
@@ -450,6 +769,11 @@ Future<_RealLogoutTestEnv> _pumpRealLogoutApp(
   WidgetTester tester, {
   Locale locale = const Locale('en'),
   _AdapterHandler? logoutHandler,
+  _AdapterHandler? eraseHandler,
+  _FakeAuthTransportAdapter? transport,
+  _FakeCleanup? cleanup,
+  ErasureCleanupJournal? erasureJournal,
+  String initialLocation = '/login',
   NetworkTimeouts logoutTimeouts = DioLogoutTokenExchange.defaultTimeouts,
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -458,15 +782,21 @@ Future<_RealLogoutTestEnv> _pumpRealLogoutApp(
   addTearDown(tester.view.resetPhysicalSize);
 
   final storage = _FakeProtectedStorage();
-  final cleanup = _FakeCleanup();
+  final artifacts = cleanup ?? _FakeCleanup();
   final runtime = SecureLocalStorageRuntime(
     protectedStorage: storage,
-    cleanup: cleanup,
+    cleanup: artifacts,
     executorFactory: (_) => NativeDatabase.memory(),
+    erasureCleanupJournal: erasureJournal,
   );
   await _seedEnrolledIdentity(runtime);
 
-  final adapter = _FakeAuthTransportAdapter(logoutHandler: logoutHandler);
+  final adapter =
+      transport ??
+      _FakeAuthTransportAdapter(
+        logoutHandler: logoutHandler,
+        eraseHandler: eraseHandler,
+      );
   final dio = Dio()..httpClientAdapter = adapter;
   final restClient = DioRestClient(
     serverOrigin: Uri.parse('https://chat.example.test'),
@@ -502,6 +832,7 @@ Future<_RealLogoutTestEnv> _pumpRealLogoutApp(
     tokens: tokenStore,
     coordinator: coordinator,
     runtime: runtime,
+    lifecycle: lifecycle,
   );
   final repository = DioAccountAuthenticationRepository(restClient);
   final useCases = AuthenticationUseCases(
@@ -585,7 +916,7 @@ Future<_RealLogoutTestEnv> _pumpRealLogoutApp(
         environment: AppEnvironment.production,
         locale: locale,
         themeMode: ThemeMode.light,
-        initialLocation: '/login',
+        initialLocation: initialLocation,
         authenticationEnabled: true,
       ),
     ),
@@ -596,7 +927,7 @@ Future<_RealLogoutTestEnv> _pumpRealLogoutApp(
     container: container,
     adapter: adapter,
     storage: storage,
-    cleanup: cleanup,
+    cleanup: artifacts,
     runtime: runtime,
     coordinator: coordinator,
     terminations: terminations,
@@ -661,9 +992,10 @@ Future<void> _tapDestination(WidgetTester tester, String label) async {
 }
 
 final class _FakeAuthTransportAdapter implements HttpClientAdapter {
-  _FakeAuthTransportAdapter({this.logoutHandler});
+  _FakeAuthTransportAdapter({this.logoutHandler, this.eraseHandler});
 
   final _AdapterHandler? logoutHandler;
+  final _AdapterHandler? eraseHandler;
   ({String userId, String deviceId, String token}) nextLoginUser = (
     userId: _userA,
     deviceId: _deviceA,
@@ -671,6 +1003,7 @@ final class _FakeAuthTransportAdapter implements HttpClientAdapter {
   );
   int logoutCalls = 0;
   int renewCalls = 0;
+  int eraseCalls = 0;
 
   @override
   Future<ResponseBody> fetch(
@@ -693,6 +1026,12 @@ final class _FakeAuthTransportAdapter implements HttpClientAdapter {
             'content-type': ['application/json'],
           },
         );
+      case '/api/v1/me' when options.method == 'DELETE':
+        eraseCalls += 1;
+        if (eraseHandler case final handler?) {
+          return handler(options, requestStream, cancelFuture);
+        }
+        return ResponseBody.fromString('', 204);
       case '/api/v1/auth/logout':
         logoutCalls += 1;
         if (logoutHandler != null) {
@@ -780,6 +1119,7 @@ final class _FakeProtectedStorage implements PlatformProtectedStoragePort {
 }
 
 final class _FakeCleanup implements LocalArtifactCleanupPort {
+  Future<void> Function()? beforeErase;
   int erases = 0;
 
   @override
@@ -792,7 +1132,83 @@ final class _FakeCleanup implements LocalArtifactCleanupPort {
   @override
   Future<void> erasePersistentArtifacts() async {
     erases += 1;
+    await beforeErase?.call();
   }
+}
+
+final class _FileErasureJournal implements ErasureCleanupJournal {
+  _FileErasureJournal(this.file);
+
+  final File file;
+
+  @override
+  Future<String?> read() async =>
+      file.existsSync() ? file.readAsStringSync() : null;
+
+  @override
+  Future<void> write(String status) async => file.writeAsStringSync(status);
+
+  @override
+  Future<void> clear() async {
+    if (file.existsSync()) {
+      file.deleteSync();
+    }
+  }
+}
+
+void _expectRequestCounts(
+  _FakeAuthTransportAdapter adapter, {
+  required int deletes,
+}) {
+  expect(
+    adapter.eraseCalls,
+    deletes,
+    reason: 'DELETE /api/v1/me request count',
+  );
+  expect(
+    adapter.renewCalls,
+    0,
+    reason: 'POST /api/v1/auth/renew request count',
+  );
+  expect(
+    adapter.logoutCalls,
+    0,
+    reason: 'POST /api/v1/auth/logout request count',
+  );
+}
+
+ResponseBody _eraseError(int status, String code, {String? retryAfter}) =>
+    ResponseBody.fromString(
+      jsonEncode({'code': code, 'detail': 'fixture'}),
+      status,
+      headers: {
+        'content-type': ['application/json'],
+        if (retryAfter != null) 'retry-after': [retryAfter],
+      },
+    );
+
+Future<void> _openErase(WidgetTester tester) async {
+  final action = find.byKey(const ValueKey('settings-erase-account'));
+  await tester.scrollUntilVisible(action, 350);
+  await tester.tap(action);
+  await _settle(tester);
+}
+
+Future<void> _enterErasePassword(WidgetTester tester) async {
+  await tester.enterText(
+    find.byKey(const ValueKey('erase-account-password')),
+    'fixture-password',
+  );
+  await tester.ensureVisible(
+    find.byKey(const ValueKey('erase-account-confirm')),
+  );
+  await _settle(tester);
+}
+
+Future<void> _submitErase(WidgetTester tester) async {
+  await _enterErasePassword(tester);
+  await tester.tap(find.byKey(const ValueKey('erase-account-confirm')));
+  await _settle(tester);
 }
 
 final class _FixedClock implements TimeSource {

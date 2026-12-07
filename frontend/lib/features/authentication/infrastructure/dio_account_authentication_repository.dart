@@ -68,7 +68,11 @@ final class DioAccountAuthenticationRepository
   }
 
   @override
-  Future<Result<void>> eraseAccount({required String password}) async {
+  Future<Result<void>> eraseAccount({
+    required String password,
+    required String accessToken,
+    required void Function() onResponseLost,
+  }) async {
     final result = await client.send<EmptyResponseDto>(
       ApiRequest<EmptyResponseDto>(
         method: RestMethod.delete,
@@ -77,10 +81,9 @@ final class DioAccountAuthenticationRepository
         acceptedStatusCodes: const {204},
         authentication: AuthenticationRequirement.full,
         limits: ApiContractLimits.smallJson,
-        // Nothing about this call may be repeated by the transport. A retry of
-        // it answers `401 token_revoked` rather than a second `204`, and the
-        // use case, not the client, is what turns that into success.
-        replaySafety: ReplaySafety.never,
+        lifecyclePolicy: RequestLifecyclePolicy.terminal,
+        capturedAccessToken: accessToken,
+        onResponseLost: onResponseLost,
         body: EraseAccountRequestDto(password: password).toJson(),
       ),
     );

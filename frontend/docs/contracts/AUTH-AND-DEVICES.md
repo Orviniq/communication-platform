@@ -136,30 +136,31 @@ browser surface, and the client's web target was removed on 2026-09-08
 authenticated one that asks for a password. The client sends the typed password in the
 body and retains it nowhere: not stored, not cached, not logged.
 
-The use case maps the route's four documented answers, branching on the error `code` and
-never on the `detail` text:
+Each explicit submission presents the current session token once. The transport never
+renews, replays, or handles revocation on behalf of this route. The use case reads the
+published error code and the retry header.
 
-- `204` — the account is gone. The local store is cleared exactly as a logout clears it,
-  and the termination that lands the user on sign-in is emitted.
-- `401 invalid_credentials` — a wrong password. The account is still there, the session is
-  untouched, and the user tries again. The client counts its own wrong attempts so wording
-  can warn before the last one; the server is what actually counts.
-- `401 token_revoked` — the retry of a call whose answer was lost. The device the token
-  named went with the account, so the first call landed: this is the `204` outcome.
-- `429 throttled` — a cool-off. The wait comes from `Retry-After`.
+- `204` confirms server erasure as soon as the response arrives. The client blocks protected
+  access, drops credentials, and runs the cryptographic wipe.
+- `401 invalid_credentials` leaves the session active and counts toward the password warning.
+  The server owns the actual count.
+- `401 token_revoked` ends the session and runs the revocation wipe. Server erasure is
+  unknown on a first response. The client can infer erasure on an explicit retry when the
+  same live session lost the response to an earlier dispatched erasure request. It keeps
+  this provenance in memory across dialog reopens and clears it on definitive refusal,
+  completion, or session change.
+- `429 throttled` leaves the session active and uses `Retry-After` for the wait.
 
 Five wrong passwords on a username inside fifteen minutes lock it for fifteen on this
 route and on `POST /api/v1/auth/login` alike, so a user locked here cannot sign in on any
-device until it lifts. The screen has to say that, and has to say what an erasure does not
-reach: copies peers already hold were decrypted on their devices and are beyond this
-server.
+device until it lifts. The screen says that and explains that other people's copies of
+messages survive erasure.
 
-The local teardown deliberately does not send `POST /api/v1/auth/logout` first. After a
-`204` the token is dead, and presenting it would answer `401 token_revoked` — which the
-transport treats as a remote revocation and reports to the user as a revoked session,
-which is not what happened. The token is dropped from the store first, which leaves
-exactly the rest of a logout: the session generation advances, the wipe runs, and the
-termination is `logout`.
+The sign-in screen shows the server outcome and offers a local retry if cleanup fails.
+The Android installation keeps a status-only cleanup journal outside the encrypted store.
+Bootstrap can reach the cleanup action offline. Restoration and new sign-ins wait for
+cleanup, so an older obligation cannot wipe a newly signed-in account. Erasure teardown
+and cleanup retry send zero requests to `POST /api/v1/auth/logout`.
 
 ## Linked devices
 

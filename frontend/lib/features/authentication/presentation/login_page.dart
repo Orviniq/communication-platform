@@ -28,12 +28,17 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   void initState() {
     super.initState();
     _username = TextEditingController(text: widget.initialUsername ?? '');
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) {
         return;
       }
       final controller = ref.read(authenticationControllerProvider.notifier);
-      controller.enterSignedOut(rememberedUsername: widget.initialUsername);
+      await controller.enterSignedOut(
+        rememberedUsername: widget.initialUsername,
+      );
+      if (!mounted) {
+        return;
+      }
       final remembered = ref.read(authenticationControllerProvider).username;
       if (_username.text.isEmpty && remembered != null) {
         _username.text = remembered;
@@ -80,9 +85,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     final l10n = AppLocalizations.of(context);
     final state = ref.watch(authenticationControllerProvider);
     final cleanupBlocked = state.localCleanupFailed;
-    final busy =
-        state.operation == AuthenticationOperation.login ||
-        state.operation == AuthenticationOperation.logout;
+    final busy = state.isBusy;
     final formEnabled = !busy && !cleanupBlocked;
     final usernameError =
         _usernameTouched &&

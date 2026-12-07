@@ -48,6 +48,9 @@ final class BootstrapFlow {
 
     machine.emit(const DiscoveringLocalBootstrapState());
     final discovery = await storage.discoverLocalState();
+    if (discovery is LocalErasureCleanupPending) {
+      return machine.emit(const BootstrapLoginRequired());
+    }
     if (discovery is LocalStateDiscoveryUnavailable) {
       return machine.emit(
         const BootstrapConnectionBlocked(
@@ -135,7 +138,9 @@ final class _BootstrapStateMachine {
         next is DiscoveringLocalBootstrapState ||
             next is BootstrapConnectionBlocked,
       DiscoveringLocalBootstrapState() =>
-        next is ValidatingBootstrapTrust || next is BootstrapConnectionBlocked,
+        next is ValidatingBootstrapTrust ||
+            next is BootstrapConnectionBlocked ||
+            next is BootstrapLoginRequired,
       ValidatingBootstrapTrust() =>
         next is CheckingBackendHealth || next is BootstrapConnectionBlocked,
       CheckingBackendHealth() =>

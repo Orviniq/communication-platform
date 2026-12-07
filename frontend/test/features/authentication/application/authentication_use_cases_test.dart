@@ -103,7 +103,11 @@ void main() {
       expect(result, isA<Success<AccountErasureOutcome>>());
       expect(
         (result as Success<AccountErasureOutcome>).value,
-        isA<AccountErased>(),
+        isA<AccountErasureEnded>().having(
+          (outcome) => outcome.status,
+          'server status',
+          AccountErasureStatus.confirmed,
+        ),
       );
       expect(repository.eraseCalls, 1);
       expect(session.forgetCalls, 1);
@@ -153,24 +157,112 @@ void main() {
       expect(session.forgetCalls, 0);
     });
 
-    test('a retry answered token_revoked is the erasure that landed', () async {
+    test('first token_revoked leaves erasure unknown', () async {
       final repository = RecordingAuthenticationRepository(
-        eraseResults: const [
-          Result<void>.failure(BackendFailure(BackendFailureCode.tokenRevoked)),
-        ],
+        eraseResults: const [revokedErase],
       );
       final session = RecordingAuthenticationSession();
 
       final result = await EraseAccount(repository, session)(
-        password: 'correct horse battery staple',
+        password: 'secret',
       );
 
       expect(
         (result as Success<AccountErasureOutcome>).value,
-        isA<AccountErased>(),
+        isA<AccountErasureEnded>().having(
+          (outcome) => outcome.status,
+          'server status',
+          AccountErasureStatus.unknownAfterRevocation,
+        ),
       );
-      expect(session.forgetCalls, 1);
+      expect(repository.eraseCalls, 1);
+      expect(
+        session.erasureStatus,
+        AccountErasureStatus.unknownAfterRevocation,
+      );
+      expect(session.logoutCalls, 0);
     });
+
+    for (final (description, lost, changed, denied, expected) in [
+      (
+        'dispatched request',
+        true,
+        false,
+        false,
+        AccountErasureStatus.inferredFromRetry,
+      ),
+      (
+        'pre-dispatch failure',
+        false,
+        false,
+        false,
+        AccountErasureStatus.unknownAfterRevocation,
+      ),
+      (
+        'account change',
+        true,
+        true,
+        false,
+        AccountErasureStatus.unknownAfterRevocation,
+      ),
+      (
+        'definitive denial',
+        true,
+        false,
+        true,
+        AccountErasureStatus.unknownAfterRevocation,
+      ),
+    ]) {
+      test('revoked after $description has the right provenance', () async {
+        final repository = RecordingAuthenticationRepository(
+          eraseResults: const [unreachableErase, revokedErase],
+          responseLost: lost,
+        );
+        final session = RecordingAuthenticationSession();
+        final erase = EraseAccount(repository, session);
+
+        final first = await erase(password: 'first');
+        expect(
+          (first as Success<AccountErasureOutcome>).value,
+          isA<AccountErasureTransportFailed>().having(
+            (outcome) => outcome.responseLost,
+            'response lost',
+            lost,
+          ),
+        );
+        expect(session.forgetCalls, 0);
+        if (changed) {
+          await session.acceptLogin(
+            username: 'another_user',
+            grant: fullGrant,
+            replacedKnownDevice: false,
+          );
+        }
+        if (denied) {
+          repository.eraseResults = const [
+            unreachableErase,
+            Result.failure(
+              BackendFailure(BackendFailureCode.invalidCredentials),
+            ),
+            revokedErase,
+          ];
+          await erase(password: 'denied');
+        }
+        final retry = await erase(password: 'explicit retry');
+
+        expect(
+          (retry as Success<AccountErasureOutcome>).value,
+          isA<AccountErasureEnded>().having(
+            (outcome) => outcome.status,
+            'status',
+            expected,
+          ),
+        );
+        expect(repository.eraseCalls, denied ? 3 : 2);
+        expect(session.erasureStatus, expected);
+        expect(session.logoutCalls, 0);
+      });
+    }
 
     test('a cool-off reports the wait and resets the tally', () async {
       final repository = RecordingAuthenticationRepository(
@@ -243,32 +335,24 @@ void main() {
 
         expect(
           (result as Success<AccountErasureOutcome>).value,
-          isA<AccountErased>(),
+          isA<AccountErasureEnded>().having(
+            (outcome) => outcome.status,
+            'server status',
+            AccountErasureStatus.confirmed,
+          ),
         );
         expect(repository.eraseCalls, 1);
       },
     );
-
-    test('an answer outside the four stays a failure', () async {
-      final repository = RecordingAuthenticationRepository(
-        eraseResults: const [
-          Result<void>.failure(TransportFailure(TransportFailureKind.offline)),
-        ],
-      );
-      final session = RecordingAuthenticationSession();
-
-      final result = await EraseAccount(repository, session)(
-        password: 'correct horse battery staple',
-      );
-
-      expect(
-        (result as FailureResult<AccountErasureOutcome>).failure,
-        isA<TransportFailure>(),
-      );
-      expect(session.forgetCalls, 0);
-    });
   });
 }
+
+const revokedErase = Result<void>.failure(
+  BackendFailure(BackendFailureCode.tokenRevoked),
+);
+const unreachableErase = Result<void>.failure(
+  TransportFailure(TransportFailureKind.offline),
+);
 
 const userId = '6f0c2f5e-8a41-4c9e-9a34-1f3d8f2b7c10';
 const deviceId = '9f1c6a2e-3b7d-4e0f-8c15-2a77d4b9e611';
@@ -295,6 +379,7 @@ final class RecordingAuthenticationRepository
   RecordingAuthenticationRepository({
     Result<AccountSessionGrant>? loginResult,
     this.eraseResults = const [Result<void>.success(null)],
+    this.responseLost = false,
   }) : loginResult =
            loginResult ??
            Result.success(
@@ -310,7 +395,8 @@ final class RecordingAuthenticationRepository
   final Result<AccountSessionGrant> loginResult;
 
   /// One answer per erase call, in order; the last one repeats.
-  final List<Result<void>> eraseResults;
+  List<Result<void>> eraseResults;
+  final bool responseLost;
   int registerCalls = 0;
   int loginCalls = 0;
   int eraseCalls = 0;
@@ -318,9 +404,18 @@ final class RecordingAuthenticationRepository
   String? lastDeviceId;
 
   @override
-  Future<Result<void>> eraseAccount({required String password}) async {
+  Future<Result<void>> eraseAccount({
+    required String password,
+    required String accessToken,
+    required void Function() onResponseLost,
+  }) async {
     final answer = eraseResults[eraseCalls.clamp(0, eraseResults.length - 1)];
     eraseCalls += 1;
+    if (answer case FailureResult(
+      failure: TransportFailure(),
+    ) when responseLost) {
+      onResponseLost();
+    }
     return answer;
   }
 
@@ -352,6 +447,8 @@ final class RecordingAuthenticationSession
   RecordingAuthenticationSession({this.hint = const LoginHint()});
 
   final LoginHint hint;
+  Object _identity = Object();
+  AccountErasureStatus? erasureStatus;
   int acceptCalls = 0;
   bool? replacedKnownDevice;
 
@@ -362,6 +459,7 @@ final class RecordingAuthenticationSession
     required bool replacedKnownDevice,
   }) async {
     acceptCalls += 1;
+    _identity = Object();
     this.replacedKnownDevice = replacedKnownDevice;
     return Result.success(
       AccountSessionBoundary(
@@ -388,8 +486,18 @@ final class RecordingAuthenticationSession
   }
 
   @override
-  Future<void> forgetErasedAccount() async {
+  Future<AccountErasureSession?> captureErasureSession() async =>
+      AccountErasureSession(identity: _identity, accessToken: 'fixture-token');
+
+  @override
+  bool isCurrentErasureSession(AccountErasureSession session) =>
+      identical(session.identity, _identity);
+
+  @override
+  Future<Result<void>> finishErasure(AccountErasureStatus status) async {
+    erasureStatus = status;
     forgetCalls += 1;
+    return const Result.success(null);
   }
 
   int logoutCalls = 0;

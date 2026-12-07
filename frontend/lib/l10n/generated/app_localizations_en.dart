@@ -285,6 +285,29 @@ class AppLocalizationsEn extends AppLocalizations {
       'Protected storage is unavailable. Fix device storage and try again.';
 
   @override
+  String get authErasureConfirmedMessage => 'The server erased your account.';
+
+  @override
+  String get authErasureInferredMessage =>
+      'Your account appears to have been erased after the previous request.';
+
+  @override
+  String get authErasureUnknownMessage =>
+      'Your session was revoked. We could not determine whether your account was erased.';
+
+  @override
+  String get authErasureConfirmedCleanupFailedMessage =>
+      'The server erased your account. Retry cleanup on this device before signing in again.';
+
+  @override
+  String get authErasureInferredCleanupFailedMessage =>
+      'Your account appears to have been erased. Retry cleanup on this device before signing in again.';
+
+  @override
+  String get authErasureUnknownCleanupFailedMessage =>
+      'Your session was revoked and account erasure is unconfirmed. Retry cleanup on this device before signing in again.';
+
+  @override
   String get authLocalCleanupFailedMessage =>
       'Signed out, but local data on this device could not be completely removed. Retry cleanup before signing in again.';
 
@@ -2077,6 +2100,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get eraseAccountWorkingAction => 'Erasing…';
+
+  @override
+  String get eraseAccountResponseLostMessage =>
+      'We did not receive an answer. To retry erasing your account, enter your password and submit again.';
 
   @override
   String eraseAccountWrongPassword(int used, int allowed) {

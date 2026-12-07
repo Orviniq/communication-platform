@@ -194,6 +194,28 @@ void main() {
       },
     );
 
+    test(
+      'pending erasure reaches local cleanup without checking the server',
+      () async {
+        final fixture = _fixture(
+          storage: FakeProtectedStoragePort(
+            discovery: const LocalErasureCleanupPending(),
+          ),
+          health: FakeHealthReachabilityPort(const HealthUnreachable()),
+        );
+
+        final states = await _run(fixture.flow);
+
+        expect(states.last, isA<BootstrapLoginRequired>());
+        expect(fixture.trust.calls, 0);
+        expect(fixture.health.calls, 0);
+        expect(
+          (states.last as BootstrapLoginRequired).rememberedUsername,
+          isNull,
+        );
+      },
+    );
+
     test('Android without a usable identity remains at connection', () async {
       final states = await _run(
         _fixture(

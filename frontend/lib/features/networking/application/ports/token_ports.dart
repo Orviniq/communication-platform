@@ -49,3 +49,8 @@ abstract interface class AccessTokenCoordinator implements Port {
 
   Future<void> handleRevocation();
 }
+
+/// Serializes an already-terminal session with token writes and teardown.
+abstract interface class LocalSessionDiscardCoordinator {
+  Future<void> discardSessionLocally(Future<void> Function() eraseLocalState);
+}

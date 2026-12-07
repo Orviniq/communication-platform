@@ -277,10 +277,26 @@ final class DioRestClient {
         cancelToken.cancel('cancelled');
       }
     });
+    var bodyDispatched = false;
+    var responseAvailable = false;
+    final onResponseLost = request.onResponseLost;
+    final Object? data;
+    if (request.body == null) {
+      data = null;
+    } else if (onResponseLost != null) {
+      // IOHttpClientAdapter consumes this stream after opening the connection.
+      // A local rejection or a connection failure before upload cannot set it.
+      data = Stream.value(body).map((bytes) {
+        bodyDispatched = true;
+        return bytes;
+      });
+    } else {
+      data = utf8.decode(body);
+    }
     try {
       final response = await _dio.request<ResponseBody>(
         request.path,
-        data: request.body == null ? null : utf8.decode(body),
+        data: data,
         queryParameters: request.queryParameters,
         cancelToken: cancelToken,
         options: Options(
@@ -288,6 +304,8 @@ final class DioRestClient {
           headers: {
             if (accessToken != null) 'Authorization': 'Bearer $accessToken',
             if (request.body != null) 'Content-Type': 'application/json',
+            if (onResponseLost != null && request.body != null)
+              'Content-Length': body.length,
             'Accept': 'application/json',
             ...request.headers,
           },
@@ -299,6 +317,15 @@ final class DioRestClient {
           receiveTimeout: request.timeouts.receive,
         ),
       );
+      responseAvailable = true;
+      if (request.isTerminal &&
+          response.statusCode == 204 &&
+          request.acceptedStatusCodes.contains(204)) {
+        await _abandon(cancelToken, response.data);
+        return Result.success(
+          _WireResponse(statusCode: 204, json: null, headers: response.headers),
+        );
+      }
       final declaredLength = int.tryParse(
         response.headers.value(Headers.contentLengthHeader) ?? '',
       );
@@ -337,12 +364,16 @@ final class DioRestClient {
               ),
       );
     } on DioException catch (error) {
-      if (timedOut && error.type == DioExceptionType.cancel) {
-        return const Result.failure(
-          TransportFailure(TransportFailureKind.timeout),
-        );
+      final failure = timedOut && error.type == DioExceptionType.cancel
+          ? const TransportFailure(TransportFailureKind.timeout)
+          : _mapDioFailure(error);
+      if (bodyDispatched &&
+          !responseAvailable &&
+          error.response == null &&
+          _isRetryableTransportFailure(failure)) {
+        onResponseLost?.call();
       }
-      return Result.failure(_mapDioFailure(error));
+      return Result.failure(failure);
     } on FormatException {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.malformedServerResponse),

@@ -283,6 +283,29 @@ class AppLocalizationsFa extends AppLocalizations {
       'ذخیره‌سازی محافظت‌شده در دسترس نیست. مشکل ذخیره‌سازی را رفع و دواره تلاش کنید.';
 
   @override
+  String get authErasureConfirmedMessage => 'سرور حساب شما را پاک کرد.';
+
+  @override
+  String get authErasureInferredMessage =>
+      'به نظر می‌رسد حساب شما پس از درخواست قبلی پاک شده است.';
+
+  @override
+  String get authErasureUnknownMessage =>
+      'نشست شما لغو شد. مشخص نیست که حسابتان پاک شده باشد.';
+
+  @override
+  String get authErasureConfirmedCleanupFailedMessage =>
+      'سرور حساب شما را پاک کرد. پیش از ورود دوباره، پاک‌سازی این دستگاه را دوباره امتحان کنید.';
+
+  @override
+  String get authErasureInferredCleanupFailedMessage =>
+      'به نظر می‌رسد حساب شما پاک شده است. پیش از ورود دوباره، پاک‌سازی این دستگاه را دوباره امتحان کنید.';
+
+  @override
+  String get authErasureUnknownCleanupFailedMessage =>
+      'نشست شما لغو شد و پاک شدن حساب تأیید نشده است. پیش از ورود دوباره، پاک‌سازی این دستگاه را دوباره امتحان کنید.';
+
+  @override
   String get authLocalCleanupFailedMessage =>
       'خروج انجام شد، اما داده‌های محلی روی این دستگاه به‌طور کامل پاک نشدند. پیش از ورود دوباره، پاک‌سازی را دوباره امتحان کنید.';
 
@@ -2049,6 +2072,10 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get eraseAccountWorkingAction => 'در حال پاک‌سازی…';
+
+  @override
+  String get eraseAccountResponseLostMessage =>
+      'پاسخی دریافت نشد. برای تلاش دوباره جهت پاک کردن حساب، گذرواژه را وارد کنید و درخواست را دوباره بفرستید.';
 
   @override
   String eraseAccountWrongPassword(int used, int allowed) {
