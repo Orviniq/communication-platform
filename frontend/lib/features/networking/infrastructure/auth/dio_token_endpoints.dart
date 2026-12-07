@@ -48,10 +48,23 @@ final class DioRenewTokenExchange implements RenewTokenExchange {
 /// The device is named by the token, not by the request: `token_generation`
 /// advances and every token of that device dies at once, so there is nothing
 /// to send and nothing to leak.
+///
+/// Runs under [RequestLifecyclePolicy.terminal] so it presents the captured
+/// [accessToken] once, preserves base URL, TLS, redaction, and error decoding,
+/// skips token acquisition, renewal, replay, and revocation callbacks, and
+/// bounds the remote wait with [timeouts].
 final class DioLogoutTokenExchange implements LogoutTokenExchange {
-  const DioLogoutTokenExchange(this.client);
+  const DioLogoutTokenExchange(this.client, {this.timeouts = defaultTimeouts});
+
+  static const NetworkTimeouts defaultTimeouts = NetworkTimeouts(
+    connect: Duration(seconds: 5),
+    send: Duration(seconds: 5),
+    receive: Duration(seconds: 5),
+    overall: Duration(seconds: 5),
+  );
 
   final DioRestClient client;
+  final NetworkTimeouts timeouts;
 
   @override
   Future<void> revoke({required String accessToken}) async {
@@ -62,8 +75,12 @@ final class DioLogoutTokenExchange implements LogoutTokenExchange {
         decode: EmptyResponseDto.fromJson,
         acceptedStatusCodes: const {204},
         authentication: AuthenticationRequirement.full,
+        lifecyclePolicy: RequestLifecyclePolicy.terminal,
+        capturedAccessToken: accessToken,
+        replaySafety: ReplaySafety.never,
         limits: ApiContractLimits.smallJson,
         operation: NetworkOperation.authLogout,
+        timeouts: timeouts,
       ),
     );
   }

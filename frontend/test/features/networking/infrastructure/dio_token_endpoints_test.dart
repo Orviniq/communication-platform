@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -6,6 +7,7 @@ import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/networking/application/ports/token_ports.dart';
 import 'package:communication_platform/features/networking/domain/session_tokens.dart';
+import 'package:communication_platform/features/networking/infrastructure/api/api_request.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
 import 'package:communication_platform/features/networking/infrastructure/auth/dio_token_endpoints.dart';
 import 'package:communication_platform/features/networking/infrastructure/auth/token_coordinator.dart';
@@ -146,6 +148,114 @@ void main() {
       expect(store.current, isNull);
       expect(termination.reasons, [SessionTerminationReason.revoked]);
     });
+  });
+
+  group('logout token exchange', () {
+    test('presents captured token once and ends session as logout', () async {
+      final adapter = RecordingAdapter([
+        (options, requestStream, cancelFuture) async =>
+            ResponseBody.fromString('', 204),
+      ]);
+      final store = MemoryTokenStore(
+        session('first-token', DateTime.utc(2026, 9, 8, 13)),
+      );
+      final termination = RecordingTerminationHandler();
+      final client = testClient(adapter);
+      final coordinator = TokenCoordinator(
+        store: store,
+        renewExchange: DioRenewTokenExchange(client),
+        logoutExchange: DioLogoutTokenExchange(client),
+        terminationHandler: termination,
+        timeSource: FixedTimeSource(DateTime.utc(2026, 9, 8, 12)),
+      );
+      client.bindTokenCoordinator(coordinator);
+
+      await coordinator.logout();
+
+      expect(adapter.requests, hasLength(1));
+      expect(adapter.requests.single.path, '/api/v1/auth/logout');
+      expect(adapter.requests.single.method, 'POST');
+      expect(adapter.requests.single.data, isNull);
+      expect(
+        adapter.requests.single.headers['Authorization'],
+        'Bearer first-token',
+      );
+      expect(store.current, isNull);
+      expect(termination.reasons, [SessionTerminationReason.logout]);
+    });
+
+    test(
+      '401 token_revoked on logout POST completes without deadlock or renewal',
+      () async {
+        final adapter = RecordingAdapter([
+          jsonResponse(401, {'code': 'token_revoked', 'detail': 'dead'}),
+        ]);
+        // Expiry is inside the proactive renewal window so a standard request
+        // would attempt /api/v1/auth/renew first.
+        final store = MemoryTokenStore(
+          session('expiring-token', DateTime.utc(2026, 9, 8, 12, 1)),
+        );
+        final termination = RecordingTerminationHandler();
+        final client = testClient(adapter);
+        final coordinator = TokenCoordinator(
+          store: store,
+          renewExchange: DioRenewTokenExchange(client),
+          logoutExchange: DioLogoutTokenExchange(client),
+          terminationHandler: termination,
+          timeSource: FixedTimeSource(DateTime.utc(2026, 9, 8, 12)),
+        );
+        client.bindTokenCoordinator(coordinator);
+
+        await coordinator.logout().timeout(const Duration(seconds: 2));
+
+        expect(adapter.requests, hasLength(1));
+        expect(adapter.requests.single.path, '/api/v1/auth/logout');
+        expect(
+          adapter.requests.single.headers['Authorization'],
+          'Bearer expiring-token',
+        );
+        expect(store.current, isNull);
+        expect(termination.reasons, [SessionTerminationReason.logout]);
+      },
+    );
+
+    test(
+      'network timeout on logout POST bounds wait and wipes locally',
+      () async {
+        final adapter = RecordingAdapter([
+          (options, requestStream, cancelFuture) =>
+              Completer<ResponseBody>().future,
+        ]);
+        final store = MemoryTokenStore(
+          session('first-token', DateTime.utc(2026, 9, 8, 13)),
+        );
+        final termination = RecordingTerminationHandler();
+        final client = testClient(adapter);
+        final coordinator = TokenCoordinator(
+          store: store,
+          renewExchange: DioRenewTokenExchange(client),
+          logoutExchange: DioLogoutTokenExchange(
+            client,
+            timeouts: const NetworkTimeouts(
+              connect: Duration(milliseconds: 40),
+              send: Duration(milliseconds: 40),
+              receive: Duration(milliseconds: 40),
+              overall: Duration(milliseconds: 40),
+            ),
+          ),
+          terminationHandler: termination,
+          timeSource: FixedTimeSource(DateTime.utc(2026, 9, 8, 12)),
+        );
+        client.bindTokenCoordinator(coordinator);
+
+        await coordinator.logout().timeout(const Duration(seconds: 2));
+
+        expect(adapter.requests, hasLength(1));
+        expect(adapter.requests.single.path, '/api/v1/auth/logout');
+        expect(store.current, isNull);
+        expect(termination.reasons, [SessionTerminationReason.logout]);
+      },
+    );
   });
 }
 

@@ -101,7 +101,9 @@ final class DioRestClient {
     }
 
     String? accessToken;
-    if (request.authentication != AuthenticationRequirement.none) {
+    if (request.isTerminal) {
+      accessToken = request.capturedAccessToken;
+    } else if (request.authentication != AuthenticationRequirement.none) {
       final tokenResult = await _requiredAccessToken(request.authentication);
       switch (tokenResult) {
         case FailureResult(failure: final failure):
@@ -152,7 +154,9 @@ final class DioRestClient {
           );
           return Result.failure(failure);
         case Success(value: final wireResponse):
-          if (wireResponse.statusCode == 401 && accessToken != null) {
+          if (!request.isTerminal &&
+              wireResponse.statusCode == 401 &&
+              accessToken != null) {
             final errorCode = ErrorEnvelopeDto.fromJson(wireResponse.json).code;
             if (errorCode == 'token_revoked') {
               await _tokenCoordinator?.handleRevocation();
@@ -254,8 +258,24 @@ final class DioRestClient {
     CancellationSignal? cancellation,
   ) async {
     final cancelToken = CancelToken();
+    final attemptCancellation = CancellationSignal();
+    var timedOut = false;
+    Timer? deadlineTimer;
+    if (request.isTerminal) {
+      final bound = request.timeouts.overall ?? request.timeouts.receive;
+      deadlineTimer = Timer(bound, () {
+        timedOut = true;
+        attemptCancellation.cancel();
+        if (!cancelToken.isCancelled) {
+          cancelToken.cancel('timeout');
+        }
+      });
+    }
     final subscription = cancellation?.whenCancelled.listen((_) {
-      cancelToken.cancel('cancelled');
+      attemptCancellation.cancel();
+      if (!cancelToken.isCancelled) {
+        cancelToken.cancel('cancelled');
+      }
     });
     try {
       final response = await _dio.request<ResponseBody>(
@@ -292,7 +312,7 @@ final class DioRestClient {
       final responseBytes = await _readBounded(
         response.data,
         request.limits.maximumResponseBytes,
-        cancellation,
+        attemptCancellation,
       );
       final json = _decodeResponse(responseBytes);
       return Result.success(
@@ -309,16 +329,26 @@ final class DioRestClient {
       );
     } on _ResponseCancelled {
       await _abandon(cancelToken, null);
-      return const Result.failure(
-        CancellationFailure(CancellationFailureKind.requestedByUser),
+      return Result.failure(
+        timedOut
+            ? const TransportFailure(TransportFailureKind.timeout)
+            : const CancellationFailure(
+                CancellationFailureKind.requestedByUser,
+              ),
       );
     } on DioException catch (error) {
+      if (timedOut && error.type == DioExceptionType.cancel) {
+        return const Result.failure(
+          TransportFailure(TransportFailureKind.timeout),
+        );
+      }
       return Result.failure(_mapDioFailure(error));
     } on FormatException {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.malformedServerResponse),
       );
     } finally {
+      deadlineTimer?.cancel();
       await subscription?.cancel();
     }
   }
@@ -370,6 +400,9 @@ final class DioRestClient {
       finished.complete();
     }
 
+    final cancelSubscription = cancellation?.whenCancelled.listen(
+      (_) => stop(const _ResponseCancelled()),
+    );
     final subscription = body.stream.listen(
       (chunk) {
         if (finished.isCompleted) {
@@ -396,6 +429,7 @@ final class DioRestClient {
     try {
       await finished.future;
     } finally {
+      await cancelSubscription?.cancel();
       await subscription.cancel();
     }
     final reason = abort;

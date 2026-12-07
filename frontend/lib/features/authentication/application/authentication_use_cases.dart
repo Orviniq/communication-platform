@@ -12,6 +12,7 @@ final class AuthenticationUseCases {
     required this.logout,
     required this.erase,
     required this.lifecycle,
+    this.retryLocalCleanup,
   });
 
   final RegisterAccount register;
@@ -20,6 +21,7 @@ final class AuthenticationUseCases {
   final LogoutAccount logout;
   final EraseAccount erase;
   final AuthenticationLifecyclePort lifecycle;
+  final RetryLocalCleanup? retryLocalCleanup;
 }
 
 final class RegisterAccountInput {
@@ -236,4 +238,31 @@ final class LogoutAccount implements UseCase<void, NoInput> {
     await call();
     return const Result.success(null);
   }
+}
+
+final class RetryLocalCleanup implements UseCase<void, NoInput> {
+  const RetryLocalCleanup(this.session);
+
+  final AuthenticationSessionPort session;
+
+  Future<Result<void>> call() {
+    if (session case final LocalCleanupRetryPort retryPort) {
+      return retryPort.retryLocalCleanup();
+    }
+    return _fallback();
+  }
+
+  Future<Result<void>> _fallback() async {
+    try {
+      await session.logout();
+      return const Result.success(null);
+    } on Object {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void>> execute(NoInput input) => call();
 }

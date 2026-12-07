@@ -81,6 +81,7 @@ final class AuthenticationAssembly {
         logout: LogoutAccount(session),
         erase: EraseAccount(repository, session),
         lifecycle: lifecycle,
+        retryLocalCleanup: RetryLocalCleanup(session),
       ),
     );
   }

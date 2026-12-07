@@ -12,21 +12,39 @@ import 'package:communication_platform/features/networking/domain/session_tokens
 final class AuthenticationLifecycleBus implements AuthenticationLifecyclePort {
   final StreamController<AuthenticationTermination> _controller =
       StreamController<AuthenticationTermination>.broadcast(sync: true);
+  final StreamController<AuthenticationTerminationEvent> _eventsController =
+      StreamController<AuthenticationTerminationEvent>.broadcast(sync: true);
 
   @override
   Stream<AuthenticationTermination> get terminations => _controller.stream;
 
-  void emit(AuthenticationTermination termination) {
+  @override
+  Stream<AuthenticationTerminationEvent> get terminationEvents =>
+      _eventsController.stream;
+
+  void emit(
+    AuthenticationTermination termination, {
+    bool localCleanupFailed = false,
+  }) {
     if (!_controller.isClosed) {
       _controller.add(termination);
     }
+    if (!_eventsController.isClosed) {
+      _eventsController.add(
+        AuthenticationTerminationEvent(
+          termination: termination,
+          localCleanupFailed: localCleanupFailed,
+        ),
+      );
+    }
   }
 
-  Future<void> close() => _controller.close();
+  Future<void> close() =>
+      Future.wait([_controller.close(), _eventsController.close()]);
 }
 
 final class LocalAuthenticationTerminationHandler
-    implements SessionTerminationHandler {
+    implements SessionCleanupFailureAwareTerminationHandler {
   const LocalAuthenticationTerminationHandler({
     required this.runtime,
     required this.lifecycle,
@@ -36,22 +54,47 @@ final class LocalAuthenticationTerminationHandler
   final AuthenticationLifecycleBus lifecycle;
 
   @override
-  Future<void> terminate(SessionTerminationReason reason) async {
+  Future<void> terminate(SessionTerminationReason reason) =>
+      terminateWithStatus(reason, localCleanupFailed: false);
+
+  @override
+  Future<void> terminateWithStatus(
+    SessionTerminationReason reason, {
+    required bool localCleanupFailed,
+  }) async {
+    var wipeFailed = false;
     switch (reason) {
       case SessionTerminationReason.logout:
-        await runtime.wipeForLogout();
-        lifecycle.emit(AuthenticationTermination.logout);
+        try {
+          await runtime.wipeForLogout();
+        } on Object {
+          wipeFailed = true;
+        }
+        lifecycle.emit(
+          AuthenticationTermination.logout,
+          localCleanupFailed: localCleanupFailed || wipeFailed,
+        );
       case SessionTerminationReason.revoked:
-        await runtime.wipeForRemoteRevocation();
-        lifecycle.emit(AuthenticationTermination.revoked);
+        try {
+          await runtime.wipeForRemoteRevocation();
+        } on Object {
+          wipeFailed = true;
+        }
+        lifecycle.emit(
+          AuthenticationTermination.revoked,
+          localCleanupFailed: localCleanupFailed || wipeFailed,
+        );
       case SessionTerminationReason.expired:
-        lifecycle.emit(AuthenticationTermination.expired);
+        lifecycle.emit(
+          AuthenticationTermination.expired,
+          localCleanupFailed: localCleanupFailed,
+        );
     }
   }
 }
 
 final class CoordinatedAuthenticationSession
-    implements AuthenticationSessionPort {
+    implements AuthenticationSessionPort, LocalCleanupRetryPort {
   const CoordinatedAuthenticationSession({
     required this.tokens,
     required this.coordinator,
@@ -176,6 +219,25 @@ final class CoordinatedAuthenticationSession
 
   @override
   Future<void> logout() => coordinator.logout();
+
+  @override
+  Future<Result<void>> retryLocalCleanup() async {
+    tokens.clearMemory();
+    var failed = false;
+    try {
+      await tokens.clear();
+    } on Object {
+      failed = true;
+    }
+    try {
+      await runtime.wipeForLogout();
+    } on Object {
+      failed = true;
+    }
+    return failed
+        ? const Result.failure(StorageFailure(StorageFailureKind.unavailable))
+        : const Result.success(null);
+  }
 
   @override
   Future<void> forgetErasedAccount() async {

@@ -7,16 +7,30 @@ enum AuthenticationRequirement { none, registerOrFull, full }
 /// Automatic replay is disabled unless the caller proves the operation is safe.
 enum ReplaySafety { never, readOnly, contractIdempotent }
 
+/// How [DioRestClient] handles authentication lifecycle and recovery for a request.
+enum RequestLifecyclePolicy {
+  /// Standard request: acquires tokens from the coordinator, participates in
+  /// 401 recovery/revocation callbacks, and honors [ReplaySafety].
+  standard,
+
+  /// Terminal request (e.g. `POST /api/v1/auth/logout`): presents its captured
+  /// access token once without token acquisition, renewal, replay, or
+  /// revocation callbacks, and enforces a bounded remote wait.
+  terminal,
+}
+
 final class NetworkTimeouts {
   const NetworkTimeouts({
     this.connect = const Duration(seconds: 10),
     this.send = const Duration(seconds: 30),
     this.receive = const Duration(seconds: 30),
+    this.overall,
   });
 
   final Duration connect;
   final Duration send;
   final Duration receive;
+  final Duration? overall;
 }
 
 final class PayloadLimits {
@@ -96,6 +110,8 @@ final class ApiRequest<T> {
     required this.limits,
     this.operation = NetworkOperation.api,
     this.replaySafety = ReplaySafety.never,
+    this.lifecyclePolicy = RequestLifecyclePolicy.standard,
+    this.capturedAccessToken,
     this.queryParameters = const {},
     this.headers = const {},
     this.body,
@@ -109,6 +125,26 @@ final class ApiRequest<T> {
         method != RestMethod.get &&
         method != RestMethod.head) {
       throw ArgumentError('readOnly replay safety requires GET or HEAD');
+    }
+    if (lifecyclePolicy == RequestLifecyclePolicy.terminal) {
+      if (capturedAccessToken == null || capturedAccessToken!.isEmpty) {
+        throw ArgumentError.value(
+          capturedAccessToken,
+          'capturedAccessToken',
+          'terminal requests require a non-empty captured access token',
+        );
+      }
+      if (replaySafety != ReplaySafety.never) {
+        throw ArgumentError(
+          'terminal requests must not enable automatic replay',
+        );
+      }
+    } else if (capturedAccessToken != null) {
+      throw ArgumentError.value(
+        capturedAccessToken,
+        'capturedAccessToken',
+        'only terminal requests may supply a captured access token',
+      );
     }
     if (headers.keys.any((name) => name.toLowerCase() != 'if-none-match')) {
       throw ArgumentError.value(
@@ -127,6 +163,8 @@ final class ApiRequest<T> {
   final PayloadLimits limits;
   final NetworkOperation operation;
   final ReplaySafety replaySafety;
+  final RequestLifecyclePolicy lifecyclePolicy;
+  final String? capturedAccessToken;
   final Map<String, Object?> queryParameters;
   final Map<String, String> headers;
   final Object? body;
@@ -134,5 +172,7 @@ final class ApiRequest<T> {
   final T Function(Object? json, Map<String, List<String>> headers)?
   decodeWithHeaders;
 
-  bool get canReplay => replaySafety != ReplaySafety.never;
+  bool get isTerminal => lifecyclePolicy == RequestLifecyclePolicy.terminal;
+
+  bool get canReplay => !isTerminal && replaySafety != ReplaySafety.never;
 }

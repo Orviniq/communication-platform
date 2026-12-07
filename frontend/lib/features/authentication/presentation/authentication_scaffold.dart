@@ -181,5 +181,7 @@ String authenticationMessageText(
   AuthenticationMessage.revoked => l10n.authRevokedMessage,
   AuthenticationMessage.storageUnavailable =>
     l10n.authStorageUnavailableMessage,
+  AuthenticationMessage.localCleanupFailed =>
+    l10n.authLocalCleanupFailedMessage,
   AuthenticationMessage.generic => l10n.authGenericErrorMessage,
 };

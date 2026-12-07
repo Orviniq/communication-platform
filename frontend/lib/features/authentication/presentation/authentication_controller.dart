@@ -30,6 +30,7 @@ enum AuthenticationMessage {
   sessionExpired,
   revoked,
   storageUnavailable,
+  localCleanupFailed,
   generic,
 }
 
@@ -40,6 +41,7 @@ final class AuthenticationViewState {
     this.username,
     this.userId,
     this.message,
+    this.localCleanupFailed = false,
   });
 
   const AuthenticationViewState.dormant()
@@ -47,13 +49,15 @@ final class AuthenticationViewState {
       operation = AuthenticationOperation.idle,
       username = null,
       userId = null,
-      message = null;
+      message = null,
+      localCleanupFailed = false;
 
   final AuthenticationRouteAccess access;
   final AuthenticationOperation operation;
   final String? username;
   final String? userId;
   final AuthenticationMessage? message;
+  final bool localCleanupFailed;
 
   bool get isBusy => operation != AuthenticationOperation.idle;
 
@@ -78,12 +82,14 @@ final class AuthenticationViewState {
     bool clearUserId = false,
     AuthenticationMessage? message,
     bool clearMessage = false,
+    bool? localCleanupFailed,
   }) => AuthenticationViewState(
     access: access ?? this.access,
     operation: operation ?? this.operation,
     username: clearUsername ? null : username ?? this.username,
     userId: clearUserId ? null : userId ?? this.userId,
     message: clearMessage ? null : message ?? this.message,
+    localCleanupFailed: localCleanupFailed ?? this.localCleanupFailed,
   );
 }
 
@@ -97,16 +103,17 @@ final authenticationControllerProvider =
     );
 
 final class AuthenticationController extends Notifier<AuthenticationViewState> {
-  StreamSubscription<AuthenticationTermination>? _terminationSubscription;
+  StreamSubscription<AuthenticationTerminationEvent>? _terminationSubscription;
   bool _restorationStarted = false;
+  bool _terminatedDuringLogout = false;
 
   AuthenticationUseCases get _useCases =>
       ref.read(authenticationUseCasesProvider);
 
   @override
   AuthenticationViewState build() {
-    _terminationSubscription = _useCases.lifecycle.terminations.listen(
-      _onTermination,
+    _terminationSubscription = _useCases.lifecycle.terminationEvents.listen(
+      _onTerminationEvent,
     );
     ref.onDispose(() => _terminationSubscription?.cancel());
     return const AuthenticationViewState.dormant();
@@ -150,7 +157,7 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
     required String username,
     required String password,
   }) async {
-    if (state.isBusy) {
+    if (state.isBusy || state.localCleanupFailed) {
       return false;
     }
     final normalized = AuthenticationInputPolicy.normalizeUsername(username);
@@ -186,7 +193,7 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
     required String username,
     required String password,
   }) async {
-    if (state.isBusy) {
+    if (state.isBusy || state.localCleanupFailed) {
       return false;
     }
     final normalized = AuthenticationInputPolicy.normalizeUsername(username);
@@ -240,11 +247,54 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
       operation: AuthenticationOperation.logout,
       clearMessage: true,
     );
-    await _useCases.logout();
-    state = const AuthenticationViewState(
-      access: AuthenticationRouteAccess.signedOut,
-      operation: AuthenticationOperation.idle,
+    _terminatedDuringLogout = false;
+    try {
+      await _useCases.logout();
+    } on Object {
+      if (!_terminatedDuringLogout) {
+        state = const AuthenticationViewState(
+          access: AuthenticationRouteAccess.signedOut,
+          operation: AuthenticationOperation.idle,
+          localCleanupFailed: true,
+          message: AuthenticationMessage.localCleanupFailed,
+        );
+      }
+      return;
+    }
+    if (!_terminatedDuringLogout) {
+      state = const AuthenticationViewState(
+        access: AuthenticationRouteAccess.signedOut,
+        operation: AuthenticationOperation.idle,
+      );
+    }
+  }
+
+  Future<void> retryLocalCleanup() async {
+    if (state.isBusy || !state.localCleanupFailed) {
+      return;
+    }
+    state = state.copyWith(
+      operation: AuthenticationOperation.logout,
+      clearMessage: true,
     );
+    final retry =
+        _useCases.retryLocalCleanup ??
+        RetryLocalCleanup(_useCases.logout.session);
+    final result = await retry();
+    switch (result) {
+      case Success():
+        state = const AuthenticationViewState(
+          access: AuthenticationRouteAccess.signedOut,
+          operation: AuthenticationOperation.idle,
+        );
+      case FailureResult():
+        state = const AuthenticationViewState(
+          access: AuthenticationRouteAccess.signedOut,
+          operation: AuthenticationOperation.idle,
+          localCleanupFailed: true,
+          message: AuthenticationMessage.localCleanupFailed,
+        );
+    }
   }
 
   /// Erases the account, and takes this session down with it on success.
@@ -321,20 +371,27 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
     );
   }
 
-  void _onTermination(AuthenticationTermination termination) {
+  void _onTerminationEvent(AuthenticationTerminationEvent event) {
+    _terminatedDuringLogout = true;
+    final cleanupFailed = event.localCleanupFailed;
     state = AuthenticationViewState(
       access: AuthenticationRouteAccess.signedOut,
       operation: AuthenticationOperation.idle,
-      username: termination == AuthenticationTermination.logout
+      username:
+          event.termination == AuthenticationTermination.logout || cleanupFailed
           ? null
           : state.username,
       userId: null,
-      message: switch (termination) {
-        AuthenticationTermination.logout => null,
-        AuthenticationTermination.revoked => AuthenticationMessage.revoked,
-        AuthenticationTermination.expired =>
-          AuthenticationMessage.sessionExpired,
-      },
+      localCleanupFailed: cleanupFailed,
+      message: cleanupFailed
+          ? AuthenticationMessage.localCleanupFailed
+          : switch (event.termination) {
+              AuthenticationTermination.logout => null,
+              AuthenticationTermination.revoked =>
+                AuthenticationMessage.revoked,
+              AuthenticationTermination.expired =>
+                AuthenticationMessage.sessionExpired,
+            },
     );
   }
 

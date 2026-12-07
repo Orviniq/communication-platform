@@ -584,6 +584,24 @@ abstract class AppLocalizations {
   /// **'Protected storage is unavailable. Fix device storage and try again.'**
   String get authStorageUnavailableMessage;
 
+  /// No description provided for @authLocalCleanupFailedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed out, but local data on this device could not be completely removed. Retry cleanup before signing in again.'**
+  String get authLocalCleanupFailedMessage;
+
+  /// No description provided for @authRetryCleanupAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry cleanup'**
+  String get authRetryCleanupAction;
+
+  /// No description provided for @authRetryingCleanupAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Retrying cleanup…'**
+  String get authRetryingCleanupAction;
+
   /// No description provided for @authGenericErrorMessage.
   ///
   /// In en, this message translates to:

@@ -30,6 +30,16 @@ abstract interface class SessionTerminationHandler implements Port {
   Future<void> terminate(SessionTerminationReason reason);
 }
 
+/// Termination handler that also observes whether token-store cleanup failed
+/// so it can publish a single terminal outcome with cleanup status.
+abstract interface class SessionCleanupFailureAwareTerminationHandler
+    implements SessionTerminationHandler {
+  Future<void> terminateWithStatus(
+    SessionTerminationReason reason, {
+    required bool localCleanupFailed,
+  });
+}
+
 abstract interface class AccessTokenCoordinator implements Port {
   Future<Result<AccessToken>> accessToken({bool forceRefresh = false});
 

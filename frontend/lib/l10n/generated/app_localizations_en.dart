@@ -285,6 +285,16 @@ class AppLocalizationsEn extends AppLocalizations {
       'Protected storage is unavailable. Fix device storage and try again.';
 
   @override
+  String get authLocalCleanupFailedMessage =>
+      'Signed out, but local data on this device could not be completely removed. Retry cleanup before signing in again.';
+
+  @override
+  String get authRetryCleanupAction => 'Retry cleanup';
+
+  @override
+  String get authRetryingCleanupAction => 'Retrying cleanup…';
+
+  @override
   String get authGenericErrorMessage =>
       'Something went wrong. Please try again.';
 

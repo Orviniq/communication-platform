@@ -283,6 +283,16 @@ class AppLocalizationsFa extends AppLocalizations {
       'ذخیره‌سازی محافظت‌شده در دسترس نیست. مشکل ذخیره‌سازی را رفع و دواره تلاش کنید.';
 
   @override
+  String get authLocalCleanupFailedMessage =>
+      'خروج انجام شد، اما داده‌های محلی روی این دستگاه به‌طور کامل پاک نشدند. پیش از ورود دوباره، پاک‌سازی را دوباره امتحان کنید.';
+
+  @override
+  String get authRetryCleanupAction => 'تلاش دوباره برای پاک‌سازی';
+
+  @override
+  String get authRetryingCleanupAction => 'در حال پاک‌سازی…';
+
+  @override
   String get authGenericErrorMessage => 'مشکلی پیش آمد. دوباره تلاش کنید.';
 
   @override

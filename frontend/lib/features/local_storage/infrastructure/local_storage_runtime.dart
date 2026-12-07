@@ -115,16 +115,51 @@ final class SecureLocalStorageRuntime {
   Future<void> close() async {
     final database = _database;
     _database = null;
-    await database?.close();
-    await _cleanup.clearVolatilePlaintext();
+    Object? firstError;
+    StackTrace? firstTrace;
+    try {
+      await database?.close();
+    } on Object catch (error, trace) {
+      firstError = error;
+      firstTrace = trace;
+    }
+    try {
+      await _cleanup.clearVolatilePlaintext();
+    } on Object catch (error, trace) {
+      firstError ??= error;
+      firstTrace ??= trace;
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstTrace!);
+    }
   }
 
   Future<void> wipe(LocalWipeReason reason) async {
     // The documented erasure boundary is deliberately order-sensitive: close
     // handles, destroy the wrapping key, then remove persistent artifacts.
-    await close();
-    await _protectedStorage.destroyWrappingKey();
-    await _cleanup.erasePersistentArtifacts();
+    Object? firstError;
+    StackTrace? firstTrace;
+    try {
+      await close();
+    } on Object catch (error, trace) {
+      firstError = error;
+      firstTrace = trace;
+    }
+    try {
+      await _protectedStorage.destroyWrappingKey();
+    } on Object catch (error, trace) {
+      firstError ??= error;
+      firstTrace ??= trace;
+    }
+    try {
+      await _cleanup.erasePersistentArtifacts();
+    } on Object catch (error, trace) {
+      firstError ??= error;
+      firstTrace ??= trace;
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstTrace!);
+    }
   }
 
   Future<void> wipeForLogout() => wipe(LocalWipeReason.logout);

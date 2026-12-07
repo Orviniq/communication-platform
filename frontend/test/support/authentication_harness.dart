@@ -44,6 +44,7 @@ final class AuthenticationHarness {
       logout: LogoutAccount(session),
       erase: EraseAccount(repository, session),
       lifecycle: lifecycle,
+      retryLocalCleanup: RetryLocalCleanup(session),
     );
   }
 
@@ -120,7 +121,8 @@ final class WidgetAuthenticationRepository
   }
 }
 
-final class WidgetAuthenticationSession implements AuthenticationSessionPort {
+final class WidgetAuthenticationSession
+    implements AuthenticationSessionPort, LocalCleanupRetryPort {
   WidgetAuthenticationSession({this.offline = false});
 
   /// Whether the session it accepts opened without the server, as one that
@@ -164,14 +166,24 @@ final class WidgetAuthenticationSession implements AuthenticationSessionPort {
   }
 
   bool forgotErasedAccount = false;
+
+  @override
+  Future<Result<void>> retryLocalCleanup() async => const Result.success(null);
 }
 
 final class WidgetLifecycle implements AuthenticationLifecyclePort {
   final StreamController<AuthenticationTermination> _controller =
       StreamController<AuthenticationTermination>.broadcast();
+  final StreamController<AuthenticationTerminationEvent> _eventsController =
+      StreamController<AuthenticationTerminationEvent>.broadcast(sync: true);
 
   @override
   Stream<AuthenticationTermination> get terminations => _controller.stream;
 
-  Future<void> close() => _controller.close();
+  @override
+  Stream<AuthenticationTerminationEvent> get terminationEvents =>
+      _eventsController.stream;
+
+  Future<void> close() =>
+      Future.wait([_controller.close(), _eventsController.close()]);
 }

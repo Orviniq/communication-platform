@@ -50,8 +50,24 @@ abstract interface class AuthenticationSessionPort implements Port {
 
 enum AuthenticationTermination { logout, revoked, expired }
 
+final class AuthenticationTerminationEvent {
+  const AuthenticationTerminationEvent({
+    required this.termination,
+    this.localCleanupFailed = false,
+  });
+
+  final AuthenticationTermination termination;
+  final bool localCleanupFailed;
+}
+
 abstract interface class AuthenticationLifecyclePort implements Port {
   Stream<AuthenticationTermination> get terminations;
+
+  Stream<AuthenticationTerminationEvent> get terminationEvents;
+}
+
+abstract interface class LocalCleanupRetryPort implements Port {
+  Future<Result<void>> retryLocalCleanup();
 }
 
 abstract interface class NewAccountEnrollmentMarkerPort implements Port {

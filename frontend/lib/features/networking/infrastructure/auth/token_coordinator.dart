@@ -69,6 +69,7 @@ final class TokenCoordinator implements AccessTokenCoordinator {
   /// every caller in the window would otherwise make its own against the
   /// `accounts` scope the peer reads share.
   Future<Result<AccessToken>>? _renewalInFlight;
+  Future<void>? _tokenWriteInFlight;
 
   /// Marks the work of one renewal, so that a question asked from inside it is
   /// answered rather than joined.
@@ -116,7 +117,17 @@ final class TokenCoordinator implements AccessTokenCoordinator {
     if (presenting is AccessToken) {
       return Result.success(presenting);
     }
+    if (_teardownInFlight != null) {
+      return const Result.failure(
+        AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+      );
+    }
     final tokens = await store.read();
+    if (_teardownInFlight != null) {
+      return const Result.failure(
+        AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+      );
+    }
     if (tokens == null) {
       return const Result.failure(
         AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
@@ -165,7 +176,17 @@ final class TokenCoordinator implements AccessTokenCoordinator {
         AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
       );
     }
+    if (_teardownInFlight != null) {
+      return const Result.failure(
+        AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+      );
+    }
     final current = await store.read();
+    if (_teardownInFlight != null) {
+      return const Result.failure(
+        AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+      );
+    }
     if (current == null) {
       return const Result.failure(
         AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
@@ -204,6 +225,13 @@ final class TokenCoordinator implements AccessTokenCoordinator {
   }
 
   Future<Result<AccessToken>> _singleFlightRenewal(AccessToken presented) {
+    if (_teardownInFlight != null) {
+      return Future.value(
+        const Result.failure(
+          AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+        ),
+      );
+    }
     final existing = _renewalInFlight;
     if (existing != null) {
       return existing;
@@ -230,7 +258,7 @@ final class TokenCoordinator implements AccessTokenCoordinator {
     );
     switch (result) {
       case Success(value: final renewed):
-        if (generation != _sessionGeneration) {
+        if (generation != _sessionGeneration || _teardownInFlight != null) {
           return const Result.failure(
             AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
           );
@@ -243,21 +271,43 @@ final class TokenCoordinator implements AccessTokenCoordinator {
         // - signing the account out on the first cold start after a renewal,
         // with a durable session that was still perfectly valid. A renewal
         // changes the credential, never whose credential it is.
-        final identity = await store.read();
-        await store.replace(
-          SessionTokens(
-            accessToken: renewed.accessToken,
-            userId: renewed.userId ?? identity?.userId,
-            deviceId: renewed.deviceId ?? identity?.deviceId,
-            username: renewed.username ?? identity?.username,
-          ),
-        );
-        return Result.success(renewed.accessToken);
+        Future<Result<AccessToken>> persistRenewedToken() async {
+          final identity = await store.read();
+          if (generation != _sessionGeneration || _teardownInFlight != null) {
+            return const Result.failure(
+              AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+            );
+          }
+          await store.replace(
+            SessionTokens(
+              accessToken: renewed.accessToken,
+              userId: renewed.userId ?? identity?.userId,
+              deviceId: renewed.deviceId ?? identity?.deviceId,
+              username: renewed.username ?? identity?.username,
+            ),
+          );
+          if (generation != _sessionGeneration || _teardownInFlight != null) {
+            return const Result.failure(
+              AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+            );
+          }
+          return Result.success(renewed.accessToken);
+        }
+
+        final write = persistRenewedToken();
+        _tokenWriteInFlight = write;
+        try {
+          return await write;
+        } finally {
+          if (identical(_tokenWriteInFlight, write)) {
+            _tokenWriteInFlight = null;
+          }
+        }
       case FailureResult(failure: final failure):
         if (!_endsSession(failure)) {
           return Result.failure(failure);
         }
-        if (generation != _sessionGeneration) {
+        if (generation != _sessionGeneration || _teardownInFlight != null) {
           // Whatever moved the generation ends the session, so this refusal
           // ends nothing more. The renewal's own request is an ordinary
           // authenticated one: on `token_revoked` the reviewed client has
@@ -294,7 +344,13 @@ final class TokenCoordinator implements AccessTokenCoordinator {
   @override
   Future<void> logout() => _singleFlightTeardown(() async {
     _sessionGeneration += 1;
-    final tokens = await store.read();
+    SessionTokens? tokens;
+    try {
+      tokens = await store.read();
+    } on Object {
+      // Local teardown is mandatory even when reading the stored token fails.
+      tokens = null;
+    }
     try {
       if (tokens != null && tokens.accessToken.value.isNotEmpty) {
         await logoutExchange?.revoke(accessToken: tokens.accessToken.value);
@@ -337,14 +393,39 @@ final class TokenCoordinator implements AccessTokenCoordinator {
   }
 
   Future<void> _terminate(SessionTerminationReason reason) =>
-      _singleFlightTeardown(() => _wipe(reason));
+      _singleFlightTeardown(() {
+        _sessionGeneration += 1;
+        return _wipe(reason);
+      });
 
   Future<void> _wipe(SessionTerminationReason reason) async {
-    if (reason != SessionTerminationReason.logout &&
-        reason != SessionTerminationReason.revoked) {
-      _sessionGeneration += 1;
+    final pendingWrite = _tokenWriteInFlight;
+    if (pendingWrite != null) {
+      try {
+        await pendingWrite;
+      } on Object {
+        // A failing late write must never prevent local teardown.
+      }
     }
-    await store.clear();
-    await terminationHandler.terminate(reason);
+    var storeClearFailed = false;
+    try {
+      await store.clear();
+    } on Object {
+      storeClearFailed = true;
+    }
+    try {
+      final handler = terminationHandler;
+      if (handler is SessionCleanupFailureAwareTerminationHandler) {
+        await handler.terminateWithStatus(
+          reason,
+          localCleanupFailed: storeClearFailed,
+        );
+      } else {
+        await handler.terminate(reason);
+      }
+    } on Object {
+      // Local failure must not leave the single-flight teardown latched or
+      // crash the caller.
+    }
   }
 }
