@@ -32,3 +32,19 @@ abstract interface class ErasureCleanupJournal implements Port {
   Future<void> write(String status);
   Future<void> clear();
 }
+
+/// Installation-local pending-wipe marker outside the protected store.
+///
+/// Written before destroying the wrapping key or erasing persistent artifacts
+/// so that an interrupted teardown blocks normal access across restarts until
+/// cleanup finishes safely.
+abstract interface class StorageWipeJournal implements Port {
+  Future<String?> read();
+  Future<void> write(String reason);
+  Future<void> clear();
+}
+
+/// Worker/controller boundary notified before handles close or keys are wiped.
+abstract interface class StorageTeardownParticipant {
+  Future<void> onBeforeStorageTeardown(LocalWipeReason? reason);
+}

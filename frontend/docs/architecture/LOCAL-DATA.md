@@ -486,6 +486,28 @@ already has at least one committed direct message event authored by that peer.
 toward a peer for daily rate limiting and the peer's advisory `protocolNoticeVersion`
 received via `CPCTV001` kind `4`.
 
+## Protected store ownership and lifecycle
+
+`SecureLocalStorageRuntime` binds the protected SQLCipher store to a canonical owner record persisted atomically inside `local_preferences` under `protected_store.ownership.v1` (`version: 1`, `{user_id, device_id?, server_origin?}`). Ownership is derived from verified authentication grants, cryptographic packages (`IdentityKeyPackage`, `DeviceKeyPackage`), or consistent pre-existing durable rows — never from mutable usernames, `authentication.login_hint.v1`, contact rows, or newly written session tokens.
+
+### Inventory and preference scope
+
+- **Device-wide preferences** (`appearance.theme.v1`, `appearance.language.v1`, `disclosure.acknowledged_revision.v1`, `notifications.permission_requested.v1`): tolerated in an otherwise empty pre-auth database and preserved across clean first-time binding.
+- **Account-scoped protected state**: `account_session` (token cache), `account_identity` (public cross-signing projection), `secure_secrets` (`account-cross-signing-state-v1`, `current-device-key-state-v1`, PQ/prekey handles), `enrollment_intent`, `devices` / `device_log` / `device_log_mutations`, `pairwise_*` ratchets/counters/prekeys, `outbox_operations` / `pending_send_preparations`, `conversations` / `messages` / `attachments` (plus `secure_attachment_cache`), and account-scoped `local_preferences` entries (`authentication.login_hint.v1`, `authentication.new_account.v1`, `own.devices.etag.v1.<user_id>`).
+
+### Legacy store inspection and quarantine
+
+On open, bootstrap (`ProtectedStorageBootstrapAdapter`), or login (`CoordinatedAuthenticationSession.acceptLogin`):
+
+1. An empty database (including one holding only device-wide preferences) remains unbound until a session or `runOwnedWrite` transaction commits `protected_store.ownership.v1`.
+2. An unbound populated database is adopted **only** when non-conflicting preexisting durable evidence proves a single `(user_id, device_id?)` owner consistent with cryptographic packages (`IdentityKeyPackage` / `DeviceKeyPackage`), enrollment intents, own-device records, or a lone pre-enrollment `account_session`/`enrollment_intent`. A matching `authentication.login_hint.v1` alone never proves ownership, and foreign rows are never silently relabeled.
+3. Ambiguous ownership (conflicting owners across tables or unowned user data) or a `server_origin` mismatch fails closed: the runtime immediately revokes any active generation and performs a full cryptographic wipe before exposing the store cleanly or accepting a new account.
+
+### Serialization, generation revocation, and crash-safe teardown
+
+- **Serialized runtime and generation checks**: `open`, `close`, `wipe`, `prepareForSession`, `inspectAndOpenForBootstrap`, and `runOwnedWrite` run sequentially under one runtime serializer. Any close, wipe, or session switch advances `_generation` and emits `StorageGenerationRevoked` before opening or publishing a handle, so an in-flight `open` paused on Keystore unlock or SQLite initialization/migration cannot publish a stale handle or recreate a wiped owner. Wrapping-key loss (`wrappingKeyLoss`) and SQLite integrity failures inside `open` / `prepareForSession` wipe without re-entering the runtime lock.
+- **Ordered teardown and `pending_wipe_v1`**: Before destroying the Keystore key or erasing files, `wipe()` writes `pending_wipe_v1` in `noBackupFilesDir` (`StorageWipeJournal` / `AtomicFile`), runs registered `StorageTeardownParticipant`s (`onBeforeStorageTeardown`) and clears volatile plaintext, closes the SQLite handle, calls `destroyWrappingKey()`, removes the SQLite database plus `-wal`, `-shm`, `-journal`, and `secure_attachment_cache` (`erasePersistentArtifacts`), and clears `pending_wipe_v1` only once artifact deletion succeeds. If the process crashes or deletion fails partway through, `open()` stays blocked across restarts until `completePendingWipe()` finishes teardown.
+
 ## Retention and deletion
 
 - Acked raw envelopes are removed after their logical event and local projection are safe.
@@ -500,6 +522,7 @@ received via `CPCTV001` kind `4`.
   transaction, and the sweep that follows deletes the decrypted file.
 - Logout/revocation closes handles, deletes the database key, then removes database and
   cache files. Key destruction is the primary cryptographic erasure boundary.
+- **Local-only history loss and recovery limits**: Any local wipe — including logout, device revocation, owner change without logout, device replacement, server mismatch, ambiguous legacy store retirement, or wrapping-key loss — permanently destroys local message history, pairwise ratchet sessions, unuploaded attachment keys, and device-only state. Re-authentication recovers identity keys only from the server `CPKBV001` backup (user recovery secret required); message history can arrive only from an existing online cross-signed device.
 
 ## Search
 

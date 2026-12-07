@@ -14,7 +14,21 @@ final localStorageRuntimeProvider = Provider<SecureLocalStorageRuntime>((ref) {
 });
 
 final localDatabaseProvider = FutureProvider<LocalDatabase>((ref) async {
-  final result = await ref.watch(localStorageRuntimeProvider).open();
+  final runtime = ref.watch(localStorageRuntimeProvider);
+  final initialGeneration = runtime.generation;
+  final subscription = runtime.lifecycleEvents.listen((event) {
+    final shouldInvalidate = switch (event) {
+      StorageWipeCompleted(:final generation) => generation > initialGeneration,
+      StorageHandlePublished(:final generation) =>
+        generation != initialGeneration,
+      StorageGenerationRevoked() => false,
+    };
+    if (shouldInvalidate) {
+      ref.invalidateSelf();
+    }
+  });
+  ref.onDispose(subscription.cancel);
+  final result = await runtime.open();
   return result.fold(
     onSuccess: (database) => database,
     onFailure: (failure) => throw LocalStorageProjectionException(failure),

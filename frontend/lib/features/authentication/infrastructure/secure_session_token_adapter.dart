@@ -1,8 +1,11 @@
 import 'dart:convert';
 
+import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
+import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/domain/authentication_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/store_ownership.dart';
 import 'package:communication_platform/features/networking/application/ports/token_ports.dart';
 import 'package:communication_platform/features/networking/domain/session_tokens.dart';
 import 'package:drift/drift.dart';
@@ -29,11 +32,13 @@ import 'package:drift/drift.dart';
 final class SecureSessionTokenAdapter implements SessionTokenStore {
   SecureSessionTokenAdapter(this.runtime);
 
-  static const _loginHintKey = 'authentication.login_hint.v1';
+  static const _loginHintKey = loginHintPreferenceKey;
   static const _formatVersion = 1;
+  static const _identitySecretId = 'account-cross-signing-state-v1';
 
   final SecureLocalStorageRuntime runtime;
   SessionTokens? _memoryTokens;
+  int? _cachedGeneration;
   bool _erasurePending = false;
 
   @override
@@ -43,7 +48,16 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
     }
     final memory = _memoryTokens;
     if (memory != null) {
-      return memory;
+      final owner = runtime.currentOwner;
+      final sameGeneration = _cachedGeneration == runtime.generation;
+      final ownerMatches =
+          owner == null ||
+          (memory.userId != null && owner.matchesUser(memory.userId!));
+      if (sameGeneration && ownerMatches) {
+        return memory;
+      }
+      _memoryTokens = null;
+      _cachedGeneration = null;
     }
     final restored = await _readDurableRow();
     if (_erasurePending) {
@@ -51,6 +65,7 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
     }
     if (restored != null) {
       _memoryTokens = restored;
+      _cachedGeneration = runtime.generation;
     }
     return restored;
   }
@@ -58,6 +73,11 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
   Future<SessionTokens?> _readDurableRow() async {
     final database = await _database();
     if (database == null) {
+      return null;
+    }
+    final owner = runtime.currentOwner;
+    if (owner == null ||
+        !owner.matchesServerOrigin(runtime.normalizedServerOrigin)) {
       return null;
     }
     final row = await database
@@ -88,6 +108,10 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
         await _deleteSession(database);
         return null;
       }
+      if (!owner.matchesUser(userId) ||
+          (owner.deviceId != null && !owner.matchesDevice(deviceId))) {
+        return null;
+      }
       final restored = SessionTokens(
         accessToken: AccessToken(
           value: token,
@@ -108,41 +132,80 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
 
   @override
   Future<void> replace(SessionTokens tokens) async {
-    final database = await _database();
-    if (database == null) {
+    if (_erasurePending) {
       throw StateError('Protected session storage is unavailable.');
     }
     final merged = await _merge(tokens);
+    final userId = merged.userId;
+    if (userId == null || !_uuid.hasMatch(userId)) {
+      throw StateError('Session user identity is required.');
+    }
     if (merged.accessToken.scope == SessionScope.register) {
+      final result = await runtime.runOwnedWrite<void>(
+        userId: userId,
+        bindIfEmpty: true,
+        allowDeviceBindingUpdate: false,
+        requireTransaction: false,
+        operation: _deleteSession,
+      );
+      if (result is FailureResult<void>) {
+        throw StateError('Protected session storage is unavailable.');
+      }
       _memoryTokens = merged;
-      await _deleteSession(database);
+      _cachedGeneration = runtime.generation;
       return;
     }
-    await _writeFullSession(database, merged);
+    _validateFullSession(merged);
+    final result = await runtime.runOwnedWrite<void>(
+      userId: userId,
+      deviceId: merged.deviceId,
+      bindIfEmpty: true,
+      allowDeviceBindingUpdate: true,
+      requireTransaction: false,
+      operation: (database) => _writeFullSession(database, merged),
+    );
+    if (result is FailureResult<void>) {
+      throw StateError('Protected session storage is unavailable.');
+    }
     _memoryTokens = merged;
+    _cachedGeneration = runtime.generation;
   }
 
   Future<void> replaceWithAtomicMutation(
     SessionTokens tokens,
     Future<void> Function(LocalDatabase database) mutation,
   ) async {
-    final database = await _database();
-    if (database == null) {
+    if (_erasurePending) {
       throw StateError('Protected session storage is unavailable.');
     }
     final merged = await _merge(tokens);
     if (merged.accessToken.scope != SessionScope.full) {
       throw StateError('Atomic enrollment commit requires full scope.');
     }
-    await database.writeTransaction<void>(() async {
-      await _writeFullSession(database, merged);
-      await mutation(database);
-    });
+    _validateFullSession(merged);
+    final result = await runtime.runOwnedWrite<void>(
+      userId: merged.userId!,
+      deviceId: merged.deviceId,
+      bindIfEmpty: true,
+      allowDeviceBindingUpdate: true,
+      operation: (database) async {
+        await _writeFullSession(database, merged);
+        await mutation(database);
+      },
+    );
+    if (result is FailureResult<void>) {
+      throw StateError('Protected session storage is unavailable.');
+    }
     _memoryTokens = merged;
+    _cachedGeneration = runtime.generation;
   }
 
   Future<SessionTokens> _merge(SessionTokens tokens) async {
-    final previous = _memoryTokens ?? await read();
+    final memory =
+        _memoryTokens != null && _cachedGeneration == runtime.generation
+        ? _memoryTokens
+        : null;
+    final previous = memory ?? await read();
     return SessionTokens(
       accessToken: tokens.accessToken,
       userId: tokens.userId ?? previous?.userId,
@@ -151,12 +214,8 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
     );
   }
 
-  Future<void> _writeFullSession(
-    LocalDatabase database,
-    SessionTokens merged,
-  ) async {
+  void _validateFullSession(SessionTokens merged) {
     final token = merged.accessToken.value;
-    final lifetime = merged.accessToken.lifetime;
     final userId = merged.userId;
     final deviceId = merged.deviceId;
     final username = merged.username;
@@ -169,6 +228,17 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
         !AuthenticationInputPolicy.isUsernameValid(username)) {
       throw StateError('Incomplete full-scope session.');
     }
+  }
+
+  Future<void> _writeFullSession(
+    LocalDatabase database,
+    SessionTokens merged,
+  ) async {
+    final token = merged.accessToken.value;
+    final lifetime = merged.accessToken.lifetime;
+    final userId = merged.userId!;
+    final deviceId = merged.deviceId!;
+    final username = merged.username!;
 
     await database
         .into(database.accountSessions)
@@ -199,12 +269,15 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
             expiresAt: Value(merged.accessToken.expiresAt),
           ),
         );
-    await writeLoginHint(LoginHint(username: username, deviceId: deviceId));
+    await _writeLoginHintToDatabase(
+      database,
+      LoginHint(username: username, deviceId: deviceId),
+    );
   }
 
   @override
   Future<void> clear() async {
-    _memoryTokens = null;
+    clearMemory();
     final database = await _database();
     if (database != null) {
       await _deleteSession(database);
@@ -212,12 +285,15 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
   }
 
   Future<LoginHint> readLoginHint() async {
+    if (_erasurePending) {
+      return const LoginHint();
+    }
     final memory = _memoryTokens;
-    if (memory?.username != null) {
+    if (memory?.username != null && _cachedGeneration == runtime.generation) {
       return LoginHint(username: memory!.username, deviceId: memory.deviceId);
     }
     final database = await _database();
-    if (database == null) {
+    if (database == null || runtime.currentOwner == null) {
       return const LoginHint();
     }
     final row =
@@ -250,8 +326,20 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
       return;
     }
     final database = await _database();
-    if (database == null) {
+    if (database == null || runtime.currentOwner == null) {
       throw StateError('Protected session storage is unavailable.');
+    }
+    await _writeLoginHintToDatabase(database, hint);
+  }
+
+  Future<void> _writeLoginHintToDatabase(
+    LocalDatabase database,
+    LoginHint hint,
+  ) async {
+    final username = hint.username;
+    if (username == null ||
+        !AuthenticationInputPolicy.isUsernameValid(username)) {
+      return;
     }
     await database
         .into(database.localPreferences)
@@ -271,29 +359,44 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
         );
   }
 
-  Future<bool> hasUsableIdentity() async {
-    final database = await _database();
+  Future<bool> hasUsableIdentity({String? expectedUserId}) async {
+    final database = await _database(expectedUserId: expectedUserId);
     if (database == null) {
       return false;
     }
-    return await database
-            .select(database.accountIdentities)
-            .getSingleOrNull() !=
-        null;
-  }
-
-  Future<bool> hasCompletedSecureSetup() async {
-    final database = await _database();
-    if (database == null) {
-      return false;
-    }
-    final userId = (await read())?.userId;
-    if (userId == null) {
+    final owner = runtime.currentOwner;
+    if (owner == null ||
+        (expectedUserId != null && !owner.matchesUser(expectedUserId))) {
       return false;
     }
     final identity = await database
         .select(database.accountIdentities)
         .getSingleOrNull();
+    if (identity == null) {
+      return false;
+    }
+    return _identitySecretMatchesOwner(database, owner.userId);
+  }
+
+  Future<bool> hasCompletedSecureSetup({String? expectedUserId}) async {
+    final database = await _database(expectedUserId: expectedUserId);
+    if (database == null) {
+      return false;
+    }
+    final userId = expectedUserId ?? (await read())?.userId;
+    final owner = runtime.currentOwner;
+    if (userId == null || owner == null || !owner.matchesUser(userId)) {
+      return false;
+    }
+    final identity = await database
+        .select(database.accountIdentities)
+        .getSingleOrNull();
+    if (identity?.recoveryStatus != 4) {
+      return false;
+    }
+    if (!await _identitySecretMatchesOwner(database, owner.userId)) {
+      return false;
+    }
     // Scoped to this session's user, like every other reader of this table.
     // `enrollment_intent` is keyed by user id and holds one row per account
     // that has enrolled on this install, so an unscoped `getSingleOrNull`
@@ -303,10 +406,42 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
     final enrollment = await (database.select(
       database.enrollmentIntents,
     )..where((entry) => entry.userId.equals(userId))).getSingleOrNull();
-    return identity?.recoveryStatus == 4 && enrollment == null;
+    return enrollment == null;
   }
 
-  void clearMemory() => _memoryTokens = null;
+  Future<bool> _identitySecretMatchesOwner(
+    LocalDatabase database,
+    String ownerUserId,
+  ) async {
+    final secret =
+        await (database.select(database.secureSecrets)
+              ..where((entry) => entry.secretId.equals(_identitySecretId)))
+            .getSingleOrNull();
+    if (secret == null) {
+      return true;
+    }
+    try {
+      final package = IdentityKeyPackage.fromNative(
+        secret.wrappedCiphertextOrOpaqueHandle,
+      );
+      final hex = [
+        for (final byte in package.userId)
+          byte.toRadixString(16).padLeft(2, '0'),
+      ].join();
+      final decoded =
+          '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+          '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+          '${hex.substring(20, 32)}';
+      return decoded == ownerUserId.toLowerCase();
+    } on EnrollmentCryptoFormatException {
+      return false;
+    }
+  }
+
+  void clearMemory() {
+    _memoryTokens = null;
+    _cachedGeneration = null;
+  }
 
   void blockForErasure() {
     _erasurePending = true;
@@ -318,8 +453,8 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
     _erasurePending = false;
   }
 
-  Future<LocalDatabase?> _database() async {
-    final result = await runtime.open();
+  Future<LocalDatabase?> _database({String? expectedUserId}) async {
+    final result = await runtime.open(expectedUserId: expectedUserId);
     return result.fold(
       onSuccess: (database) => database,
       onFailure: (_) => null,

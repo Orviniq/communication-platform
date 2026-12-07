@@ -29,11 +29,14 @@ final class DriftEnrollmentJournalStore
 
   @override
   Future<Result<EnrollmentJournal?>> read({required String userId}) async {
-    final database = await _database();
-    if (database == null) {
-      return const Result.failure(
-        StorageFailure(StorageFailureKind.unavailable),
-      );
+    final openResult = await runtime.open(expectedUserId: userId);
+    if (openResult case FailureResult(failure: final failure)) {
+      return Result.failure(failure);
+    }
+    final database = (openResult as Success<LocalDatabase>).value;
+    final owner = runtime.currentOwner;
+    if (owner == null || !owner.matchesUser(userId)) {
+      return const Result.success(null);
     }
     try {
       final row = await (database.select(
@@ -103,13 +106,18 @@ final class DriftEnrollmentJournalStore
 
   @override
   Future<Result<void>> persistPrepared(EnrollmentJournal journal) =>
-      _write(journal);
+      _write(journal, bindIfEmpty: true);
 
   @override
   Future<Result<void>> persistRegistrationResult({
     required EnrollmentJournal journal,
     required DeviceRegistrationResponse response,
   }) async {
+    if (response.userId.toLowerCase() != journal.userId.toLowerCase()) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
+    }
     final sessionTokens = SessionTokens(
       accessToken: AccessToken(
         value: response.accessToken,
@@ -143,27 +151,21 @@ final class DriftEnrollmentJournalStore
     if (journal.phase == EnrollmentPhase.complete) {
       return _complete(journal);
     }
-    return _write(journal);
+    return _write(journal, bindIfEmpty: false);
   }
 
   @override
-  Future<Result<void>> clear({required String userId}) async {
-    final database = await _database();
-    if (database == null) {
-      return const Result.failure(
-        StorageFailure(StorageFailureKind.unavailable),
-      );
-    }
-    try {
-      await (database.delete(
-        database.enrollmentIntents,
-      )..where((entry) => entry.userId.equals(userId))).go();
-      return const Result.success(null);
-    } on Object {
-      return const Result.failure(
-        StorageFailure(StorageFailureKind.unavailable),
-      );
-    }
+  Future<Result<void>> clear({required String userId}) {
+    return runtime.runOwnedWrite<void>(
+      userId: userId,
+      bindIfEmpty: false,
+      allowDeviceBindingUpdate: false,
+      operation: (database) async {
+        await (database.delete(
+          database.enrollmentIntents,
+        )..where((entry) => entry.userId.equals(userId))).go();
+      },
+    );
   }
 
   @override
@@ -173,6 +175,13 @@ final class DriftEnrollmentJournalStore
       return const Result.failure(
         StorageFailure(StorageFailureKind.unavailable),
       );
+    }
+    final owner = runtime.currentOwner;
+    if (owner != null && !owner.matchesUser(userId)) {
+      // Never write an unauthenticated registration marker into a different
+      // owner's protected store, and never wipe the existing owner prematurely.
+      runtime.setPendingRegistrationUserId(userId);
+      return const Result.success(null);
     }
     try {
       await database
@@ -204,6 +213,10 @@ final class DriftEnrollmentJournalStore
         StorageFailure(StorageFailureKind.unavailable),
       );
     }
+    final owner = runtime.currentOwner;
+    if (owner != null && !owner.matchesUser(userId)) {
+      return const Result.success(false);
+    }
     try {
       final row =
           await (database.select(database.localPreferences)..where(
@@ -217,7 +230,8 @@ final class DriftEnrollmentJournalStore
       return Result.success(
         value is Map<String, Object?> &&
             value['version'] == _formatVersion &&
-            value['user_id'] == userId,
+            value['user_id'] is String &&
+            (value['user_id']! as String).toLowerCase() == userId.toLowerCase(),
       );
     } on Object {
       return const Result.failure(
@@ -250,18 +264,27 @@ final class DriftEnrollmentJournalStore
         StorageFailure(StorageFailureKind.unavailable),
       );
     }
+    final owner = runtime.currentOwner;
+    if (owner == null) {
+      return const Result.success(null);
+    }
     try {
       final row =
           await (database.select(database.secureSecrets)
                 ..where((entry) => entry.secretId.equals(_identitySecretId)))
               .getSingleOrNull();
-      return Result.success(
-        row == null
-            ? null
-            : IdentityKeyPackage.fromNative(
-                row.wrappedCiphertextOrOpaqueHandle,
-              ),
+      if (row == null) {
+        return const Result.success(null);
+      }
+      final package = IdentityKeyPackage.fromNative(
+        row.wrappedCiphertextOrOpaqueHandle,
       );
+      if (_uuidFrom16Bytes(package.userId) != owner.userId.toLowerCase()) {
+        return const Result.failure(
+          SecurityFailure(SecurityFailureKind.integrityCheckFailed),
+        );
+      }
+      return Result.success(package);
     } on EnrollmentCryptoFormatException {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.integrityCheckFailed),
@@ -273,21 +296,25 @@ final class DriftEnrollmentJournalStore
     }
   }
 
-  Future<Result<void>> _write(EnrollmentJournal journal) async {
-    final database = await _database();
-    if (database == null) {
-      return const Result.failure(
-        StorageFailure(StorageFailureKind.unavailable),
+  Future<Result<void>> _write(
+    EnrollmentJournal journal, {
+    required bool bindIfEmpty,
+  }) {
+    if (_uuidFrom16Bytes(journal.devicePackage.public.userId) !=
+        journal.userId.toLowerCase()) {
+      return Future.value(
+        const Result.failure(
+          SecurityFailure(SecurityFailureKind.policyBlocked),
+        ),
       );
     }
-    try {
-      await _upsert(database, journal);
-      return const Result.success(null);
-    } on Object {
-      return const Result.failure(
-        StorageFailure(StorageFailureKind.unavailable),
-      );
-    }
+    return runtime.runOwnedWrite<void>(
+      userId: journal.userId,
+      deviceId: journal.deviceId,
+      bindIfEmpty: bindIfEmpty,
+      allowDeviceBindingUpdate: false,
+      operation: (database) => _upsert(database, journal),
+    );
   }
 
   Future<void> _upsert(
@@ -332,51 +359,58 @@ final class DriftEnrollmentJournalStore
       );
 
   Future<Result<void>> _complete(EnrollmentJournal journal) async {
-    final database = await _database();
     final identity = journal.identityPackage;
     final deviceId = journal.deviceId;
-    if (database == null || identity == null || deviceId == null) {
+    if (identity == null ||
+        deviceId == null ||
+        _uuidFrom16Bytes(journal.devicePackage.public.userId) !=
+            journal.userId.toLowerCase() ||
+        _uuidFrom16Bytes(identity.userId) != journal.userId.toLowerCase()) {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.policyBlocked),
       );
     }
-    try {
-      final publicIdentity = Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'version': journal.identityVersion,
-            'master_pub': base64Encode(identity.masterPub),
-            'self_signing_pub': base64Encode(identity.selfSigningPub),
-            'user_signing_pub': base64Encode(identity.userSigningPub),
-            'master_sig': base64Encode(identity.masterSig),
-          }),
-        ),
-      );
-      // `devices.public_bundle` has exactly one reader - DriftContactRepository,
-      // which every send reaches through resolveLiveDevices - and it rejects a
-      // bundle that is not in this shape. Enrolment used to write the wire
-      // field names here (`version`, `ik_pub`, `registration_id`), so the row
-      // this transaction created could never be decoded again: reading the
-      // account's own devices threw, `_refresh` of the local user failed
-      // integrityCheckFailed, and every outbound message was refused from the
-      // moment enrolment finished. Peer rows were always written by the
-      // repository's own encoder, which is why only the local account broke.
-      // `cross` and `bundle_version` are deliberately absent: the cross
-      // signature belongs to the second enrolment phase and does not exist
-      // yet here, and PeerPublicDevice rejects one without the other. The row
-      // only has to survive being read - the first refresh of this account
-      // replaces it with the server's signed bundle.
-      final publicDevice = Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'format': 1,
-            'device_id': deviceId,
-            'ik': base64Encode(journal.devicePackage.public.ikPub),
-            'registration': journal.devicePackage.public.registrationId,
-          }),
-        ),
-      );
-      await database.writeTransaction<void>(() async {
+    final publicIdentity = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'version': journal.identityVersion,
+          'master_pub': base64Encode(identity.masterPub),
+          'self_signing_pub': base64Encode(identity.selfSigningPub),
+          'user_signing_pub': base64Encode(identity.userSigningPub),
+          'master_sig': base64Encode(identity.masterSig),
+        }),
+      ),
+    );
+    // `devices.public_bundle` has exactly one reader - DriftContactRepository,
+    // which every send reaches through resolveLiveDevices - and it rejects a
+    // bundle that is not in this shape. Enrolment used to write the wire
+    // field names here (`version`, `ik_pub`, `registration_id`), so the row
+    // this transaction created could never be decoded again: reading the
+    // account's own devices threw, `_refresh` of the local user failed
+    // integrityCheckFailed, and every outbound message was refused from the
+    // moment enrolment finished. Peer rows were always written by the
+    // repository's own encoder, which is why only the local account broke.
+    // `cross` and `bundle_version` are deliberately absent: the cross
+    // signature belongs to the second enrolment phase and does not exist
+    // yet here, and PeerPublicDevice rejects one without the other. The row
+    // only has to survive being read - the first refresh of this account
+    // replaces it with the server's signed bundle.
+    final publicDevice = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'format': 1,
+          'device_id': deviceId,
+          'ik': base64Encode(journal.devicePackage.public.ikPub),
+          'registration': journal.devicePackage.public.registrationId,
+        }),
+      ),
+    );
+    return runtime.runOwnedWrite<void>(
+      userId: journal.userId,
+      deviceId: deviceId,
+      bindIfEmpty: false,
+      allowDeviceBindingUpdate: true,
+      operation: (database) async {
         await database
             .into(database.secureSecrets)
             .insertOnConflictUpdate(
@@ -437,13 +471,16 @@ final class DriftEnrollmentJournalStore
         await (database.delete(database.localPreferences)
               ..where((entry) => entry.preferenceKey.equals(_newAccountMarker)))
             .go();
-      });
-      return const Result.success(null);
-    } on Object {
-      return const Result.failure(
-        StorageFailure(StorageFailureKind.unavailable),
-      );
-    }
+      },
+    );
+  }
+
+  String _uuidFrom16Bytes(Uint8List bytes) {
+    final hex = [
+      for (final byte in bytes) byte.toRadixString(16).padLeft(2, '0'),
+    ].join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20, 32)}';
   }
 
   Future<LocalDatabase?> _database() async {

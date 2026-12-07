@@ -44,8 +44,20 @@ internal class ProtectedStorageChannel(private val context: Context) {
         private const val WRAPPED_KEY_FILE = "storage_key_v1.bin"
         private const val WRAPPED_KEY_TEMPORARY = "storage_key_v1.tmp"
         private const val ERASURE_CLEANUP_FILE = "erasure_cleanup_v1"
+        private const val PENDING_WIPE_FILE = "pending_wipe_v1"
         private val erasureJournalLock = Any()
+        private val wipeJournalLock = Any()
         private val erasureStatuses = setOf("confirmed", "inferredFromRetry", "unknownAfterRevocation")
+        private val wipeReasons = setOf(
+            "logout",
+            "selfRevocation",
+            "remoteRevocation",
+            "wrappingKeyLoss",
+            "authenticatedStorageTamper",
+            "ownerChange",
+            "ambiguousOwnership",
+            "serverMismatch",
+        )
     }
 
     private val aad = "communication-platform:android-storage-key:v1".toByteArray(Charsets.UTF_8)
@@ -54,6 +66,14 @@ internal class ProtectedStorageChannel(private val context: Context) {
 
     private val erasureCleanupFile: AtomicFile
         get() = AtomicFile(File(context.noBackupFilesDir, ERASURE_CLEANUP_FILE))
+
+    private val pendingWipeFile: AtomicFile
+        get() = AtomicFile(File(context.noBackupFilesDir, PENDING_WIPE_FILE))
+
+    private fun databaseFile(): File {
+        val appFlutter = File(context.filesDir.parentFile, "app_flutter")
+        return File(appFlutter, "communication_platform_secure_local.sqlite")
+    }
 
     fun attach(messenger: BinaryMessenger): MethodChannel =
         MethodChannel(messenger, NAME).also { channel ->
@@ -100,6 +120,19 @@ internal class ProtectedStorageChannel(private val context: Context) {
                 }
                 result.success(null)
             }
+            "readPendingWipe" -> result.success(readPendingWipe())
+            "writePendingWipe" -> {
+                writePendingWipe(call.arguments as String)
+                result.success(null)
+            }
+            "clearPendingWipe" -> {
+                synchronized(wipeJournalLock) {
+                    val journal = pendingWipeFile
+                    journal.delete()
+                    check(!journal.baseFile.exists()) { "Pending wipe journal could not be cleared" }
+                }
+                result.success(null)
+            }
             else -> return false
         }
         return true
@@ -131,6 +164,32 @@ internal class ProtectedStorageChannel(private val context: Context) {
         }
     }
 
+    private fun readPendingWipe(): String? = synchronized(wipeJournalLock) {
+        val journal = pendingWipeFile
+        try {
+            val reason = journal.readFully().toString(Charsets.UTF_8)
+            check(reason in wipeReasons) { "Invalid pending wipe reason" }
+            reason
+        } catch (error: java.io.FileNotFoundException) {
+            if (journal.baseFile.exists()) throw error
+            null
+        }
+    }
+
+    private fun writePendingWipe(reason: String) = synchronized(wipeJournalLock) {
+        require(reason in wipeReasons)
+        val journal = pendingWipeFile
+        val output = journal.startWrite()
+        try {
+            output.write(reason.toByteArray(Charsets.UTF_8))
+            journal.finishWrite(output)
+            check(readPendingWipe() == reason) { "Pending wipe reason could not be stored" }
+        } catch (error: Exception) {
+            journal.failWrite(output)
+            throw error
+        }
+    }
+
     private fun loadOrCreateStorageKey(): Map<String, Any> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return mapOf("status" to "unavailable", "protection" to "unknown")
@@ -140,6 +199,9 @@ internal class ProtectedStorageChannel(private val context: Context) {
             val hasKey = keyStore.containsAlias(KEY_ALIAS)
             val hasWrappedMaterial = wrappedKeyFile.exists()
             if (hasKey != hasWrappedMaterial) {
+                return mapOf("status" to "key_lost", "protection" to "unknown")
+            }
+            if (!hasKey && databaseFile().exists()) {
                 return mapOf("status" to "key_lost", "protection" to "unknown")
             }
 
@@ -283,10 +345,13 @@ internal class ProtectedStorageChannel(private val context: Context) {
     }
 
     private fun erasePersistentArtifacts() {
-        val appFlutter = File(context.filesDir.parentFile, "app_flutter")
-        val database = File(appFlutter, "communication_platform_secure_local.sqlite")
-        val removed = listOf(database, File("${database.path}-wal"), File("${database.path}-shm"))
-            .map { !it.exists() || it.delete() }
+        val database = databaseFile()
+        val removed = listOf(
+            database,
+            File("${database.path}-wal"),
+            File("${database.path}-shm"),
+            File("${database.path}-journal"),
+        ).map { !it.exists() || it.delete() }
         val cacheRemoved = File(context.cacheDir, "secure_attachment_cache").deleteRecursively()
         check(cacheRemoved && removed.all { it }) { "Protected storage artifacts could not be removed" }
     }

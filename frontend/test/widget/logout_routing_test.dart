@@ -257,7 +257,11 @@ void main() {
 
       await env.coordinator.handleRevocation();
       await _settle(tester);
-      await _seedEnrolledIdentity(env.runtime);
+      await _seedEnrolledIdentity(
+        env.runtime,
+        userId: _userB,
+        deviceId: _deviceB,
+      );
       await _signInViaUi(tester, env, username: 'account_b', userId: _userB);
       await _openSettingsTab(tester);
       await _openErase(tester);
@@ -415,7 +419,11 @@ void main() {
           isTrue,
         );
 
-        await _seedEnrolledIdentity(restarted.runtime);
+        await _seedEnrolledIdentity(
+          restarted.runtime,
+          userId: _userB,
+          deviceId: _deviceB,
+        );
         await _signInViaUi(
           tester,
           restarted,
@@ -508,7 +516,11 @@ void main() {
         expect(find.byKey(const ValueKey('login-screen')), findsOneWidget);
 
         // Account B logs in and must land on /chats, not A's outgoing screen.
-        await _seedEnrolledIdentity(env.runtime);
+        await _seedEnrolledIdentity(
+          env.runtime,
+          userId: _userB,
+          deviceId: _deviceB,
+        );
         await _signInViaUi(tester, env, username: 'account_b', userId: _userB);
         expect(find.byKey(const ValueKey('chats-list-screen')), findsOneWidget);
         expect(find.byKey(const ValueKey('direct-chat-screen')), findsNothing);
@@ -689,7 +701,11 @@ void main() {
         expect(find.byKey(const ValueKey('login-retry-cleanup')), findsNothing);
 
         // Now account B can sign in and reach Chats cleanly.
-        await _seedEnrolledIdentity(env.runtime);
+        await _seedEnrolledIdentity(
+          env.runtime,
+          userId: _userB,
+          deviceId: _deviceB,
+        );
         await _signInViaUi(tester, env, username: 'account_b', userId: _userB);
         expect(find.byKey(const ValueKey('chats-list-screen')), findsOneWidget);
       },
@@ -789,7 +805,7 @@ Future<_RealLogoutTestEnv> _pumpRealLogoutApp(
     executorFactory: (_) => NativeDatabase.memory(),
     erasureCleanupJournal: erasureJournal,
   );
-  await _seedEnrolledIdentity(runtime);
+  await _seedEnrolledIdentity(runtime, userId: _userA, deviceId: _deviceA);
 
   final adapter =
       transport ??
@@ -934,18 +950,27 @@ Future<_RealLogoutTestEnv> _pumpRealLogoutApp(
   );
 }
 
-Future<void> _seedEnrolledIdentity(SecureLocalStorageRuntime runtime) async {
-  final result = await runtime.open();
-  final db = (result as Success<LocalDatabase>).value;
-  await db
-      .into(db.accountIdentities)
-      .insertOnConflictUpdate(
-        AccountIdentitiesCompanion.insert(
-          singletonId: const Value(1),
-          verifiedPublicStateCiphertext: Uint8List.fromList([1, 2, 3]),
-          recoveryStatus: 4,
+Future<void> _seedEnrolledIdentity(
+  SecureLocalStorageRuntime runtime, {
+  required String userId,
+  required String deviceId,
+}) async {
+  final result = await runtime.runOwnedWrite<void>(
+    userId: userId,
+    deviceId: deviceId,
+    bindIfEmpty: true,
+    allowDeviceBindingUpdate: true,
+    operation: (db) => db
+        .into(db.accountIdentities)
+        .insertOnConflictUpdate(
+          AccountIdentitiesCompanion.insert(
+            singletonId: const Value(1),
+            verifiedPublicStateCiphertext: Uint8List.fromList([1, 2, 3]),
+            recoveryStatus: 4,
+          ),
         ),
-      );
+  );
+  expect(result, isA<Success<void>>());
 }
 
 Future<void> _signInViaUi(

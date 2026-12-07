@@ -30,13 +30,13 @@ online-session-first, stayed at the connection gate. There is no Web client: the
 serves no browser surface, and the client's web target was removed on 2026-09-08
 ([The web target](../STATUS.md#the-web-target)).
 
-1. Load trust configuration and protected storage.
+1. Load trust configuration and protected storage. Any interrupted wipe recorded in the external `pending_wipe_v1` journal or erasure journal completes (or blocks access if retry fails) before inspecting stored identity or session state; ambiguous or foreign-server legacy stores are wiped before login proceeds.
 2. If configuration is absent or invalid, show the blocking not-provisioned state.
 3. Check `/api/v1/health` on the configured server only.
 4. If unreachable with no usable identity, remain on the connection screen with Retry.
-   With a usable identity, open cached content in offline mode.
-5. If a valid device session exists, renew if required and enter the app.
-6. Otherwise show Login; a remembered username is non-secret and may be prefilled.
+   With a verified owner's usable identity, open cached content in offline mode.
+5. If a valid device session matches the store's canonical `(server_origin, user_id, device_id)` owner, renew if expired/due and enter the app while preserving local history.
+6. Otherwise show Login; a remembered username from `authentication.login_hint.v1` is non-secret, scoped to the current verified owner, and may be prefilled.
 
 ## Registration
 
@@ -81,10 +81,7 @@ obtained, revoke an orphan explicitly, and append the corresponding device-log c
 
 ## Returning device
 
-Login supplies the stored device ID. A full-scope response resumes the session. If the
-server treats the device as unknown/revoked and returns register scope, the UI explains
-that this installation must register as a new device; it does not reuse revoked private
-state.
+Login supplies the stored device ID only when `readLoginHint()` matches the store's verified owner. A full-scope response resumes the session if it matches the store's bound `(server_origin, user_id, device_id)`. If the server treats the device as unknown/revoked and returns register scope, if a full-scope login assigns a different `device_id`, if a different user signs in without logging out first, or if the client shifts to a different `server_origin`, `CoordinatedAuthenticationSession.acceptLogin` triggers a serialized local wipe (`selfRevocation`, `ownerChange`, or `serverMismatch`) before binding the new owner; local message history and prior device private state are destroyed permanently and never reused or relabeled.
 
 ## Token handling
 
