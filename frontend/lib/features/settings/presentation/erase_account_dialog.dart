@@ -47,15 +47,7 @@ final class _EraseAccountFormState extends ConsumerState<EraseAccountForm> {
   final TextEditingController _password = TextEditingController();
   bool _busy = false;
 
-  /// The refusal to word, when the last attempt was refused.
-  ///
-  /// [AccountErased] never lands here: it closes the dialog. Holding an outcome
-  /// rather than a rendered string keeps the wording in `build`, where the
-  /// locale is, so a language change mid-dialog re-renders in the new one.
   AccountErasureOutcome? _refusal;
-
-  /// The reviewed string for an ordinary failure — offline, a `500`, storage
-  /// gone — which is a different thing from the route refusing the request.
   AuthenticationMessage? _failure;
 
   @override
@@ -73,37 +65,36 @@ final class _EraseAccountFormState extends ConsumerState<EraseAccountForm> {
     if (_busy || _password.text.isEmpty) {
       return;
     }
+    final password = _password.text;
+    _password.clear();
     setState(() {
       _busy = true;
       _refusal = null;
       _failure = null;
     });
-    final outcome = await ref
-        .read(authenticationControllerProvider.notifier)
-        .erase(password: _password.text);
-    if (!mounted) {
-      return;
-    }
-    if (outcome is AccountErased) {
-      // The account is gone and the session went with it. Closing is all this
-      // widget owes: the route guard reads the signed-out access the controller
-      // has already written and lands on the sign-in screen.
-      _password.clear();
-      popAppModal(context);
-      return;
-    }
-    setState(() {
-      _busy = false;
-      _refusal = outcome;
-      _failure = outcome == null
-          ? ref.read(authenticationControllerProvider).message
-          : null;
-      if (outcome != null) {
-        // A refused password is not a password to try again unchanged, and a
-        // cool-off outlives this dialog. Either way the field starts empty.
-        _password.clear();
+    try {
+      final controller = ref.read(authenticationControllerProvider.notifier);
+      final outcome = await controller.erase(password: password);
+      if (!mounted) {
+        return;
       }
-    });
+      if (outcome is AccountErasureEnded) {
+        if (ModalRoute.of(context)?.isCurrent ?? false) {
+          popAppModal(context);
+        }
+        return;
+      }
+      setState(() {
+        _refusal = outcome;
+        _failure = outcome == null
+            ? ref.read(authenticationControllerProvider).message
+            : null;
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
   }
 
   @override
@@ -194,7 +185,10 @@ final class _EraseAccountFormState extends ConsumerState<EraseAccountForm> {
       AccountErasureLocked(retryAfter: final wait?) =>
         l10n.eraseAccountThrottled(_wait(l10n, wait)),
       AccountErasureLocked() => l10n.eraseAccountThrottledUnknownWait,
-      AccountErased() || null => null,
+      AccountErasureTransportFailed(responseLost: true) =>
+        l10n.eraseAccountResponseLostMessage,
+      AccountErasureTransportFailed() => l10n.authOfflineMessage,
+      AccountErasureEnded() || null => null,
     };
   }
 

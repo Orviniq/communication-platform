@@ -30,6 +30,13 @@ enum AuthenticationMessage {
   sessionExpired,
   revoked,
   storageUnavailable,
+  localCleanupFailed,
+  erasureConfirmed,
+  erasureInferred,
+  erasureUnknown,
+  erasureConfirmedCleanupFailed,
+  erasureInferredCleanupFailed,
+  erasureUnknownCleanupFailed,
   generic,
 }
 
@@ -40,6 +47,8 @@ final class AuthenticationViewState {
     this.username,
     this.userId,
     this.message,
+    this.localCleanupFailed = false,
+    this.erasureStatus,
   });
 
   const AuthenticationViewState.dormant()
@@ -47,13 +56,17 @@ final class AuthenticationViewState {
       operation = AuthenticationOperation.idle,
       username = null,
       userId = null,
-      message = null;
+      message = null,
+      localCleanupFailed = false,
+      erasureStatus = null;
 
   final AuthenticationRouteAccess access;
   final AuthenticationOperation operation;
   final String? username;
   final String? userId;
   final AuthenticationMessage? message;
+  final bool localCleanupFailed;
+  final AccountErasureStatus? erasureStatus;
 
   bool get isBusy => operation != AuthenticationOperation.idle;
 
@@ -78,12 +91,15 @@ final class AuthenticationViewState {
     bool clearUserId = false,
     AuthenticationMessage? message,
     bool clearMessage = false,
+    bool? localCleanupFailed,
   }) => AuthenticationViewState(
     access: access ?? this.access,
     operation: operation ?? this.operation,
     username: clearUsername ? null : username ?? this.username,
     userId: clearUserId ? null : userId ?? this.userId,
     message: clearMessage ? null : message ?? this.message,
+    localCleanupFailed: localCleanupFailed ?? this.localCleanupFailed,
+    erasureStatus: erasureStatus,
   );
 }
 
@@ -97,30 +113,56 @@ final authenticationControllerProvider =
     );
 
 final class AuthenticationController extends Notifier<AuthenticationViewState> {
-  StreamSubscription<AuthenticationTermination>? _terminationSubscription;
+  StreamSubscription<AuthenticationTerminationEvent>? _terminationSubscription;
   bool _restorationStarted = false;
+  bool _terminatedDuringLogout = false;
 
   AuthenticationUseCases get _useCases =>
       ref.read(authenticationUseCasesProvider);
 
   @override
   AuthenticationViewState build() {
-    _terminationSubscription = _useCases.lifecycle.terminations.listen(
-      _onTermination,
+    _terminationSubscription = _useCases.lifecycle.terminationEvents.listen(
+      _onTerminationEvent,
     );
     ref.onDispose(() => _terminationSubscription?.cancel());
     return const AuthenticationViewState.dormant();
   }
 
-  void enterSignedOut({String? rememberedUsername}) {
-    if (state.access != AuthenticationRouteAccess.dormant) {
+  Future<void> enterSignedOut({String? rememberedUsername}) async {
+    if (state.access != AuthenticationRouteAccess.dormant || state.isBusy) {
       return;
     }
     state = AuthenticationViewState(
       access: AuthenticationRouteAccess.signedOut,
-      operation: AuthenticationOperation.idle,
+      operation: AuthenticationOperation.restoring,
       username: rememberedUsername,
     );
+    if (!await _showPendingErasure() && ref.mounted) {
+      state = state.copyWith(operation: AuthenticationOperation.idle);
+    }
+  }
+
+  Future<bool> _showPendingErasure() async {
+    try {
+      final pending = await _useCases.restore.pendingErasureCleanup();
+      if (pending == null) {
+        return false;
+      }
+      if (ref.mounted) {
+        _showErasure(pending, cleanupFailed: true);
+      }
+    } on Object {
+      if (ref.mounted) {
+        state = const AuthenticationViewState(
+          access: AuthenticationRouteAccess.signedOut,
+          operation: AuthenticationOperation.idle,
+          localCleanupFailed: true,
+          message: AuthenticationMessage.storageUnavailable,
+        );
+      }
+    }
+    return true;
   }
 
   Future<void> restore() async {
@@ -132,7 +174,13 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
       operation: AuthenticationOperation.restoring,
       clearMessage: true,
     );
+    if (await _showPendingErasure() || !ref.mounted) {
+      return;
+    }
     final result = await _useCases.restore();
+    if (!ref.mounted) {
+      return;
+    }
     switch (result) {
       case Success(value: final boundary):
         _applyBoundary(boundary);
@@ -150,7 +198,10 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
     required String username,
     required String password,
   }) async {
-    if (state.isBusy) {
+    if (state.access == AuthenticationRouteAccess.dormant) {
+      await enterSignedOut();
+    }
+    if (!ref.mounted || state.isBusy || state.localCleanupFailed) {
       return false;
     }
     final normalized = AuthenticationInputPolicy.normalizeUsername(username);
@@ -186,7 +237,10 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
     required String username,
     required String password,
   }) async {
-    if (state.isBusy) {
+    if (state.access == AuthenticationRouteAccess.dormant) {
+      await enterSignedOut();
+    }
+    if (!ref.mounted || state.isBusy || state.localCleanupFailed) {
       return false;
     }
     final normalized = AuthenticationInputPolicy.normalizeUsername(username);
@@ -225,6 +279,9 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
   }
 
   void returnToLogin() {
+    if (state.isBusy || state.localCleanupFailed) {
+      return;
+    }
     state = AuthenticationViewState(
       access: AuthenticationRouteAccess.signedOut,
       operation: AuthenticationOperation.idle,
@@ -240,54 +297,137 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
       operation: AuthenticationOperation.logout,
       clearMessage: true,
     );
-    await _useCases.logout();
-    state = const AuthenticationViewState(
+    _terminatedDuringLogout = false;
+    try {
+      await _useCases.logout();
+    } on Object {
+      if (!_terminatedDuringLogout) {
+        state = const AuthenticationViewState(
+          access: AuthenticationRouteAccess.signedOut,
+          operation: AuthenticationOperation.idle,
+          localCleanupFailed: true,
+          message: AuthenticationMessage.localCleanupFailed,
+        );
+      }
+      return;
+    }
+    if (!_terminatedDuringLogout) {
+      state = const AuthenticationViewState(
+        access: AuthenticationRouteAccess.signedOut,
+        operation: AuthenticationOperation.idle,
+      );
+    }
+  }
+
+  Future<void> retryLocalCleanup() async {
+    if (state.isBusy || !state.localCleanupFailed) {
+      return;
+    }
+    final erasure = state.erasureStatus;
+    state = state.copyWith(operation: AuthenticationOperation.logout);
+    final retry =
+        _useCases.retryLocalCleanup ??
+        RetryLocalCleanup(_useCases.logout.session);
+    var cleanupFailed = true;
+    try {
+      cleanupFailed =
+          await retry(localOnly: erasure != null) is FailureResult<void>;
+    } on Object {
+      // Keep the retry available if an implementation throws.
+    }
+    if (!ref.mounted) {
+      return;
+    }
+    if (erasure != null) {
+      _showErasure(erasure, cleanupFailed: cleanupFailed);
+      return;
+    }
+    state = AuthenticationViewState(
       access: AuthenticationRouteAccess.signedOut,
       operation: AuthenticationOperation.idle,
+      localCleanupFailed: cleanupFailed,
+      message: cleanupFailed ? AuthenticationMessage.localCleanupFailed : null,
     );
   }
 
-  /// Erases the account, and takes this session down with it on success.
-  ///
-  /// Returns the outcome the screen has to word, or `null` when the call failed
-  /// for an ordinary reason — in which case `state.message` carries the
-  /// reviewed string for it, exactly as a refused login does.
-  ///
-  /// [password] is a parameter and reaches nothing beyond the use case. It is
-  /// deliberately not put in the view state: that object is read by widgets,
-  /// handed to listeners, and printed by `toString`.
   Future<AccountErasureOutcome?> erase({required String password}) async {
-    if (state.isBusy) {
+    if (state.isBusy ||
+        (state.access != AuthenticationRouteAccess.fullScope &&
+            state.access != AuthenticationRouteAccess.offlineFullScope)) {
       return null;
     }
     state = state.copyWith(
       operation: AuthenticationOperation.erase,
       clearMessage: true,
     );
-    final result = await _useCases.erase(password: password);
-    switch (result) {
-      case Success(value: AccountErased()):
-        // The session port has already emitted the termination that lands the
-        // user on sign-in, and `_onTermination` has already written this state.
-        // Writing it again is what makes the outcome true even where nothing
-        // is listening — a screen test with no lifecycle stream behind it.
-        state = const AuthenticationViewState(
-          access: AuthenticationRouteAccess.signedOut,
-          operation: AuthenticationOperation.idle,
-        );
-        return const AccountErased();
-      case Success(value: final outcome):
-        // A wrong password and a cool-off both leave the account and this
-        // session exactly as they were. Nothing but the operation moves.
-        state = state.copyWith(operation: AuthenticationOperation.idle);
-        return outcome;
-      case FailureResult(failure: final failure):
-        state = state.copyWith(
-          operation: AuthenticationOperation.idle,
-          message: _messageFor(failure),
-        );
+    try {
+      final result = await _useCases.erase(
+        password: password,
+        onEnding: (status) {
+          if (ref.mounted) {
+            _showErasure(status, cleaning: true);
+          }
+        },
+      );
+      if (!ref.mounted) {
         return null;
+      }
+      switch (result) {
+        case Success(value: final AccountErasureEnded outcome):
+          _showErasure(
+            outcome.status,
+            cleanupFailed: outcome.localCleanupFailed,
+          );
+          return outcome;
+        case Success(value: final outcome):
+          return outcome;
+        case FailureResult(failure: final failure):
+          state = state.copyWith(message: _messageFor(failure));
+          return null;
+      }
+    } on Object {
+      if (ref.mounted) {
+        if (state.erasureStatus case final status?) {
+          _showErasure(status, cleanupFailed: true);
+        } else {
+          state = state.copyWith(message: AuthenticationMessage.generic);
+        }
+      }
+      return null;
+    } finally {
+      if (ref.mounted && state.operation == AuthenticationOperation.erase) {
+        state = state.copyWith(operation: AuthenticationOperation.idle);
+      }
     }
+  }
+
+  void _showErasure(
+    AccountErasureStatus status, {
+    bool cleaning = false,
+    bool cleanupFailed = false,
+  }) {
+    state = AuthenticationViewState(
+      access: AuthenticationRouteAccess.signedOut,
+      operation: cleaning
+          ? AuthenticationOperation.erase
+          : AuthenticationOperation.idle,
+      erasureStatus: status,
+      localCleanupFailed: cleanupFailed,
+      message: switch ((status, cleanupFailed)) {
+        (AccountErasureStatus.confirmed, false) =>
+          AuthenticationMessage.erasureConfirmed,
+        (AccountErasureStatus.inferredFromRetry, false) =>
+          AuthenticationMessage.erasureInferred,
+        (AccountErasureStatus.unknownAfterRevocation, false) =>
+          AuthenticationMessage.erasureUnknown,
+        (AccountErasureStatus.confirmed, true) =>
+          AuthenticationMessage.erasureConfirmedCleanupFailed,
+        (AccountErasureStatus.inferredFromRetry, true) =>
+          AuthenticationMessage.erasureInferredCleanupFailed,
+        (AccountErasureStatus.unknownAfterRevocation, true) =>
+          AuthenticationMessage.erasureUnknownCleanupFailed,
+      },
+    );
   }
 
   void secureSetupCompleted() {
@@ -321,20 +461,33 @@ final class AuthenticationController extends Notifier<AuthenticationViewState> {
     );
   }
 
-  void _onTermination(AuthenticationTermination termination) {
+  void _onTerminationEvent(AuthenticationTerminationEvent event) {
+    _terminatedDuringLogout = true;
+    if (state.operation == AuthenticationOperation.erase &&
+        state.erasureStatus != null) {
+      return;
+    }
+    final cleanupFailed = event.localCleanupFailed;
     state = AuthenticationViewState(
       access: AuthenticationRouteAccess.signedOut,
-      operation: AuthenticationOperation.idle,
-      username: termination == AuthenticationTermination.logout
+      operation: state.operation == AuthenticationOperation.erase
+          ? AuthenticationOperation.erase
+          : AuthenticationOperation.idle,
+      username:
+          event.termination == AuthenticationTermination.logout || cleanupFailed
           ? null
           : state.username,
       userId: null,
-      message: switch (termination) {
-        AuthenticationTermination.logout => null,
-        AuthenticationTermination.revoked => AuthenticationMessage.revoked,
-        AuthenticationTermination.expired =>
-          AuthenticationMessage.sessionExpired,
-      },
+      localCleanupFailed: cleanupFailed,
+      message: cleanupFailed
+          ? AuthenticationMessage.localCleanupFailed
+          : switch (event.termination) {
+              AuthenticationTermination.logout => null,
+              AuthenticationTermination.revoked =>
+                AuthenticationMessage.revoked,
+              AuthenticationTermination.expired =>
+                AuthenticationMessage.sessionExpired,
+            },
     );
   }
 

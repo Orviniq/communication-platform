@@ -25,3 +25,10 @@ abstract interface class LocalArtifactCleanupPort implements Port {
 
   Future<void> clearVolatilePlaintext();
 }
+
+/// Installation-local status that survives destroying the protected store.
+abstract interface class ErasureCleanupJournal implements Port {
+  Future<String?> read();
+  Future<void> write(String status);
+  Future<void> clear();
+}

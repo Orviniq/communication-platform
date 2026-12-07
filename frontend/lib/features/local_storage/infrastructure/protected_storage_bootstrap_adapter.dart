@@ -13,6 +13,9 @@ final class ProtectedStorageBootstrapAdapter
 
   @override
   Future<ProtectedStorageAvailability> checkAvailability() async {
+    if (await runtime.erasureCleanupJournal.read() != null) {
+      return ProtectedStorageAvailability.available;
+    }
     final result = await runtime.open();
     return result is Success
         ? ProtectedStorageAvailability.available
@@ -21,6 +24,9 @@ final class ProtectedStorageBootstrapAdapter
 
   @override
   Future<LocalStateDiscoveryResult> discoverLocalState() async {
+    if (await runtime.erasureCleanupJournal.read() != null) {
+      return const LocalErasureCleanupPending();
+    }
     final result = await runtime.open();
     if (result case Success(value: final database)) {
       final identity = await database

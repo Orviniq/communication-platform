@@ -34,14 +34,21 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
 
   final SecureLocalStorageRuntime runtime;
   SessionTokens? _memoryTokens;
+  bool _erasurePending = false;
 
   @override
   Future<SessionTokens?> read() async {
+    if (_erasurePending) {
+      return null;
+    }
     final memory = _memoryTokens;
     if (memory != null) {
       return memory;
     }
     final restored = await _readDurableRow();
+    if (_erasurePending) {
+      return null;
+    }
     if (restored != null) {
       _memoryTokens = restored;
     }
@@ -300,6 +307,16 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
   }
 
   void clearMemory() => _memoryTokens = null;
+
+  void blockForErasure() {
+    _erasurePending = true;
+    clearMemory();
+  }
+
+  void allowAfterErasure() {
+    clearMemory();
+    _erasurePending = false;
+  }
 
   Future<LocalDatabase?> _database() async {
     final result = await runtime.open();

@@ -101,7 +101,9 @@ final class DioRestClient {
     }
 
     String? accessToken;
-    if (request.authentication != AuthenticationRequirement.none) {
+    if (request.isTerminal) {
+      accessToken = request.capturedAccessToken;
+    } else if (request.authentication != AuthenticationRequirement.none) {
       final tokenResult = await _requiredAccessToken(request.authentication);
       switch (tokenResult) {
         case FailureResult(failure: final failure):
@@ -152,7 +154,9 @@ final class DioRestClient {
           );
           return Result.failure(failure);
         case Success(value: final wireResponse):
-          if (wireResponse.statusCode == 401 && accessToken != null) {
+          if (!request.isTerminal &&
+              wireResponse.statusCode == 401 &&
+              accessToken != null) {
             final errorCode = ErrorEnvelopeDto.fromJson(wireResponse.json).code;
             if (errorCode == 'token_revoked') {
               await _tokenCoordinator?.handleRevocation();
@@ -254,13 +258,45 @@ final class DioRestClient {
     CancellationSignal? cancellation,
   ) async {
     final cancelToken = CancelToken();
+    final attemptCancellation = CancellationSignal();
+    var timedOut = false;
+    Timer? deadlineTimer;
+    if (request.isTerminal) {
+      final bound = request.timeouts.overall ?? request.timeouts.receive;
+      deadlineTimer = Timer(bound, () {
+        timedOut = true;
+        attemptCancellation.cancel();
+        if (!cancelToken.isCancelled) {
+          cancelToken.cancel('timeout');
+        }
+      });
+    }
     final subscription = cancellation?.whenCancelled.listen((_) {
-      cancelToken.cancel('cancelled');
+      attemptCancellation.cancel();
+      if (!cancelToken.isCancelled) {
+        cancelToken.cancel('cancelled');
+      }
     });
+    var bodyDispatched = false;
+    var responseAvailable = false;
+    final onResponseLost = request.onResponseLost;
+    final Object? data;
+    if (request.body == null) {
+      data = null;
+    } else if (onResponseLost != null) {
+      // IOHttpClientAdapter consumes this stream after opening the connection.
+      // A local rejection or a connection failure before upload cannot set it.
+      data = Stream.value(body).map((bytes) {
+        bodyDispatched = true;
+        return bytes;
+      });
+    } else {
+      data = utf8.decode(body);
+    }
     try {
       final response = await _dio.request<ResponseBody>(
         request.path,
-        data: request.body == null ? null : utf8.decode(body),
+        data: data,
         queryParameters: request.queryParameters,
         cancelToken: cancelToken,
         options: Options(
@@ -268,6 +304,8 @@ final class DioRestClient {
           headers: {
             if (accessToken != null) 'Authorization': 'Bearer $accessToken',
             if (request.body != null) 'Content-Type': 'application/json',
+            if (onResponseLost != null && request.body != null)
+              'Content-Length': body.length,
             'Accept': 'application/json',
             ...request.headers,
           },
@@ -279,6 +317,15 @@ final class DioRestClient {
           receiveTimeout: request.timeouts.receive,
         ),
       );
+      responseAvailable = true;
+      if (request.isTerminal &&
+          response.statusCode == 204 &&
+          request.acceptedStatusCodes.contains(204)) {
+        await _abandon(cancelToken, response.data);
+        return Result.success(
+          _WireResponse(statusCode: 204, json: null, headers: response.headers),
+        );
+      }
       final declaredLength = int.tryParse(
         response.headers.value(Headers.contentLengthHeader) ?? '',
       );
@@ -292,7 +339,7 @@ final class DioRestClient {
       final responseBytes = await _readBounded(
         response.data,
         request.limits.maximumResponseBytes,
-        cancellation,
+        attemptCancellation,
       );
       final json = _decodeResponse(responseBytes);
       return Result.success(
@@ -309,16 +356,30 @@ final class DioRestClient {
       );
     } on _ResponseCancelled {
       await _abandon(cancelToken, null);
-      return const Result.failure(
-        CancellationFailure(CancellationFailureKind.requestedByUser),
+      return Result.failure(
+        timedOut
+            ? const TransportFailure(TransportFailureKind.timeout)
+            : const CancellationFailure(
+                CancellationFailureKind.requestedByUser,
+              ),
       );
     } on DioException catch (error) {
-      return Result.failure(_mapDioFailure(error));
+      final failure = timedOut && error.type == DioExceptionType.cancel
+          ? const TransportFailure(TransportFailureKind.timeout)
+          : _mapDioFailure(error);
+      if (bodyDispatched &&
+          !responseAvailable &&
+          error.response == null &&
+          _isRetryableTransportFailure(failure)) {
+        onResponseLost?.call();
+      }
+      return Result.failure(failure);
     } on FormatException {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.malformedServerResponse),
       );
     } finally {
+      deadlineTimer?.cancel();
       await subscription?.cancel();
     }
   }
@@ -370,6 +431,9 @@ final class DioRestClient {
       finished.complete();
     }
 
+    final cancelSubscription = cancellation?.whenCancelled.listen(
+      (_) => stop(const _ResponseCancelled()),
+    );
     final subscription = body.stream.listen(
       (chunk) {
         if (finished.isCompleted) {
@@ -396,6 +460,7 @@ final class DioRestClient {
     try {
       await finished.future;
     } finally {
+      await cancelSubscription?.cancel();
       await subscription.cancel();
     }
     final reason = abort;

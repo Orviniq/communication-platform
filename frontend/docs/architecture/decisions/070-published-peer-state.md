@@ -21,8 +21,11 @@ Client-side record of server [ADR-0024](../../../../docs/architecture/decisions/
      3. unlinked attachments stay on the server up to the retention window (initially a marked copy of `ATTACH_TTL_DAYS = 30` in historical `AccountErasureDisclosure.attachmentRetentionDays`, replaced the next day by `publishedLimitsProvider.attachmentTtlDays` under [ADR-071](071-published-limits.md));
      4. the username becomes immediately free for re-registration.
    - Rejected barrier tap dismissal, autofill password hints, typed-username ceremony, and placing Erase beside Log out (separated at the bottom as destructive).
-4. **D4 — `204` and retry `401 token_revoked` collapse to one erased outcome:**
-   - On a lost-response retry, `401 token_revoked` indicates the first call already deleted the account and token. Teardown drops the stored token before running the local logout wipe/generation bump without calling `POST /api/v1/auth/logout`.
+4. **D4 — A `204` confirms erasure and an explicit retry can infer it:**
+   - A `401 token_revoked` response leaves erasure unknown unless the same live session
+     explicitly retried a dispatched request whose response was lost. The client records
+     confirmed and inferred outcomes separately and reports the server outcome independently
+     of local cleanup. See [Account erasure](../../contracts/AUTH-AND-DEVICES.md#account-erasure).
 5. **D5 — Client-counted password failures and ceiling-rounded `429` waits:**
    - Warns using client-local attempt count before the fifth failure locks the username across both `DELETE /api/v1/me` and `POST /api/v1/auth/login` for 15 minutes (never gates locally because another device's failures are absent from the count).
    - Rounds `429 Retry-After` **up** and uses unified localized copy for `throttled` without quoting or branching on server `detail` prose.

@@ -14,6 +14,7 @@ SecureLocalStorageRuntime createPlatformLocalStorageRuntime() {
     protectedStorage: const AndroidKeystoreProtectedStorage(),
     cleanup: const AndroidLocalArtifactCleanup(),
     executorFactory: _openEncryptedNativeDatabase,
+    erasureCleanupJournal: const _AndroidErasureCleanupJournal(),
   );
 }
 
@@ -126,4 +127,18 @@ final class AndroidLocalArtifactCleanup implements LocalArtifactCleanupPort {
 
   @override
   Future<void> clearVolatilePlaintext() async {}
+}
+
+final class _AndroidErasureCleanupJournal implements ErasureCleanupJournal {
+  const _AndroidErasureCleanupJournal();
+
+  @override
+  Future<String?> read() => _channel.invokeMethod<String>('readErasureCleanup');
+
+  @override
+  Future<void> write(String status) =>
+      _channel.invokeMethod<void>('writeErasureCleanup', status);
+
+  @override
+  Future<void> clear() => _channel.invokeMethod<void>('clearErasureCleanup');
 }

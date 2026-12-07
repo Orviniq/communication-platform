@@ -348,6 +348,138 @@ void main() {
       },
     );
 
+    test('terminal requests present captured token once without coordinator, '
+        'replay, or revocation callbacks, and bound remote wait', () async {
+      final diagnostics = CapturingDiagnostics();
+      final adapter = QueueAdapter([
+        jsonResponse(401, {
+          'code': 'token_revoked',
+          'detail': 'sensitive-token-secret',
+        }),
+        jsonResponse(503, {'code': 'unavailable'}),
+        (options, requestStream, cancelFuture) =>
+            Completer<ResponseBody>().future,
+      ]);
+      final coordinator = FakeAccessTokenCoordinator();
+      final client = testClient(adapter, diagnostics: diagnostics)
+        ..bindTokenCoordinator(coordinator);
+
+      final revoked = await client.send(
+        ApiRequest<EmptyResponseDto>(
+          method: RestMethod.post,
+          path: '/api/v1/auth/logout',
+          decode: EmptyResponseDto.fromJson,
+          acceptedStatusCodes: const {204},
+          authentication: AuthenticationRequirement.full,
+          lifecyclePolicy: RequestLifecyclePolicy.terminal,
+          capturedAccessToken: 'captured-secret-token',
+          operation: NetworkOperation.authLogout,
+          limits: ApiContractLimits.smallJson,
+        ),
+      );
+      expect(
+        (revoked as FailureResult<EmptyResponseDto>).failure,
+        isA<BackendFailure>().having(
+          (failure) => failure.code,
+          'code',
+          BackendFailureCode.tokenRevoked,
+        ),
+      );
+      expect(coordinator.accessTokenCalls, 0);
+      expect(coordinator.recoveries, 0);
+      expect(coordinator.revocations, 0);
+      expect(adapter.requests, hasLength(1));
+      expect(
+        adapter.requests.single.uri.toString(),
+        'https://chat.example.test/api/v1/auth/logout',
+      );
+      expect(
+        adapter.requests.single.headers['Authorization'],
+        'Bearer captured-secret-token',
+      );
+
+      final unavailable = await client.send(
+        ApiRequest<EmptyResponseDto>(
+          method: RestMethod.post,
+          path: '/api/v1/auth/logout',
+          decode: EmptyResponseDto.fromJson,
+          acceptedStatusCodes: const {204},
+          authentication: AuthenticationRequirement.full,
+          lifecyclePolicy: RequestLifecyclePolicy.terminal,
+          capturedAccessToken: 'captured-secret-token',
+          operation: NetworkOperation.authLogout,
+          limits: ApiContractLimits.smallJson,
+        ),
+      );
+      expect(
+        (unavailable as FailureResult<EmptyResponseDto>).failure,
+        isA<BackendFailure>().having(
+          (failure) => failure.code,
+          'code',
+          BackendFailureCode.unavailable,
+        ),
+      );
+      expect(adapter.requests, hasLength(2), reason: 'no replay on 503');
+
+      final timedOut = await client.send(
+        ApiRequest<EmptyResponseDto>(
+          method: RestMethod.post,
+          path: '/api/v1/auth/logout',
+          decode: EmptyResponseDto.fromJson,
+          acceptedStatusCodes: const {204},
+          authentication: AuthenticationRequirement.full,
+          lifecyclePolicy: RequestLifecyclePolicy.terminal,
+          capturedAccessToken: 'captured-secret-token',
+          operation: NetworkOperation.authLogout,
+          limits: ApiContractLimits.smallJson,
+          timeouts: const NetworkTimeouts(
+            connect: Duration(milliseconds: 30),
+            send: Duration(milliseconds: 30),
+            receive: Duration(milliseconds: 30),
+            overall: Duration(milliseconds: 30),
+          ),
+        ),
+      );
+      expect(
+        (timedOut as FailureResult<EmptyResponseDto>).failure,
+        isA<TransportFailure>().having(
+          (failure) => failure.kind,
+          'kind',
+          TransportFailureKind.timeout,
+        ),
+      );
+
+      final logLines = diagnostics.events
+          .map(formatRedactedDiagnostic)
+          .join('\n');
+      expect(logLines, contains('operation=authLogout'));
+      expect(logLines, isNot(contains('captured-secret-token')));
+      expect(logLines, isNot(contains('sensitive-token-secret')));
+      expect(logLines, isNot(contains('/api/v1/auth/logout')));
+    });
+
+    test(
+      'standard authenticated requests still invoke revocation on 401 token_revoked',
+      () async {
+        final adapter = QueueAdapter([
+          jsonResponse(401, {'code': 'token_revoked'}),
+        ]);
+        final coordinator = FakeAccessTokenCoordinator();
+        final client = testClient(adapter)..bindTokenCoordinator(coordinator);
+
+        final result = await client.send(
+          request<EmptyResponseDto>(
+            method: RestMethod.post,
+            decode: EmptyResponseDto.fromJson,
+            authentication: AuthenticationRequirement.full,
+          ),
+        );
+        expect(result, isA<FailureResult<EmptyResponseDto>>());
+        expect(coordinator.accessTokenCalls, 1);
+        expect(coordinator.revocations, 1);
+      },
+    );
+
     test(
       'diagnostics contain no payload, token, identifier, or capability URL',
       () async {
@@ -564,11 +696,15 @@ final class ImmediateRetryScheduler implements RetryScheduler {
 }
 
 final class FakeAccessTokenCoordinator implements AccessTokenCoordinator {
+  int accessTokenCalls = 0;
   int recoveries = 0;
+  int revocations = 0;
 
   @override
-  Future<Result<AccessToken>> accessToken({bool forceRefresh = false}) async =>
-      Result.success(token('old-access'));
+  Future<Result<AccessToken>> accessToken({bool forceRefresh = false}) async {
+    accessTokenCalls += 1;
+    return Result.success(token('old-access'));
+  }
 
   @override
   Future<Result<AccessToken>> recoverAfterUnauthorized(
@@ -579,7 +715,9 @@ final class FakeAccessTokenCoordinator implements AccessTokenCoordinator {
   }
 
   @override
-  Future<void> handleRevocation() async {}
+  Future<void> handleRevocation() async {
+    revocations += 1;
+  }
 
   @override
   Future<void> logout() async {}

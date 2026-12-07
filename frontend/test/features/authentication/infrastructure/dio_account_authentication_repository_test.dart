@@ -166,24 +166,31 @@ void main() {
     });
 
     test('erasure sends the password and nothing else, once', () async {
-      final adapter = RecordingAdapter([emptyResponse(204)]);
+      Object? body;
+      final adapter = RecordingAdapter([
+        (options, requestStream, _) async {
+          final bytes = await requestStream!.expand((chunk) => chunk).toList();
+          body = jsonDecode(utf8.decode(bytes));
+          return ResponseBody.fromString('', 204);
+        },
+      ]);
       final repository = DioAccountAuthenticationRepository(
         authenticatedClient(adapter),
       );
 
       final result = await repository.eraseAccount(
         password: 'correct horse battery staple',
+        accessToken: 'captured-token',
+        onResponseLost: () => fail('Received 204'),
       );
 
       expect(result, isA<Success<void>>());
       expect(adapter.requests.single.path, '/api/v1/me');
       expect(adapter.requests.single.method, 'DELETE');
-      expect(jsonDecode(adapter.requests.single.data as String), {
-        'password': 'correct horse battery staple',
-      });
+      expect(body, {'password': 'correct horse battery staple'});
       expect(
         adapter.requests.single.headers['authorization'],
-        'Bearer access-token',
+        'Bearer captured-token',
       );
     });
 
@@ -198,7 +205,11 @@ void main() {
         authenticatedClient(adapter),
       );
 
-      final result = await repository.eraseAccount(password: 'wrong password');
+      final result = await repository.eraseAccount(
+        password: 'wrong password',
+        accessToken: 'captured-token',
+        onResponseLost: () => fail('Received 401'),
+      );
 
       expect(
         (result as FailureResult<void>).failure,
@@ -213,6 +224,41 @@ void main() {
       expect(adapter.requests, hasLength(1));
       expect(result.toString(), isNot(contains('raw detail')));
     });
+
+    for (final consumedBody in [false, true]) {
+      test(
+        'transport failure reports response loss only after upload ($consumedBody)',
+        () async {
+          final adapter = RecordingAdapter([
+            (options, requestStream, _) async {
+              if (consumedBody) {
+                await requestStream!.drain<void>();
+              }
+              throw DioException(
+                requestOptions: options,
+                type: DioExceptionType.connectionError,
+              );
+            },
+          ]);
+          final repository = DioAccountAuthenticationRepository(
+            authenticatedClient(adapter),
+          );
+          var responseLost = false;
+          final result = await repository.eraseAccount(
+            password: 'fixture',
+            accessToken: 'captured-token',
+            onResponseLost: () => responseLost = true,
+          );
+
+          expect(
+            (result as FailureResult<void>).failure,
+            isA<TransportFailure>(),
+          );
+          expect(responseLost, consumedBody);
+          expect(adapter.requests, hasLength(1));
+        },
+      );
+    }
   });
 }
 
@@ -283,10 +329,6 @@ final class FullScopeCoordinator implements AccessTokenCoordinator {
   Future<Result<AccessToken>> recoverAfterUnauthorized(String rejectedToken) =>
       accessToken(forceRefresh: true);
 }
-
-Handler emptyResponse(int status) =>
-    (options, requestStream, cancelFuture) async =>
-        ResponseBody.fromString('', status);
 
 Handler jsonResponse(
   int status,

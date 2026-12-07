@@ -28,12 +28,17 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   void initState() {
     super.initState();
     _username = TextEditingController(text: widget.initialUsername ?? '');
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) {
         return;
       }
       final controller = ref.read(authenticationControllerProvider.notifier);
-      controller.enterSignedOut(rememberedUsername: widget.initialUsername);
+      await controller.enterSignedOut(
+        rememberedUsername: widget.initialUsername,
+      );
+      if (!mounted) {
+        return;
+      }
       final remembered = ref.read(authenticationControllerProvider).username;
       if (_username.text.isEmpty && remembered != null) {
         _username.text = remembered;
@@ -79,7 +84,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final state = ref.watch(authenticationControllerProvider);
-    final busy = state.operation == AuthenticationOperation.login;
+    final cleanupBlocked = state.localCleanupFailed;
+    final busy = state.isBusy;
+    final formEnabled = !busy && !cleanupBlocked;
     final usernameError =
         _usernameTouched &&
             !AuthenticationInputPolicy.isUsernameValid(_username.text)
@@ -103,13 +110,28 @@ class _LoginPageState extends ConsumerState<LoginPage> {
               AuthenticationNotice(
                 message: authenticationMessageText(l10n, state.message!),
               ),
+              if (cleanupBlocked) ...[
+                const SizedBox(height: AppSpacing.x3),
+                AppButton(
+                  key: const ValueKey('login-retry-cleanup'),
+                  label: busy
+                      ? l10n.authRetryingCleanupAction
+                      : l10n.authRetryCleanupAction,
+                  kind: AppButtonKind.outline,
+                  onPressed: busy
+                      ? null
+                      : () => ref
+                            .read(authenticationControllerProvider.notifier)
+                            .retryLocalCleanup(),
+                ),
+              ],
               const SizedBox(height: AppSpacing.x4),
             ],
             AppField(
               key: const ValueKey('login-username'),
               label: l10n.authUsernameLabel,
               controller: _username,
-              enabled: !busy,
+              enabled: formEnabled,
               error: usernameError,
               textInputAction: TextInputAction.next,
               autofillHints: const [AutofillHints.username],
@@ -121,13 +143,13 @@ class _LoginPageState extends ConsumerState<LoginPage> {
               key: const ValueKey('login-password'),
               label: l10n.authPasswordLabel,
               controller: _password,
-              enabled: !busy,
+              enabled: formEnabled,
               obscureText: true,
               error: passwordError,
               textInputAction: TextInputAction.done,
               autofillHints: const [AutofillHints.password],
               onChanged: (_) => setState(() => _passwordTouched = true),
-              onSubmitted: (_) => _valid && !busy ? _submit() : null,
+              onSubmitted: (_) => _valid && formEnabled ? _submit() : null,
               maxLength: 256,
             ),
             const SizedBox(height: AppSpacing.x2),
@@ -140,14 +162,16 @@ class _LoginPageState extends ConsumerState<LoginPage> {
             const SizedBox(height: AppSpacing.x6),
             AppButton(
               key: const ValueKey('login-submit'),
-              label: busy ? l10n.authLoggingInAction : l10n.authLoginAction,
-              onPressed: _valid && !busy ? _submit : null,
+              label: state.operation == AuthenticationOperation.login
+                  ? l10n.authLoggingInAction
+                  : l10n.authLoginAction,
+              onPressed: _valid && formEnabled ? _submit : null,
             ),
             const SizedBox(height: AppSpacing.x2),
             AppButton(
               label: l10n.authCreateAccountAction,
               kind: AppButtonKind.ghost,
-              onPressed: busy ? null : () => context.go('/register'),
+              onPressed: formEnabled ? () => context.go('/register') : null,
             ),
             const SizedBox(height: AppSpacing.x2),
             AppButton(

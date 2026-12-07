@@ -44,6 +44,7 @@ final class AuthenticationHarness {
       logout: LogoutAccount(session),
       erase: EraseAccount(repository, session),
       lifecycle: lifecycle,
+      retryLocalCleanup: RetryLocalCleanup(session),
     );
   }
 
@@ -90,7 +91,11 @@ final class WidgetAuthenticationRepository
   int get eraseCalls => erasePasswords.length;
 
   @override
-  Future<Result<void>> eraseAccount({required String password}) async {
+  Future<Result<void>> eraseAccount({
+    required String password,
+    required String accessToken,
+    required void Function() onResponseLost,
+  }) async {
     final index = erasePasswords.length;
     erasePasswords.add(password);
     return index < eraseResults.length
@@ -120,7 +125,8 @@ final class WidgetAuthenticationRepository
   }
 }
 
-final class WidgetAuthenticationSession implements AuthenticationSessionPort {
+final class WidgetAuthenticationSession
+    implements AuthenticationSessionPort, LocalCleanupRetryPort {
   WidgetAuthenticationSession({this.offline = false});
 
   /// Whether the session it accepts opened without the server, as one that
@@ -159,19 +165,40 @@ final class WidgetAuthenticationSession implements AuthenticationSessionPort {
   int logouts = 0;
 
   @override
-  Future<void> forgetErasedAccount() async {
-    forgotErasedAccount = true;
+  Future<AccountErasureSession?> captureErasureSession() async =>
+      AccountErasureSession(identity: this, accessToken: 'fixture-token');
+
+  @override
+  bool isCurrentErasureSession(AccountErasureSession session) =>
+      identical(session.identity, this);
+
+  @override
+  Future<Result<void>> finishErasure(AccountErasureStatus status) async {
+    erasureStatus = status;
+    return const Result.success(null);
   }
 
-  bool forgotErasedAccount = false;
+  AccountErasureStatus? erasureStatus;
+  bool get forgotErasedAccount =>
+      erasureStatus == AccountErasureStatus.confirmed;
+
+  @override
+  Future<Result<void>> retryLocalCleanup() async => const Result.success(null);
 }
 
 final class WidgetLifecycle implements AuthenticationLifecyclePort {
   final StreamController<AuthenticationTermination> _controller =
       StreamController<AuthenticationTermination>.broadcast();
+  final StreamController<AuthenticationTerminationEvent> _eventsController =
+      StreamController<AuthenticationTerminationEvent>.broadcast(sync: true);
 
   @override
   Stream<AuthenticationTermination> get terminations => _controller.stream;
 
-  Future<void> close() => _controller.close();
+  @override
+  Stream<AuthenticationTerminationEvent> get terminationEvents =>
+      _eventsController.stream;
+
+  Future<void> close() =>
+      Future.wait([_controller.close(), _eventsController.close()]);
 }

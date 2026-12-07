@@ -4,12 +4,27 @@ import 'package:flutter/foundation.dart';
 final class AuthenticationRouteState extends ChangeNotifier {
   AuthenticationRouteAccess _access = AuthenticationRouteAccess.dormant;
   String? _intendedLocation;
+  bool _suppressNextSignedOutCapture = false;
+  bool _endedByErasure = false;
 
   AuthenticationRouteAccess get access => _access;
 
   void update(AuthenticationViewState state) {
+    _endedByErasure = state.erasureStatus != null;
+    if (_endedByErasure) {
+      _intendedLocation = null;
+    }
     if (_access == state.access) {
       return;
+    }
+    final leavingSession =
+        _access != AuthenticationRouteAccess.dormant &&
+        _access != AuthenticationRouteAccess.signedOut;
+    if (state.access == AuthenticationRouteAccess.signedOut && leavingSession) {
+      _intendedLocation = null;
+      _suppressNextSignedOutCapture = true;
+    } else if (state.access != AuthenticationRouteAccess.signedOut) {
+      _suppressNextSignedOutCapture = false;
     }
     _access = state.access;
     notifyListeners();
@@ -39,8 +54,15 @@ final class AuthenticationRouteState extends ChangeNotifier {
         }
       case AuthenticationRouteAccess.signedOut:
         if (!isPublic || isRestoring || isPending || isEnrollment) {
-          _intendedLocation ??= isPublic ? null : location;
+          if (_suppressNextSignedOutCapture) {
+            _suppressNextSignedOutCapture = false;
+          } else if (!isPublic && !_endedByErasure) {
+            _intendedLocation ??= location;
+          }
           return '/login';
+        }
+        if (isLogin) {
+          _suppressNextSignedOutCapture = false;
         }
       case AuthenticationRouteAccess.pendingActivation:
         if (!isConnection && !isSecurity && !isPending) {

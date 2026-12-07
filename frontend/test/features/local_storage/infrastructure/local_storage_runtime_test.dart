@@ -75,20 +75,42 @@ void main() {
     expect(calls, ['load', 'cleanup:8']);
     await runtime.close();
   });
+
+  test(
+    'wipe attempts all cleanup steps even when key destruction fails',
+    () async {
+      final calls = <String>[];
+      final runtime = SecureLocalStorageRuntime(
+        protectedStorage: _FakeKeyPort(calls: calls, failDestroy: true),
+        cleanup: _FakeCleanup(calls),
+        executorFactory: (_) => NativeDatabase.memory(),
+      );
+      expect(await runtime.open(), isA<Success<Object>>());
+
+      await expectLater(runtime.wipeForLogout(), throwsA(isA<StateError>()));
+      expect(calls, ['load', 'clear', 'destroy', 'erase']);
+      expect(runtime.openedDatabase, isNull);
+    },
+  );
 }
 
 final class _FakeKeyPort implements PlatformProtectedStoragePort {
   _FakeKeyPort({
     required this.calls,
     this.status = PlatformStorageKeyStatus.ready,
+    this.failDestroy = false,
   });
 
   final List<String> calls;
   final PlatformStorageKeyStatus status;
+  final bool failDestroy;
 
   @override
   Future<void> destroyWrappingKey() async {
     calls.add('destroy');
+    if (failDestroy) {
+      throw StateError('keystore failure');
+    }
   }
 
   @override

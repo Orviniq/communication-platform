@@ -995,7 +995,14 @@ final class FakeAuthenticationSession implements AuthenticationSessionPort {
   Future<void> logout() async {}
 
   @override
-  Future<void> forgetErasedAccount() async {}
+  Future<AccountErasureSession?> captureErasureSession() async => null;
+
+  @override
+  bool isCurrentErasureSession(AccountErasureSession session) => false;
+
+  @override
+  Future<Result<void>> finishErasure(AccountErasureStatus status) async =>
+      const Result.success(null);
 }
 
 final class FakeAccountRepository implements AccountAuthenticationRepository {
@@ -1013,8 +1020,11 @@ final class FakeAccountRepository implements AccountAuthenticationRepository {
   }) async => throw UnimplementedError();
 
   @override
-  Future<Result<void>> eraseAccount({required String password}) async =>
-      throw UnimplementedError();
+  Future<Result<void>> eraseAccount({
+    required String password,
+    required String accessToken,
+    required void Function() onResponseLost,
+  }) async => throw UnimplementedError();
 }
 
 /// A crypto core that answers the one pairwise operation the inbox reaches,

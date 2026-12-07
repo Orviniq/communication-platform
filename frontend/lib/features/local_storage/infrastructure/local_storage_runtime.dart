@@ -14,17 +14,25 @@ final class SecureLocalStorageRuntime {
     required PlatformProtectedStoragePort protectedStorage,
     required LocalArtifactCleanupPort cleanup,
     required LocalDatabaseExecutorFactory executorFactory,
-  }) => SecureLocalStorageRuntime._(protectedStorage, cleanup, executorFactory);
+    ErasureCleanupJournal? erasureCleanupJournal,
+  }) => SecureLocalStorageRuntime._(
+    protectedStorage,
+    cleanup,
+    executorFactory,
+    erasureCleanupJournal ?? _MemoryErasureCleanupJournal(),
+  );
 
   SecureLocalStorageRuntime._(
     this._protectedStorage,
     this._cleanup,
     this._executorFactory,
+    this.erasureCleanupJournal,
   );
 
   final PlatformProtectedStoragePort _protectedStorage;
   final LocalArtifactCleanupPort _cleanup;
   final LocalDatabaseExecutorFactory _executorFactory;
+  final ErasureCleanupJournal erasureCleanupJournal;
   LocalDatabase? _database;
   Future<Result<LocalDatabase>>? _openInFlight;
 
@@ -115,16 +123,51 @@ final class SecureLocalStorageRuntime {
   Future<void> close() async {
     final database = _database;
     _database = null;
-    await database?.close();
-    await _cleanup.clearVolatilePlaintext();
+    Object? firstError;
+    StackTrace? firstTrace;
+    try {
+      await database?.close();
+    } on Object catch (error, trace) {
+      firstError = error;
+      firstTrace = trace;
+    }
+    try {
+      await _cleanup.clearVolatilePlaintext();
+    } on Object catch (error, trace) {
+      firstError ??= error;
+      firstTrace ??= trace;
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstTrace!);
+    }
   }
 
   Future<void> wipe(LocalWipeReason reason) async {
     // The documented erasure boundary is deliberately order-sensitive: close
     // handles, destroy the wrapping key, then remove persistent artifacts.
-    await close();
-    await _protectedStorage.destroyWrappingKey();
-    await _cleanup.erasePersistentArtifacts();
+    Object? firstError;
+    StackTrace? firstTrace;
+    try {
+      await close();
+    } on Object catch (error, trace) {
+      firstError = error;
+      firstTrace = trace;
+    }
+    try {
+      await _protectedStorage.destroyWrappingKey();
+    } on Object catch (error, trace) {
+      firstError ??= error;
+      firstTrace ??= trace;
+    }
+    try {
+      await _cleanup.erasePersistentArtifacts();
+    } on Object catch (error, trace) {
+      firstError ??= error;
+      firstTrace ??= trace;
+    }
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError, firstTrace!);
+    }
   }
 
   Future<void> wipeForLogout() => wipe(LocalWipeReason.logout);
@@ -133,4 +176,17 @@ final class SecureLocalStorageRuntime {
 
   Future<void> wipeForRemoteRevocation() =>
       wipe(LocalWipeReason.remoteRevocation);
+}
+
+final class _MemoryErasureCleanupJournal implements ErasureCleanupJournal {
+  String? _status;
+
+  @override
+  Future<String?> read() async => _status;
+
+  @override
+  Future<void> write(String status) async => _status = status;
+
+  @override
+  Future<void> clear() async => _status = null;
 }

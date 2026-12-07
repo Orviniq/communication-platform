@@ -5,6 +5,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
+import android.util.AtomicFile
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -42,11 +43,17 @@ internal class ProtectedStorageChannel(private val context: Context) {
         private const val KEY_ALIAS = "communication_platform_storage_wrap_v1"
         private const val WRAPPED_KEY_FILE = "storage_key_v1.bin"
         private const val WRAPPED_KEY_TEMPORARY = "storage_key_v1.tmp"
+        private const val ERASURE_CLEANUP_FILE = "erasure_cleanup_v1"
+        private val erasureJournalLock = Any()
+        private val erasureStatuses = setOf("confirmed", "inferredFromRetry", "unknownAfterRevocation")
     }
 
     private val aad = "communication-platform:android-storage-key:v1".toByteArray(Charsets.UTF_8)
     private val wrappedKeyFile: File
         get() = File(context.noBackupFilesDir, WRAPPED_KEY_FILE)
+
+    private val erasureCleanupFile: AtomicFile
+        get() = AtomicFile(File(context.noBackupFilesDir, ERASURE_CLEANUP_FILE))
 
     fun attach(messenger: BinaryMessenger): MethodChannel =
         MethodChannel(messenger, NAME).also { channel ->
@@ -80,9 +87,48 @@ internal class ProtectedStorageChannel(private val context: Context) {
                 erasePersistentArtifacts()
                 result.success(null)
             }
+            "readErasureCleanup" -> result.success(readErasureCleanup())
+            "writeErasureCleanup" -> {
+                writeErasureCleanup(call.arguments as String)
+                result.success(null)
+            }
+            "clearErasureCleanup" -> {
+                synchronized(erasureJournalLock) {
+                    val journal = erasureCleanupFile
+                    journal.delete()
+                    check(!journal.baseFile.exists()) { "Erasure cleanup journal could not be cleared" }
+                }
+                result.success(null)
+            }
             else -> return false
         }
         return true
+    }
+
+    private fun readErasureCleanup(): String? = synchronized(erasureJournalLock) {
+        val journal = erasureCleanupFile
+        try {
+            val status = journal.readFully().toString(Charsets.UTF_8)
+            check(status in erasureStatuses) { "Invalid erasure cleanup status" }
+            status
+        } catch (error: java.io.FileNotFoundException) {
+            if (journal.baseFile.exists()) throw error
+            null
+        }
+    }
+
+    private fun writeErasureCleanup(status: String) = synchronized(erasureJournalLock) {
+        require(status in erasureStatuses)
+        val journal = erasureCleanupFile
+        val output = journal.startWrite()
+        try {
+            output.write(status.toByteArray(Charsets.UTF_8))
+            journal.finishWrite(output)
+            check(readErasureCleanup() == status) { "Erasure cleanup status could not be stored" }
+        } catch (error: Exception) {
+            journal.failWrite(output)
+            throw error
+        }
     }
 
     private fun loadOrCreateStorageKey(): Map<String, Any> {
@@ -210,8 +256,9 @@ internal class ProtectedStorageChannel(private val context: Context) {
         try {
             openKeyStore().deleteEntry(KEY_ALIAS)
         } finally {
-            wrappedKeyFile.delete()
-            File(context.noBackupFilesDir, WRAPPED_KEY_TEMPORARY).delete()
+            val removed = listOf(wrappedKeyFile, File(context.noBackupFilesDir, WRAPPED_KEY_TEMPORARY))
+                .map { !it.exists() || it.delete() }
+            check(removed.all { it }) { "Wrapped key material could not be removed" }
         }
     }
 
@@ -238,8 +285,9 @@ internal class ProtectedStorageChannel(private val context: Context) {
     private fun erasePersistentArtifacts() {
         val appFlutter = File(context.filesDir.parentFile, "app_flutter")
         val database = File(appFlutter, "communication_platform_secure_local.sqlite")
-        listOf(database, File("${database.path}-wal"), File("${database.path}-shm"))
-            .forEach(File::delete)
-        File(context.cacheDir, "secure_attachment_cache").deleteRecursively()
+        val removed = listOf(database, File("${database.path}-wal"), File("${database.path}-shm"))
+            .map { !it.exists() || it.delete() }
+        val cacheRemoved = File(context.cacheDir, "secure_attachment_cache").deleteRecursively()
+        check(cacheRemoved && removed.all { it }) { "Protected storage artifacts could not be removed" }
     }
 }

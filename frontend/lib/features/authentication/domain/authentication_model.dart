@@ -85,22 +85,39 @@ final class AccountSessionBoundary {
   final bool securitySetupComplete;
 }
 
-/// What `DELETE /api/v1/me` answered, as the three states a screen can act on.
-///
-/// The route's other answers are ordinary failures and stay in
-/// [Result.failure]; these three are outcomes the user is expected to reach and
-/// must be told apart without reading a code or a `detail` string.
+/// The live credential and identity of one sign-in. Only the identity may
+/// be retained to match an explicit retry.
+final class AccountErasureSession {
+  const AccountErasureSession({
+    required this.identity,
+    required this.accessToken,
+  });
+
+  final Object identity;
+  final String accessToken;
+}
+
+enum AccountErasureStatus {
+  confirmed,
+  inferredFromRetry,
+  unknownAfterRevocation,
+}
+
 sealed class AccountErasureOutcome {
   const AccountErasureOutcome();
 }
 
-/// The account is gone and this device holds nothing of it any more.
-///
-/// Reached by `204`, and by the `401 token_revoked` that a retry of a lost
-/// answer gets: the device the token named went with the account, so the first
-/// call landed.
-final class AccountErased extends AccountErasureOutcome {
-  const AccountErased();
+final class AccountErasureEnded extends AccountErasureOutcome {
+  const AccountErasureEnded(this.status, {required this.localCleanupFailed});
+
+  final AccountErasureStatus status;
+  final bool localCleanupFailed;
+}
+
+final class AccountErasureTransportFailed extends AccountErasureOutcome {
+  const AccountErasureTransportFailed({required this.responseLost});
+
+  final bool responseLost;
 }
 
 /// The password was wrong, and the account is still there to try again on.
