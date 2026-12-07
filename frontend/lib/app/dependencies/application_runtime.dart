@@ -53,11 +53,17 @@ final class ApplicationRuntime {
     AppEnvironment environment, {
     required BootstrapPlatform platform,
   }) async {
-    final localStorage = createPlatformLocalStorageRuntime();
     final configuration = await CompileTimeBootstrapConfiguration(
       environment: environment,
       platform: platform,
     ).load();
+    final localStorage = createPlatformLocalStorageRuntime(
+      serverOrigin: switch (configuration) {
+        ConfigurationLoaded(:final configuration) =>
+          configuration.serverOrigin.uri,
+        ConfigurationNotProvisioned() => null,
+      },
+    );
     // Trust for the transport the app actually uses. Android's network security
     // configuration does not reach dart:io, so without this the client would
     // fall back to the public root store and never trust the provisioned

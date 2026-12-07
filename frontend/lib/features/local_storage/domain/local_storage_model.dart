@@ -54,6 +54,82 @@ enum LocalWipeReason {
   remoteRevocation,
   wrappingKeyLoss,
   authenticatedStorageTamper,
+  ownerChange,
+  ambiguousOwnership,
+  serverMismatch,
+}
+
+/// Canonical owner binding persisted inside the protected store.
+final class StoreOwnershipRecord {
+  const StoreOwnershipRecord({
+    required this.userId,
+    this.deviceId,
+    this.serverOrigin,
+  });
+
+  final String userId;
+  final String? deviceId;
+  final String? serverOrigin;
+
+  bool matchesUser(String otherUserId) =>
+      userId.toLowerCase() == otherUserId.toLowerCase();
+
+  bool matchesDevice(String? otherDeviceId) {
+    if (deviceId == null || otherDeviceId == null) {
+      return deviceId == otherDeviceId;
+    }
+    return deviceId!.toLowerCase() == otherDeviceId.toLowerCase();
+  }
+
+  bool matchesServerOrigin(String? expectedServerOrigin) {
+    if (expectedServerOrigin == null) {
+      return true;
+    }
+    return serverOrigin == expectedServerOrigin;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StoreOwnershipRecord &&
+          runtimeType == other.runtimeType &&
+          userId == other.userId &&
+          deviceId == other.deviceId &&
+          serverOrigin == other.serverOrigin;
+
+  @override
+  int get hashCode => Object.hash(userId, deviceId, serverOrigin);
+}
+
+/// Lifecycle signals emitted by the storage runtime for worker shutdown and
+/// reactive handle invalidation.
+sealed class StorageLifecycleEvent {
+  const StorageLifecycleEvent({required this.generation});
+
+  final int generation;
+}
+
+final class StorageGenerationRevoked extends StorageLifecycleEvent {
+  const StorageGenerationRevoked({
+    required super.generation,
+    required this.reason,
+    this.previousOwner,
+  });
+
+  final LocalWipeReason? reason;
+  final StoreOwnershipRecord? previousOwner;
+}
+
+final class StorageHandlePublished extends StorageLifecycleEvent {
+  const StorageHandlePublished({required super.generation, this.owner});
+
+  final StoreOwnershipRecord? owner;
+}
+
+final class StorageWipeCompleted extends StorageLifecycleEvent {
+  const StorageWipeCompleted({required super.generation, required this.reason});
+
+  final LocalWipeReason reason;
 }
 
 enum PlatformStorageProtection { strongBox, tee, software, browser, unknown }

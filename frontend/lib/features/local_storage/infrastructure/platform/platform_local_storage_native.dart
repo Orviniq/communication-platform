@@ -9,12 +9,16 @@ import 'package:sqlite3/common.dart';
 const _databaseName = 'communication_platform_secure_local';
 const _channel = MethodChannel('communication_platform/protected_storage');
 
-SecureLocalStorageRuntime createPlatformLocalStorageRuntime() {
+SecureLocalStorageRuntime createPlatformLocalStorageRuntime({
+  Uri? serverOrigin,
+}) {
   return SecureLocalStorageRuntime(
     protectedStorage: const AndroidKeystoreProtectedStorage(),
     cleanup: const AndroidLocalArtifactCleanup(),
     executorFactory: _openEncryptedNativeDatabase,
     erasureCleanupJournal: const _AndroidErasureCleanupJournal(),
+    wipeJournal: const _AndroidStorageWipeJournal(),
+    serverOrigin: serverOrigin,
   );
 }
 
@@ -141,4 +145,18 @@ final class _AndroidErasureCleanupJournal implements ErasureCleanupJournal {
 
   @override
   Future<void> clear() => _channel.invokeMethod<void>('clearErasureCleanup');
+}
+
+final class _AndroidStorageWipeJournal implements StorageWipeJournal {
+  const _AndroidStorageWipeJournal();
+
+  @override
+  Future<String?> read() => _channel.invokeMethod<String>('readPendingWipe');
+
+  @override
+  Future<void> write(String reason) =>
+      _channel.invokeMethod<void>('writePendingWipe', reason);
+
+  @override
+  Future<void> clear() => _channel.invokeMethod<void>('clearPendingWipe');
 }

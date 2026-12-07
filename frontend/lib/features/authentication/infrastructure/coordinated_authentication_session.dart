@@ -140,10 +140,18 @@ final class CoordinatedAuthenticationSession
         );
       }
       _sessionIdentity = Object();
-      if (replacedKnownDevice) {
-        await tokens.clear();
-        await runtime.wipeForSelfRevocation();
-        tokens.clearMemory();
+      tokens.clearMemory();
+      final prepared = await runtime.prepareForSession(
+        userId: grant.userId,
+        deviceId: grant.deviceId,
+        isRegisterScope: grant.scope == AccountSessionScope.register,
+        replacedKnownDevice: replacedKnownDevice,
+        pendingNewAccountUserId: runtime.takePendingRegistrationUserId(
+          grant.userId,
+        ),
+      );
+      if (prepared case FailureResult(failure: final failure)) {
+        return Result.failure(failure);
       }
       final sessionTokens = SessionTokens(
         accessToken: AccessToken(
@@ -169,7 +177,9 @@ final class CoordinatedAuthenticationSession
           offline: false,
           securitySetupComplete:
               grant.scope == AccountSessionScope.full &&
-              await tokens.hasCompletedSecureSetup(),
+              await tokens.hasCompletedSecureSetup(
+                expectedUserId: grant.userId,
+              ),
         ),
       );
     } on Object {
@@ -205,11 +215,43 @@ final class CoordinatedAuthenticationSession
         StorageFailure(StorageFailureKind.unavailable),
       );
     }
+    if (await runtime.hasPendingWipe()) {
+      try {
+        await runtime.completePendingWipe();
+      } on Object {
+        return const Result.failure(
+          StorageFailure(StorageFailureKind.unavailable),
+        );
+      }
+      tokens.clearMemory();
+      return const Result.failure(
+        AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+      );
+    }
+    final openResult = await runtime.open();
+    if (openResult case FailureResult(failure: final failure)) {
+      tokens.clearMemory();
+      if (failure is SecurityFailure && !runtime.isCleanupIncomplete) {
+        return const Result.failure(
+          AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+        );
+      }
+      return Result.failure(
+        failure is StorageFailure
+            ? failure
+            : const StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+    final owner = runtime.currentOwner;
+    final openGeneration = runtime.generation;
     final before = await tokens.read();
-    if (before == null ||
+    if (owner == null ||
+        before == null ||
         before.accessToken.scope != SessionScope.full ||
         before.userId == null ||
-        before.deviceId == null) {
+        before.deviceId == null ||
+        !owner.matchesUser(before.userId!) ||
+        (owner.deviceId != null && !owner.matchesDevice(before.deviceId))) {
       return const Result.failure(
         AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
       );
@@ -217,24 +259,39 @@ final class CoordinatedAuthenticationSession
     final result = await coordinator.accessToken();
     switch (result) {
       case Success():
+        if (runtime.generation != openGeneration ||
+            runtime.currentOwner == null ||
+            !runtime.currentOwner!.matchesUser(before.userId!)) {
+          return const Result.failure(
+            AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+          );
+        }
         final current = await tokens.read();
-        if (current?.userId == null || current?.deviceId == null) {
+        if (current?.userId == null ||
+            current?.deviceId == null ||
+            !runtime.currentOwner!.matchesUser(current!.userId!)) {
           return const Result.failure(
             SecurityFailure(SecurityFailureKind.malformedServerResponse),
           );
         }
         return Result.success(
           AccountSessionBoundary(
-            userId: current!.userId!,
+            userId: current.userId!,
             deviceId: current.deviceId,
             username: current.username,
             scope: AccountSessionScope.full,
             offline: false,
-            securitySetupComplete: await tokens.hasCompletedSecureSetup(),
+            securitySetupComplete: await tokens.hasCompletedSecureSetup(
+              expectedUserId: current.userId,
+            ),
           ),
         );
       case FailureResult(failure: final failure):
-        if (failure is TransportFailure && await tokens.hasUsableIdentity()) {
+        if (failure is TransportFailure &&
+            runtime.generation == openGeneration &&
+            runtime.currentOwner != null &&
+            runtime.currentOwner!.matchesUser(before.userId!) &&
+            await tokens.hasUsableIdentity(expectedUserId: before.userId)) {
           return Result.success(
             AccountSessionBoundary(
               userId: before.userId!,
@@ -242,7 +299,9 @@ final class CoordinatedAuthenticationSession
               username: before.username,
               scope: AccountSessionScope.full,
               offline: true,
-              securitySetupComplete: await tokens.hasCompletedSecureSetup(),
+              securitySetupComplete: await tokens.hasCompletedSecureSetup(
+                expectedUserId: before.userId,
+              ),
             ),
           );
         }
