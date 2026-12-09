@@ -42,8 +42,6 @@ specifies, this document is authoritative and the client document is the one to 
 - **Direct conversation.** The conversation between this account and one peer, whose id is
   the domain-separated hash of the sorted pair (`frontend/docs/contracts/MESSAGES.md`).
 - **Both verified.** The conversation state `MUTUAL` of §5.5.
-- **Short identity.** The name Chats already gives a user this phone holds no name for
-  (`chatShortIdentity`, client ADR-093 D18).
 
 ## 2. What a direct envelope from an unverified sender meets today, and what replaces it
 
@@ -69,31 +67,70 @@ already exists (§5.6).
 
 ### 3.1 What it is, and where it may live
 
-- The contact list is the set of peers this account chose to keep. An entry is a peer's
-  `user_id` and a username label, and nothing else. Verification, blocking and profiles
-  are records of their own (§5, §3.3, §7), so an edit of one never races an edit of
-  another.
+- The contact list is the set of peers this account chose to keep. An entry is keyed by
+  the peer's stable `user_id` (`userId` in the client) and can carry a nullable username
+  label. Verification, blocking and profiles have independent records (§5, §3.3, §7).
 - The contact list MUST exist only on the account's own devices. It MUST NOT be uploaded
   in any form: not as a list, not as hashes of names or ids, not as a set of `user_id`s on
   a route, not encrypted to the server, and not inside the key backup, which carries the
   three identity keys and nothing else. Between the account's own devices it travels only
   as the end-to-end encrypted `CPCTV001` payloads of §6 — live (§3.4) and in the
   history-transfer snapshot (§3.5).
-- An entry is held by its `user_id`. Its username is a label from the lookup answer or the
-  contact code, and is never authenticated: the server has no route from an id to a name,
-  and `CLIENT_CONTRACT.md` §P forbids a lookup the user did not ask for. A label MAY be
-  absent (§3.6); the short identity is shown in its place.
+- Store a username only when this device already holds a reliable username bound to the
+  same peer ID, such as an exact lookup result, a contact code or a username retained in a
+  same-account contact record. The label itself does not authenticate the peer. A display
+  name, placeholder, roster label or raw ID cannot supply a username. Where the UI needs a
+  username and none is known, show localized "Unknown user" without `@`. Group contexts
+  keep "Unknown member". No screen uses a raw or shortened ID as a name.
+  See [ADR-102](../../frontend/docs/architecture/decisions/102-unknown-user-names.md).
 
 ### 3.2 Adding and removing
 
-- **Three ways in, and no others.** The exact username lookup (`POST /api/v1/users/lookup`,
-  `CLIENT_CONTRACT.md` §P) adds an entry **unverified**. A contact code scanned live with the
-  camera (§4.3) adds **and verifies**. A contact code read from an image (§4.5) adds
-  **unverified**. A comparison of safety numbers verifies without adding; a notice, a group
-  roster and an incoming message add nothing.
-- Until an authenticated profile arrives, an entry shows its username label and the
-  placeholder avatar (client ADR-021), and an entry whose peer is not verified never shows
-  a display name. A profile arrives only through §7.
+The direct-add path and explicit lookup save follow
+[ADR-108](../../frontend/docs/architecture/decisions/108-explicit-mutual-contact-addition.md).
+
+- **Exact username lookup.** Submit only the username the user explicitly enters
+  (`POST /api/v1/users/lookup`, `CLIENT_CONTRACT.md` §P). **Add to contacts** saves
+  the matched account and its returned username without granting verification.
+  Opening a chat from the result does not save the peer.
+- **Contact code scanned live.** The in-person camera path adds and verifies (§4.3).
+- **Contact code read from an image.** The image path adds without verifying (§4.5).
+  Both §4 paths remain pending in the client.
+- **Add the selected mutual peer.** For an unsaved peer with current locally derived
+  `MUTUAL` trust (§5.5) who is unblocked, offer **Add to contacts**. Show whom the user
+  will save and the sharing consequences below before asking for explicit confirmation.
+  At the contact write, MUST recheck the same active owner account that initiated and
+  confirmed the action, the selected stable peer ID (which MUST differ from the owner),
+  the current locally derived `MUTUAL` state, and the current block record. If any check
+  fails or is unavailable, write nothing. Save the peer's ID and an optional reliable local
+  username (§3.1). This path makes no discovery request.
+- When direct addition is unavailable, **Find by username** may open the normal empty
+  lookup form. The user must supply the exact username and explicitly choose to save the
+  returned account. The lookup neither resolves the selected ID nor pre-fills a name
+  from the selection. A failed or unavailable lookup saves nothing.
+- A safety-number comparison verifies without adding. A notice alone, one-sided
+  verification, held messages, an existing chat alone, and group or room membership
+  alone do not qualify. Except for the one-time legacy conversion in §3.6, additions
+  require a user action through one of the four paths. Do not import rosters, add peers
+  automatically, or reverse-look up names. Saving keeps verification, blocking and
+  the direct-message admission rules (§5.6) independent.
+- **What saving shares.** While the saved peer remains eligible, they can receive the
+  currently published profile and later versions (§7.2–§7.3), including after shared
+  membership ends. An active, unblocked co-member can already qualify through the
+  group or room grant. Saving establishes a separate basis for profile access without
+  granting it twice. Saving does not add this account to the peer's contacts or send a
+  contact-added notice.
+- Under the documented **My contacts** presence setting, a saved, unblocked `MUTUAL`
+  peer enters this account's audience. **Everyone I share a chat with** already includes
+  unblocked `MUTUAL` direct peers and eligible verified group co-members. **Nobody**
+  includes no peers. Presence is reciprocal and each peer must be in the other's audience.
+  Saving alone does not share presence or change the other account's selection.
+  See [presence and receipts §4](CLIENT_PRESENCE_AND_RECEIPTS.md#4-who-can-see-my-status).
+  The account-wide choices are pending. The client currently uses a reciprocal
+  per-phone **Show my online status** switch.
+- Until an authenticated profile arrives, an entry shows its username label or the
+  localized fallback and the placeholder avatar (client ADR-021). The UI shows a display
+  name only for a verified peer with an authenticated profile under §7.
 - **Removing** turns the entry into a removed record (§6, kind 1). The trust record, the
   direct conversation and its history stay; a removed peer simply leaves the pickers and
   the contacts screen. Removing publishes a new profile version (§7.4).
@@ -628,9 +665,9 @@ are dropped by §5.6, and the peer saw no receipt for them.
 ### 5.11 What the screens say
 
 These states carry security meaning, so their words are part of the requirement. The English
-is binding; the Persian MUST say the same and be read by a native reader. A name is
-`@username` from the contact list, or the short identity without `@` when this phone has no
-entry.
+is binding; the Persian MUST say the same and be read by a native reader. Use
+`@username` when this phone has a reliable local username label. Otherwise use localized
+"Unknown user" without `@` or an ID (§3.1).
 
 **The panel that replaces the composer:**
 

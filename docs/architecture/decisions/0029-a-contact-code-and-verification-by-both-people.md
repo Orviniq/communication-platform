@@ -6,6 +6,8 @@
 - Landed: 2026-10-20, as binding client text: `backend/CLIENT_CONTACTS_AND_TRUST.md` and
   `backend/CLIENT_CONTRACT.md` §Q. No server code, route, column, setting or rate scope
   changed; the client's work is `CLIENT_WORK.md`.
+- Amended by [client ADR-108](../../../frontend/docs/architecture/decisions/108-explicit-mutual-contact-addition.md)
+  adds a local entry path under the contacts contract §3.2 after both accounts have verified.
 
 ## Context
 
