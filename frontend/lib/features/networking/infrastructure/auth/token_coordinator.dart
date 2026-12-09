@@ -90,6 +90,15 @@ final class TokenCoordinator
   static const _renewalMarker = #tokenCoordinatorRenewal;
 
   int _sessionGeneration = 0;
+  int get generation => _sessionGeneration;
+
+  /// Detach old renewals immediately. Their completions still check the
+  /// generation before changing a credential or terminating a session.
+  void invalidateSession() {
+    _sessionGeneration += 1;
+    _renewalInFlight = null;
+    _earlyRenewalPausedUntil = null;
+  }
 
   /// Until when no early renewal starts, after one that failed.
   DateTime? _earlyRenewalPausedUntil;
@@ -115,16 +124,20 @@ final class TokenCoordinator
   @override
   Future<Result<AccessToken>> accessToken({bool forceRefresh = false}) async {
     final presenting = Zone.current[_renewalMarker];
-    if (presenting is AccessToken) {
-      return Result.success(presenting);
+    if (presenting case (final AccessToken token, final int generation)) {
+      if (generation == _sessionGeneration) return Result.success(token);
+      return const Result.failure(
+        AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+      );
     }
     if (_teardownInFlight != null) {
       return const Result.failure(
         AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
       );
     }
+    final generation = _sessionGeneration;
     final tokens = await store.read();
-    if (_teardownInFlight != null) {
+    if (_teardownInFlight != null || generation != _sessionGeneration) {
       return const Result.failure(
         AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
       );
@@ -144,7 +157,9 @@ final class TokenCoordinator
       if (now.isBefore(token.expiresAt.subtract(clockSkewAllowance))) {
         return Result.success(token);
       }
-      await _terminate(SessionTerminationReason.expired);
+      if (generation == _sessionGeneration && _teardownInFlight == null) {
+        await _terminate(SessionTerminationReason.expired);
+      }
       return const Result.failure(
         AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
       );
@@ -168,7 +183,7 @@ final class TokenCoordinator
   Future<Result<AccessToken>> recoverAfterUnauthorized(
     String rejectedToken,
   ) async {
-    if (Zone.current[_renewalMarker] is AccessToken) {
+    if (Zone.current[_renewalMarker] != null) {
       // The renewal's own request was refused. There is nothing to recover
       // with: the only token this coordinator holds is the one the server just
       // rejected, and asking for another is the call that is already failing.
@@ -182,8 +197,9 @@ final class TokenCoordinator
         AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
       );
     }
+    final generation = _sessionGeneration;
     final current = await store.read();
-    if (_teardownInFlight != null) {
+    if (_teardownInFlight != null || generation != _sessionGeneration) {
       return const Result.failure(
         AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
       );
@@ -212,6 +228,7 @@ final class TokenCoordinator
   }
 
   Future<void> _renewEarly(AccessToken held) async {
+    final generation = _sessionGeneration;
     var renewed = false;
     try {
       final result = await _singleFlightRenewal(held);
@@ -220,6 +237,7 @@ final class TokenCoordinator
       // No caller waits on this renewal, so a throw here would reach nobody.
       // The token in hand is still good; the pause below is all it changes.
     }
+    if (generation != _sessionGeneration) return;
     _earlyRenewalPausedUntil = renewed
         ? null
         : timeSource.now().toUtc().add(earlyRenewalRetryInterval);
@@ -250,12 +268,17 @@ final class TokenCoordinator
     AccessToken presented,
     int generation,
   ) async {
+    if (generation != _sessionGeneration || _teardownInFlight != null) {
+      return const Result.failure(
+        AuthenticationFailure(AuthenticationFailureKind.sessionExpired),
+      );
+    }
     // The request this call is about to make asks for the token on its way
     // out, and the marker is how that question is answered. See
     // [_renewalMarker].
     final result = await runZoned(
       renewExchange.renew,
-      zoneValues: <Object?, Object?>{_renewalMarker: presented},
+      zoneValues: <Object?, Object?>{_renewalMarker: (presented, generation)},
     );
     switch (result) {
       case Success(value: final renewed):

@@ -13,7 +13,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// than blocking the application on a preference row (ADR-052).
 final disclosureAcknowledgementProvider =
     FutureProvider<AcknowledgeDeploymentDisclosure>((ref) async {
-      final database = await ref.watch(localDatabaseProvider.future);
+      final database = await ref.watch(devicePreferenceDatabaseProvider.future);
       return AcknowledgeDeploymentDisclosure(
         store: DriftDisclosureAcknowledgementStore(database),
       );

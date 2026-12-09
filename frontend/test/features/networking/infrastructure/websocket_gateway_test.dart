@@ -452,6 +452,86 @@ void main() {
       await subscription.cancel();
       await refusedSubscription.cancel();
     });
+
+    test(
+      'stale 4003 close on displaced gateway never revokes or notifies new session',
+      () async {
+        final connectionA = FakeSocketConnection();
+        var current = true;
+        final tokens = FakeSocketTokenCoordinator();
+        final hook = RecordingReconnectHook();
+        final gatewayA = DioWebSocketGateway(
+          serverOrigin: Uri.parse('https://chat.example.test'),
+          connector: FakeSocketConnector(connection: connectionA),
+          tokenCoordinator: tokens,
+          reconnectHook: hook,
+          config: const FixedServerConfig.fallback(),
+          sessionIsCurrent: () => current,
+        );
+        expect(await gatewayA.connect(), isA<Success<void>>());
+
+        final events = <RealtimeEvent>[];
+        final sub = gatewayA.events.listen(events.add);
+        addTearDown(sub.cancel);
+
+        // Session switches to B before A's socket finishes closing with 4003.
+        current = false;
+        connectionA.serverMessage(
+          jsonEncode({
+            'type': 'envelope',
+            'id': 'e4f8a1c2-9b3d-4e5f-8a70-6c1d2e3f4a5b',
+            'seq': 1,
+            'blob': envelopeBlob(),
+          }),
+        );
+        await connectionA.serverClose(4003);
+        await pumpEvents();
+
+        expect(events, isEmpty);
+        expect(tokens.revocations, 0);
+        expect(hook.records, isEmpty);
+        expect(
+          (await gatewayA.send({
+                    'type': 'ack',
+                    'ids': ['e4f8a1c2-9b3d-4e5f-8a70-6c1d2e3f4a5b'],
+                  })
+                  as FailureResult<void>)
+              .failure,
+          const CancellationFailure(
+            CancellationFailureKind.lifecycleInterrupted,
+          ),
+        );
+      },
+    );
+
+    test(
+      'stale close from an earlier socket connection cannot disrupt a newer connection',
+      () async {
+        final delayedError = Completer<void>();
+        final channel1 = _DelayedErrorSocketConnection(delayedError.future);
+        final channel2 = FakeSocketConnection();
+        final connector = _OrderedSocketConnector([channel1, channel2]);
+        final tokens = FakeSocketTokenCoordinator();
+        final hook = RecordingReconnectHook();
+        final gateway = gatewayFor(
+          connector: connector,
+          hook: hook,
+          tokenCoordinator: tokens,
+        );
+
+        expect(await gateway.connect(), isA<Success<void>>());
+        await gateway.close();
+
+        expect(await gateway.connect(), isA<Success<void>>());
+        delayedError.completeError(StateError('stale socket died'));
+        await pumpEvents();
+
+        expect(tokens.revocations, 0);
+        expect(hook.records, isEmpty);
+        expect(channel2.closeCode, isNull);
+        await gateway.close();
+      },
+    );
   });
 }
 
@@ -504,6 +584,45 @@ final class FakeSocketConnection implements SocketConnection {
       await controller.close();
     }
   }
+}
+
+final class _DelayedErrorSocketConnection implements SocketConnection {
+  _DelayedErrorSocketConnection(Future<void> triggerError) {
+    unawaited(_controller.addStream(Stream<Object?>.fromFuture(triggerError)));
+  }
+
+  final StreamController<Object?> _controller = StreamController<Object?>();
+
+  @override
+  int? closeCode = 4003;
+
+  @override
+  Stream<Object?> get messages => _controller.stream;
+
+  @override
+  void add(Object message) {}
+
+  @override
+  Future<void> close([int? code]) async {
+    if (!_controller.isClosed) {
+      await _controller.close();
+    }
+  }
+}
+
+final class _OrderedSocketConnector implements SocketConnector {
+  _OrderedSocketConnector(this._connections);
+
+  final List<SocketConnection> _connections;
+  var _index = 0;
+
+  @override
+  Future<SocketConnection> connect({
+    required Uri uri,
+    required String accessToken,
+    required Duration timeout,
+    Duration? keepAlive,
+  }) async => _connections[_index++];
 }
 
 final class FakeSocketConnector implements SocketConnector {

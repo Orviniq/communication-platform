@@ -51,16 +51,18 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
       final owner = runtime.currentOwner;
       final sameGeneration = _cachedGeneration == runtime.generation;
       final ownerMatches =
-          owner == null ||
-          (memory.userId != null && owner.matchesUser(memory.userId!));
+          owner != null &&
+          memory.userId != null &&
+          owner.matchesUser(memory.userId!);
       if (sameGeneration && ownerMatches) {
         return memory;
       }
       _memoryTokens = null;
       _cachedGeneration = null;
     }
+    final generation = runtime.generation;
     final restored = await _readDurableRow();
-    if (_erasurePending) {
+    if (_erasurePending || generation != runtime.generation) {
       return null;
     }
     if (restored != null) {
@@ -135,7 +137,9 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
     if (_erasurePending) {
       throw StateError('Protected session storage is unavailable.');
     }
+    final generation = runtime.generation;
     final merged = await _merge(tokens);
+    _requireGeneration(generation);
     final userId = merged.userId;
     if (userId == null || !_uuid.hasMatch(userId)) {
       throw StateError('Session user identity is required.');
@@ -151,6 +155,7 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
       if (result is FailureResult<void>) {
         throw StateError('Protected session storage is unavailable.');
       }
+      _requireGeneration(generation);
       _memoryTokens = merged;
       _cachedGeneration = runtime.generation;
       return;
@@ -167,8 +172,9 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
     if (result is FailureResult<void>) {
       throw StateError('Protected session storage is unavailable.');
     }
+    _requireGeneration(generation);
     _memoryTokens = merged;
-    _cachedGeneration = runtime.generation;
+    _cachedGeneration = generation;
   }
 
   Future<void> replaceWithAtomicMutation(
@@ -178,7 +184,9 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
     if (_erasurePending) {
       throw StateError('Protected session storage is unavailable.');
     }
+    final generation = runtime.generation;
     final merged = await _merge(tokens);
+    _requireGeneration(generation);
     if (merged.accessToken.scope != SessionScope.full) {
       throw StateError('Atomic enrollment commit requires full scope.');
     }
@@ -196,8 +204,15 @@ final class SecureSessionTokenAdapter implements SessionTokenStore {
     if (result is FailureResult<void>) {
       throw StateError('Protected session storage is unavailable.');
     }
+    _requireGeneration(generation);
     _memoryTokens = merged;
-    _cachedGeneration = runtime.generation;
+    _cachedGeneration = generation;
+  }
+
+  void _requireGeneration(int generation) {
+    if (_erasurePending || runtime.generation != generation) {
+      throw StateError('Protected session storage is unavailable.');
+    }
   }
 
   Future<SessionTokens> _merge(SessionTokens tokens) async {

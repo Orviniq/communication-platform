@@ -522,7 +522,7 @@ On open, bootstrap (`ProtectedStorageBootstrapAdapter`), or login (`CoordinatedA
   transaction, and the sweep that follows deletes the decrypted file.
 - Logout/revocation closes handles, deletes the database key, then removes database and
   cache files. Key destruction is the primary cryptographic erasure boundary.
-- **Local-only history loss and recovery limits**: Any local wipe — including logout, device revocation, owner change without logout, device replacement, server mismatch, ambiguous legacy store retirement, or wrapping-key loss — permanently destroys local message history, pairwise ratchet sessions, unuploaded attachment keys, and device-only state. Re-authentication recovers identity keys only from the server `CPKBV001` backup (user recovery secret required); message history can arrive only from an existing online cross-signed device.
+- **Local-only history loss and recovery limits**: Any local wipe — including logout, device revocation, owner change without logout, device replacement, server mismatch, ambiguous legacy store retirement, or wrapping-key loss — permanently destroys local message history, pairwise ratchet sessions, unuploaded attachment keys, and device-only state, and erases device-wide preferences (`appearance.theme.v1`, `appearance.language.v1`, `disclosure.acknowledged_revision.v1`, `notifications.permission_requested.v1` per [ADR-057](decisions/057-measured-settings.md)). Expiry and offline-restore transitions that retain the store preserve those device-wide preferences. Re-authentication recovers identity keys only from the server `CPKBV001` backup (user recovery secret required); message history can arrive only from an existing online cross-signed device.
 
 ## Search
 

@@ -51,6 +51,12 @@ class MainActivity : FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(messenger, ProtectedStorageChannel.NAME)
             .setMethodCallHandler { call, result ->
+                if (!BackgroundDelivery.ownsForegroundStorage(deliveryChannel) &&
+                    call.method != "setSensitiveScreen" && call.method != "copySensitiveText"
+                ) {
+                    result.error("storage_unavailable", null, null)
+                    return@setMethodCallHandler
+                }
                 if (protectedStorage.handle(call, result)) {
                     return@setMethodCallHandler
                 }

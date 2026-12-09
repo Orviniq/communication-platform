@@ -118,22 +118,33 @@ final contactManagementProvider =
       scope,
     ) async {
       final local = await ref.watch(contactLocalProvider.future);
-      final container = ref.container;
+      final runtime = ref.watch(localStorageRuntimeProvider);
+      final generation = ref.watch(storageGenerationProvider);
+      void requireSession() {
+        if (!ref.mounted || generation != runtime.generation) {
+          throw StateError('Contact session ended.');
+        }
+      }
+
       return ContactManagementService(
         local: local,
         sync: await ref.watch(contactSyncProvider(scope).future),
         userId: scope.userId,
         deviceId: scope.deviceId,
         onAudienceRevoked: () async {
-          final service = await container.read(
+          requireSession();
+          final service = await ref.read(
             durableProfileServiceProvider(scope).future,
           );
+          requireSession();
           return service.rotateOwn();
         },
         onPeerEligible: (peerUserId) async {
-          final distribution = await container.read(
+          requireSession();
+          final distribution = await ref.read(
             durableProfileKeyDistributionProvider(scope).future,
           );
+          requireSession();
           return distribution.grantCurrentKeyToPeerIfEligible(peerUserId);
         },
       );
@@ -141,7 +152,11 @@ final contactManagementProvider =
 
 final sessionContactManagementProvider =
     FutureProvider<ContactManagementService>((ref) async {
-      final userId = ref.watch(authenticationControllerProvider).userId;
+      final userId = ref.watch(
+        authenticationControllerProvider.select(
+          (view) => view.isTearingDown ? null : view.userId,
+        ),
+      );
       if (userId == null) throw StateError('Contact session unavailable.');
       final deviceId = await ref.watch(currentMessagingDeviceIdProvider.future);
       return ref.watch(
@@ -331,9 +346,14 @@ final FutureProvider<ClientAuthenticationService>
 peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
   (ref) async {
     final local = await ref.watch(contactLocalProvider.future);
-    // Read through the container when a verification happens, not watched
-    // here: a database this provider never needed is not opened for it.
-    final container = ref.container;
+    final runtime = ref.watch(localStorageRuntimeProvider);
+    final generation = ref.watch(storageGenerationProvider);
+    void requireSession() {
+      if (!ref.mounted || generation != runtime.generation) {
+        throw StateError('Verification session ended.');
+      }
+    }
+
     return ClientAuthenticationService(
       remote: ref.watch(contactRemoteProvider),
       local: local,
@@ -341,21 +361,29 @@ peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
       // A verification returns the peer's held first messages to
       // inspection (ADR-093 D16).
       verificationObserver: SyncHeldEnvelopeRelease(
-        store: () async => DriftSyncStore(
-          await container.read(localDatabaseProvider.future),
-          config: container.read(serverConfigSnapshotProvider),
-        ),
+        store: () async {
+          requireSession();
+          final database = await ref.read(localDatabaseProvider.future);
+          requireSession();
+          return DriftSyncStore(
+            database,
+            config: ref.read(serverConfigSnapshotProvider),
+          );
+        },
         clock: ref.watch(timeSourceProvider),
       ),
       onMutualCompleted: (peerUserId) async {
+        requireSession();
         final identity = await local.readLocalIdentity();
+        requireSession();
         if (identity case Success(:final value)) {
-          final distribution = await container.read(
+          final distribution = await ref.read(
             durableProfileKeyDistributionProvider((
               userId: value.userId,
               deviceId: value.deviceId,
             )).future,
           );
+          requireSession();
           await distribution.grantCurrentKeyToPeerIfEligible(peerUserId);
         }
       },
@@ -364,8 +392,9 @@ peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
       noticeDispatch: PairwiseVerificationNoticeDispatcher(
         coordinator: () async {
           final identity = await local.readLocalIdentity();
-          return switch (identity) {
-            Success(:final value) => await container.read(
+          requireSession();
+          final coordinator = switch (identity) {
+            Success(:final value) => await ref.read(
               pairwiseFanoutCoordinatorProvider((
                 userId: value.userId,
                 deviceId: value.deviceId,
@@ -375,6 +404,8 @@ peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
               'Verification identity unavailable: ${failure.runtimeType}',
             ),
           };
+          requireSession();
+          return coordinator;
         },
         local: local,
       ),

@@ -4,6 +4,8 @@ import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
 import 'package:communication_platform/features/messaging/presentation/visible_conversation.dart';
 import 'package:communication_platform/features/notifications/application/ports/message_alert_ports.dart';
 import 'package:communication_platform/features/notifications/application/reconcile_message_alerts.dart';
@@ -73,7 +75,11 @@ final messageAlertControllerProvider =
     );
 
 final class MessageAlertController extends Notifier<MessageAlertStage> {
+  static final Object _transitionZoneKey = Object();
+
   Future<void> _transitions = Future<void>.value();
+  Object? _activeTransitionToken;
+  Future<void>? _activeStop;
 
   /// Held as a list, not as two named fields, because they share one lifetime:
   /// a session either observes both signals or neither.
@@ -81,6 +87,9 @@ final class MessageAlertController extends Notifier<MessageAlertStage> {
   ReconcileMessageAlerts? _reconciler;
   String? _startedUserId;
   String? _wantedUserId;
+  int? _wantedGeneration;
+  int? _startedGeneration;
+  int _generation = 0;
   bool _closed = false;
   bool _running = false;
   bool _dirty = false;
@@ -101,22 +110,61 @@ final class MessageAlertController extends Notifier<MessageAlertStage> {
 
   @override
   MessageAlertStage build() {
+    final runtime = ref.watch(localStorageRuntimeProvider);
+    _generation = ref.watch(storageGenerationProvider);
+    late final StorageTeardownParticipant participant;
+    participant = StorageTeardownCallback((_) => _handleStorageTeardown());
+    runtime.addTeardownParticipant(participant);
     ref.onDispose(() {
       _closed = true;
-      unawaited(_stop());
+      _wantedUserId = null;
+      _wantedGeneration = null;
+      unawaited(
+        _stop().whenComplete(
+          () => runtime.removeTeardownParticipant(participant),
+        ),
+      );
     });
     ref.listen(
       authenticationControllerProvider,
-      (previous, next) => _enqueue(next),
+      (previous, next) => _enqueue(next, runtime),
       fireImmediately: true,
     );
     return MessageAlertStage.idle;
   }
 
-  void _enqueue(AuthenticationViewState view) {
+  Future<void> _handleStorageTeardown() async {
+    _wantedUserId = null;
+    _wantedGeneration = null;
+    _dirty = false;
+    await _stop();
+    final activeToken = _activeTransitionToken;
+    if (activeToken != null &&
+        !identical(Zone.current[_transitionZoneKey], activeToken)) {
+      await _transitions.catchError((Object _) {});
+    }
+  }
+
+  void _enqueue(
+    AuthenticationViewState view,
+    SecureLocalStorageRuntime runtime,
+  ) {
     final userId = _alertableUserId(view);
+    final generation = runtime.generation;
     _wantedUserId = userId;
-    _transitions = _transitions.then((_) => _apply(userId));
+    _wantedGeneration = userId == null ? null : generation;
+    _transitions = _transitions.then((_) {
+      final token = Object();
+      _activeTransitionToken = token;
+      return runZoned(
+        () => _apply(userId, generation, runtime),
+        zoneValues: <Object?, Object?>{_transitionZoneKey: token},
+      ).whenComplete(() {
+        if (identical(_activeTransitionToken, token)) {
+          _activeTransitionToken = null;
+        }
+      });
+    });
   }
 
   /// Alerts belong to a device-bound full session and stop the moment a
@@ -135,7 +183,11 @@ final class MessageAlertController extends Notifier<MessageAlertStage> {
     };
   }
 
-  Future<void> _apply(String? userId) async {
+  Future<void> _apply(
+    String? userId,
+    int generation,
+    SecureLocalStorageRuntime runtime,
+  ) async {
     if (_closed) {
       return;
     }
@@ -143,17 +195,30 @@ final class MessageAlertController extends Notifier<MessageAlertStage> {
       await _stop();
       return;
     }
-    if (_reconciler != null && _startedUserId == userId) {
+    if (runtime.generation != _generation || runtime.generation != generation) {
+      await _stop();
+      return;
+    }
+    if (_reconciler != null &&
+        _startedUserId == userId &&
+        _startedGeneration == generation) {
       return;
     }
     await _stop();
-    await _start(userId);
+    await _start(userId, generation, runtime);
   }
 
-  Future<void> _start(String userId) async {
+  Future<void> _start(
+    String userId,
+    int generation,
+    SecureLocalStorageRuntime runtime,
+  ) async {
     try {
       final database = await ref.read(localDatabaseProvider.future);
-      if (_closed || _wantedUserId != userId) {
+      if (_closed ||
+          _wantedUserId != userId ||
+          _wantedGeneration != generation ||
+          runtime.generation != generation) {
         return;
       }
       final store = DriftMessageAlertStore(database);
@@ -167,54 +232,91 @@ final class MessageAlertController extends Notifier<MessageAlertStage> {
         clock: ref.read(timeSourceProvider),
       );
       _startedUserId = userId;
+      _startedGeneration = generation;
       _signals
-        ..add(store.changes.listen((_) => _schedule()))
-        ..add(visible.changes.listen((_) => _schedule()));
+        ..add(store.changes.listen((_) => _schedule(generation, runtime)))
+        ..add(visible.changes.listen((_) => _schedule(generation, runtime)));
       _setStage(MessageAlertStage.reconciling);
-      _schedule();
+      _schedule(generation, runtime);
     } on Object {
       // Storage is unavailable. Durable state is untouched, no marker is spent,
       // and the next session that composes successfully alerts for whatever is
       // still unread and unalerted.
       await _stop();
-      _setStage(MessageAlertStage.unavailable);
+      _setStage(
+        _wantedUserId == userId
+            ? MessageAlertStage.unavailable
+            : MessageAlertStage.idle,
+      );
     }
   }
 
-  Future<void> _stop() async {
+  Future<void> _stop() {
+    final running = _activeStop;
+    if (running != null) {
+      return running;
+    }
     final signals = List<StreamSubscription<Object?>>.of(_signals);
     _signals.clear();
     _reconciler = null;
     _startedUserId = null;
+    _startedGeneration = null;
     _dirty = false;
-    for (final signal in signals) {
-      await signal.cancel();
-    }
-    _setStage(MessageAlertStage.idle);
+    final run = () async {
+      for (final signal in signals) {
+        await signal.cancel();
+      }
+      _setStage(MessageAlertStage.idle);
+    }();
+    _activeStop = run;
+    return run.whenComplete(() {
+      if (identical(_activeStop, run)) {
+        _activeStop = null;
+      }
+    });
   }
 
   /// Coalesces bursts. A drain commits envelopes one at a time, so a single
   /// arrival wave produces many signals; running one pass at a time behind a
   /// dirty flag collapses them, and a pass that spends every fresh marker
   /// leaves the follow-up pass with nothing left to alert about.
-  void _schedule() {
+  void _schedule(int generation, SecureLocalStorageRuntime runtime) {
     if (_running) {
       _dirty = true;
       return;
     }
     _running = true;
-    _transitions = _transitions.then((_) => _drain());
+    _transitions = _transitions.then((_) {
+      final token = Object();
+      _activeTransitionToken = token;
+      return runZoned(
+        () => _drain(generation, runtime),
+        zoneValues: <Object?, Object?>{_transitionZoneKey: token},
+      ).whenComplete(() {
+        if (identical(_activeTransitionToken, token)) {
+          _activeTransitionToken = null;
+        }
+      });
+    });
   }
 
-  Future<void> _drain() async {
+  Future<void> _drain(int generation, SecureLocalStorageRuntime runtime) async {
     try {
       do {
         _dirty = false;
         final reconciler = _reconciler;
-        if (reconciler == null || _closed) {
+        if (reconciler == null ||
+            _closed ||
+            _startedGeneration != generation ||
+            runtime.generation != generation) {
           return;
         }
         final outcome = await reconciler.call(alertPosted: _alertPosted);
+        if (_closed ||
+            _startedGeneration != generation ||
+            runtime.generation != generation) {
+          return;
+        }
         lastOutcome = outcome;
         if (outcome.shown) {
           _alertPosted = true;

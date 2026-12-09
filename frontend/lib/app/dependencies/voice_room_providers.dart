@@ -171,23 +171,35 @@ final roomSessionStarterProvider =
 /// The room use cases for the signed-in account on this device.
 final roomUseCasesProvider = FutureProvider<RoomUseCases>((ref) async {
   final userId = ref.watch(
-    authenticationControllerProvider.select((state) => state.userId),
+    authenticationControllerProvider.select(
+      (state) => state.isTearingDown ? null : state.userId,
+    ),
   );
   if (userId == null) {
     throw StateError('room use cases need a signed-in account');
   }
+  final runtime = ref.watch(localStorageRuntimeProvider);
+  final generation = ref.watch(storageGenerationProvider);
+  void requireSession() {
+    if (!ref.mounted || runtime.generation != generation) {
+      throw StateError('Room session ended.');
+    }
+  }
+
   final deviceId = await ref.watch(currentMessagingDeviceIdProvider.future);
   final scope = (userId: userId, deviceId: deviceId);
   final repository = await ref.watch(roomRepositoryProvider.future);
   final crypto = await ref.watch(roomControlCryptoProvider(scope).future);
   final clock = ref.watch(timeSourceProvider);
   final identity = NativeRoomIdentity(ref.watch(applicationProtocolProvider));
-  final container = ref.container;
   Future<void> grantAddedMembers(Iterable<String> userIds) async {
-    final distribution = await container.read(
+    requireSession();
+    final distribution = await ref.read(
       durableProfileKeyDistributionProvider(scope).future,
     );
+    requireSession();
     for (final peerId in userIds) {
+      requireSession();
       await distribution.grantCurrentKeyToPeerIfEligible(peerId);
     }
   }

@@ -1,17 +1,26 @@
+import 'dart:async';
+
 import 'package:communication_platform/app/dependencies/networking_foundation.dart';
 import 'package:communication_platform/core/application/ports/enrollment_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/features/authentication/application/authentication_use_cases.dart';
+import 'package:communication_platform/features/authentication/application/ports/authentication_ports.dart';
 import 'package:communication_platform/features/authentication/infrastructure/coordinated_authentication_session.dart';
 import 'package:communication_platform/features/authentication/infrastructure/dio_account_authentication_repository.dart';
 import 'package:communication_platform/features/authentication/infrastructure/secure_session_token_adapter.dart';
 import 'package:communication_platform/features/devices/application/device_enrollment_coordinator.dart';
+import 'package:communication_platform/features/devices/application/ports/linked_device_ports.dart';
 import 'package:communication_platform/features/devices/infrastructure/dio_device_enrollment_repository.dart';
 import 'package:communication_platform/features/devices/infrastructure/drift_enrollment_journal_store.dart';
+import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
+import 'package:communication_platform/features/networking/application/ports/token_ports.dart';
+import 'package:communication_platform/features/networking/domain/session_tokens.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
 import 'package:communication_platform/features/networking/infrastructure/diagnostics/network_diagnostics.dart';
+import 'package:communication_platform/features/networking/infrastructure/realtime/socket_connector.dart';
 import 'package:communication_platform/features/networking/infrastructure/tls/transport_security_native.dart';
+import 'package:dio/dio.dart';
 
 /// The application's authenticated composition root.
 ///
@@ -26,6 +35,8 @@ final class AuthenticationAssembly {
     required this.lifecycle,
     required this.enrollment,
     required this.networking,
+    required this.selfRevocationCleanup,
+    required this.onClose,
   });
 
   factory AuthenticationAssembly.create({
@@ -33,20 +44,27 @@ final class AuthenticationAssembly {
     required SecureLocalStorageRuntime localStorage,
     required TimeSource timeSource,
     required EnrollmentCryptoPort enrollmentCrypto,
+    Dio? dio,
+    SocketConnector? socketConnector,
     TransportSecurity transportSecurity =
         const TransportSecurity.platformDefault(),
     NetworkDiagnostics diagnostics = const NoopNetworkDiagnostics(),
   }) {
     final lifecycle = AuthenticationLifecycleBus();
     final tokenStore = SecureSessionTokenAdapter(localStorage);
-    final networking = NetworkingFoundation.create(
-      serverOrigin: serverOrigin,
-      tokenStore: tokenStore,
-      terminationHandler: LocalAuthenticationTerminationHandler(
+    final terminationHandler = _TrackedTerminationHandler(
+      LocalAuthenticationTerminationHandler(
         runtime: localStorage,
         lifecycle: lifecycle,
       ),
+    );
+    final networking = NetworkingFoundation.create(
+      serverOrigin: serverOrigin,
+      tokenStore: tokenStore,
+      terminationHandler: terminationHandler,
       timeSource: timeSource,
+      dio: dio,
+      socketConnector: socketConnector,
       transportSecurity: transportSecurity,
       diagnostics: diagnostics,
     );
@@ -57,6 +75,35 @@ final class AuthenticationAssembly {
       runtime: localStorage,
       lifecycle: lifecycle,
     );
+    var closed = false;
+    Future<void> notifyUnexpectedWipe() async {
+      try {
+        await localStorage.awaitPendingOperations();
+      } on Object {
+        // Inspect cleanup status below.
+      }
+      if (closed) {
+        return;
+      }
+      lifecycle.emit(
+        AuthenticationTermination.revoked,
+        localCleanupFailed: localStorage.isCleanupIncomplete,
+      );
+    }
+
+    final storageEvents = localStorage.lifecycleEvents.listen((event) {
+      if (event is StorageGenerationRevoked) {
+        tokenStore.clearMemory();
+        networking.tokenCoordinator.invalidateSession();
+        if (!closed &&
+            event.reason != null &&
+            event.previousOwner != null &&
+            !terminationHandler.isTerminating &&
+            !session.isAcceptingOrDiscarding) {
+          unawaited(notifyUnexpectedWipe());
+        }
+      }
+    });
     final enrollmentStore = DriftEnrollmentJournalStore(
       runtime: localStorage,
       tokens: tokenStore,
@@ -72,6 +119,12 @@ final class AuthenticationAssembly {
       lifecycle: lifecycle,
       enrollment: enrollment,
       networking: networking,
+      selfRevocationCleanup: _SessionSelfRevocationCleanup(session),
+      onClose: () async {
+        closed = true;
+        await storageEvents.cancel();
+        await lifecycle.close();
+      },
       useCases: AuthenticationUseCases(
         register: RegisterAccount(
           repository,
@@ -91,8 +144,51 @@ final class AuthenticationAssembly {
   final AuthenticationLifecycleBus lifecycle;
   final DeviceEnrollmentCoordinator enrollment;
   final NetworkingFoundation networking;
+  final SelfRevocationCleanupPort selfRevocationCleanup;
 
   DioRestClient get restClient => networking.restClient;
 
-  Future<void> close() => lifecycle.close();
+  final Future<void> Function() onClose;
+
+  Future<void> close() => onClose();
+}
+
+final class _SessionSelfRevocationCleanup implements SelfRevocationCleanupPort {
+  const _SessionSelfRevocationCleanup(this.session);
+
+  final CoordinatedAuthenticationSession session;
+
+  @override
+  Future<void> cleanupAfterSelfRevocation() =>
+      session.cleanupAfterSelfRevocation();
+}
+
+final class _TrackedTerminationHandler
+    implements SessionCleanupFailureAwareTerminationHandler {
+  _TrackedTerminationHandler(this._delegate);
+
+  final LocalAuthenticationTerminationHandler _delegate;
+  int _activeTerminations = 0;
+
+  bool get isTerminating => _activeTerminations > 0;
+
+  @override
+  Future<void> terminate(SessionTerminationReason reason) =>
+      terminateWithStatus(reason, localCleanupFailed: false);
+
+  @override
+  Future<void> terminateWithStatus(
+    SessionTerminationReason reason, {
+    required bool localCleanupFailed,
+  }) async {
+    _activeTerminations += 1;
+    try {
+      await _delegate.terminateWithStatus(
+        reason,
+        localCleanupFailed: localCleanupFailed,
+      );
+    } finally {
+      _activeTerminations -= 1;
+    }
+  }
 }

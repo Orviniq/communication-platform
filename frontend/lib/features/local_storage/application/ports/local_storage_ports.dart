@@ -48,3 +48,14 @@ abstract interface class StorageWipeJournal implements Port {
 abstract interface class StorageTeardownParticipant {
   Future<void> onBeforeStorageTeardown(LocalWipeReason? reason);
 }
+
+/// Adapts a tear-down callback into a registered [StorageTeardownParticipant].
+final class StorageTeardownCallback implements StorageTeardownParticipant {
+  const StorageTeardownCallback(this._callback);
+
+  final Future<void> Function(LocalWipeReason? reason) _callback;
+
+  @override
+  Future<void> onBeforeStorageTeardown(LocalWipeReason? reason) =>
+      _callback(reason);
+}

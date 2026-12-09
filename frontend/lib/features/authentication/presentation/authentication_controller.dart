@@ -112,7 +112,49 @@ final authenticationControllerProvider =
       AuthenticationController.new,
     );
 
-final class AuthenticationController extends Notifier<AuthenticationViewState> {
+/// An account scope follows the application-owned authentication controller.
+final class SessionAuthenticationController extends AuthenticationController {
+  SessionAuthenticationController(this.authority);
+  final ProviderContainer authority;
+
+  AuthenticationController get _controller =>
+      authority.read(authenticationControllerProvider.notifier);
+
+  @override
+  AuthenticationViewState build() {
+    final subscription = authority.listen(
+      authenticationControllerProvider,
+      (_, next) => state = next,
+    );
+    ref.onDispose(subscription.close);
+    return subscription.read();
+  }
+
+  @override
+  Future<void> enterSignedOut({String? rememberedUsername}) =>
+      _controller.enterSignedOut(rememberedUsername: rememberedUsername);
+  @override
+  Future<void> restore() => _controller.restore();
+  @override
+  Future<bool> register({required String username, required String password}) =>
+      _controller.register(username: username, password: password);
+  @override
+  Future<bool> login({required String username, required String password}) =>
+      _controller.login(username: username, password: password);
+  @override
+  void returnToLogin() => _controller.returnToLogin();
+  @override
+  Future<void> logout() => _controller.logout();
+  @override
+  Future<void> retryLocalCleanup() => _controller.retryLocalCleanup();
+  @override
+  Future<AccountErasureOutcome?> erase({required String password}) =>
+      _controller.erase(password: password);
+  @override
+  void secureSetupCompleted() => _controller.secureSetupCompleted();
+}
+
+base class AuthenticationController extends Notifier<AuthenticationViewState> {
   StreamSubscription<AuthenticationTerminationEvent>? _terminationSubscription;
   bool _restorationStarted = false;
   bool _terminatedDuringLogout = false;

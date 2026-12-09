@@ -13,15 +13,40 @@ final localStorageRuntimeProvider = Provider<SecureLocalStorageRuntime>((ref) {
   return runtime;
 });
 
+final storageGenerationProvider = NotifierProvider<StorageGeneration, int>(
+  StorageGeneration.new,
+);
+
+final class StorageGeneration extends Notifier<int> {
+  @override
+  int build() {
+    final runtime = ref.watch(localStorageRuntimeProvider);
+    final subscription = runtime.lifecycleEvents.listen((event) {
+      final nextGeneration = switch (event) {
+        StorageGenerationRevoked(:final generation) => generation,
+        StorageWipeCompleted(:final generation) => generation,
+        StorageHandlePublished(:final generation) => generation,
+      };
+      if (ref.mounted && nextGeneration != state) {
+        state = nextGeneration;
+      }
+    });
+    ref.onDispose(subscription.cancel);
+    return runtime.generation;
+  }
+}
+
 final localDatabaseProvider = FutureProvider<LocalDatabase>((ref) async {
   final runtime = ref.watch(localStorageRuntimeProvider);
-  final initialGeneration = runtime.generation;
+  final initialGeneration = ref.watch(storageGenerationProvider);
   final subscription = runtime.lifecycleEvents.listen((event) {
     final shouldInvalidate = switch (event) {
-      StorageWipeCompleted(:final generation) => generation > initialGeneration,
+      StorageWipeCompleted(:final generation) =>
+        generation != initialGeneration,
       StorageHandlePublished(:final generation) =>
         generation != initialGeneration,
-      StorageGenerationRevoked() => false,
+      StorageGenerationRevoked(:final generation) =>
+        generation != initialGeneration,
     };
     if (shouldInvalidate) {
       ref.invalidateSelf();
@@ -29,11 +54,21 @@ final localDatabaseProvider = FutureProvider<LocalDatabase>((ref) async {
   });
   ref.onDispose(subscription.cancel);
   final result = await runtime.open();
+  if (runtime.generation != initialGeneration) {
+    throw const LocalStorageProjectionException(
+      CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+    );
+  }
   return result.fold(
     onSuccess: (database) => database,
     onFailure: (failure) => throw LocalStorageProjectionException(failure),
   );
 });
+
+/// Device preferences may be read before authentication establishes an owner.
+final devicePreferenceDatabaseProvider = FutureProvider<LocalDatabase>(
+  (ref) => ref.watch(localDatabaseProvider.future),
+);
 
 final conversationProjectionRepositoryProvider =
     FutureProvider<ConversationProjectionRepository>((ref) async {

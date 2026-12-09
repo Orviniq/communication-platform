@@ -1,10 +1,16 @@
 import 'dart:async';
 
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
+import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
+import 'package:communication_platform/core/result/failure.dart';
+import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
 import 'package:communication_platform/features/server_config/application/ports/server_config_ports.dart';
 import 'package:communication_platform/features/server_config/application/read_published_configuration.dart';
+import 'package:communication_platform/features/server_config/domain/server_config_model.dart';
 import 'package:communication_platform/features/server_config/infrastructure/dio_server_config_repository.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -51,8 +57,13 @@ final serverConfigControllerProvider =
     );
 
 final class ServerConfigController extends Notifier<ServerConfigStage> {
+  static final Object _transitionZoneKey = Object();
+
   Future<void> _transitions = Future<void>.value();
+  Object? _activeTransitionToken;
   String? _attemptedUserId;
+  String? _wantedUserId;
+  int _generation = 0;
   bool _closed = false;
 
   /// The transition queue, so a test can await the read instead of pumping for
@@ -62,17 +73,69 @@ final class ServerConfigController extends Notifier<ServerConfigStage> {
 
   @override
   ServerConfigStage build() {
-    ref.onDispose(() => _closed = true);
+    final runtime = ref.watch(localStorageRuntimeProvider);
+    _generation = ref.watch(storageGenerationProvider);
+    late final StorageTeardownParticipant participant;
+    participant = StorageTeardownCallback((_) => _handleStorageTeardown());
+    runtime.addTeardownParticipant(participant);
+    ref.onDispose(() {
+      _closed = true;
+      _wantedUserId = null;
+      _attemptedUserId = null;
+      final activeToken = _activeTransitionToken;
+      if (activeToken != null &&
+          !identical(Zone.current[_transitionZoneKey], activeToken)) {
+        unawaited(
+          _transitions
+              .catchError((Object _) {})
+              .whenComplete(
+                () => runtime.removeTeardownParticipant(participant),
+              ),
+        );
+      } else {
+        runtime.removeTeardownParticipant(participant);
+      }
+    });
     ref.listen(
       authenticationControllerProvider,
-      (previous, next) => _enqueue(next),
+      (previous, next) => _enqueue(next, runtime),
       fireImmediately: true,
     );
     return ServerConfigStage.idle;
   }
 
-  void _enqueue(AuthenticationViewState view) {
-    _transitions = _transitions.then((_) => _apply(_readableUserId(view)));
+  Future<void> _handleStorageTeardown() async {
+    _wantedUserId = null;
+    _attemptedUserId = null;
+    final activeToken = _activeTransitionToken;
+    if (activeToken != null &&
+        !identical(Zone.current[_transitionZoneKey], activeToken)) {
+      await _transitions.catchError((Object _) {});
+    }
+  }
+
+  void _enqueue(
+    AuthenticationViewState view,
+    SecureLocalStorageRuntime runtime,
+  ) {
+    final userId = _readableUserId(view);
+    final generation = runtime.generation;
+    _wantedUserId = userId;
+    if (userId == null) {
+      _attemptedUserId = null;
+    }
+    _transitions = _transitions.then((_) {
+      final token = Object();
+      _activeTransitionToken = token;
+      return runZoned(
+        () => _apply(userId, generation, runtime),
+        zoneValues: <Object?, Object?>{_transitionZoneKey: token},
+      ).whenComplete(() {
+        if (identical(_activeTransitionToken, token)) {
+          _activeTransitionToken = null;
+        }
+      });
+    });
   }
 
   /// The route takes a full-scope token, so a register-scope session cannot
@@ -88,21 +151,44 @@ final class ServerConfigController extends Notifier<ServerConfigStage> {
         : null;
   }
 
-  Future<void> _apply(String? userId) async {
-    if (_closed || userId == null || _attemptedUserId == userId) {
+  Future<void> _apply(
+    String? userId,
+    int generation,
+    SecureLocalStorageRuntime runtime,
+  ) async {
+    if (_closed) {
+      return;
+    }
+    if (userId == null) {
+      _attemptedUserId = null;
+      _setStage(ServerConfigStage.idle);
+      return;
+    }
+    if (runtime.generation != _generation ||
+        runtime.generation != generation ||
+        _wantedUserId != userId ||
+        _attemptedUserId == userId) {
       return;
     }
     _attemptedUserId = userId;
     _setStage(ServerConfigStage.reading);
+    bool isCurrent() =>
+        !_closed &&
+        _wantedUserId == userId &&
+        runtime.generation == _generation &&
+        runtime.generation == generation;
     try {
       final store = await ref.read(serverConfigStoreProvider.future);
-      if (_closed) {
+      if (!isCurrent()) {
         return;
       }
       final read = await ReadPublishedConfiguration(
         remote: ref.read(serverConfigReadPortProvider),
-        store: store,
+        store: _SessionServerConfigStore(store, isCurrent: isCurrent),
       ).refresh();
+      if (!isCurrent()) {
+        return;
+      }
       // A read that did not land leaves the previous answer in force, which is
       // what `watch` was already handing out. The honest report is that this
       // read did not land, not that the limits are wrong.
@@ -115,7 +201,9 @@ final class ServerConfigController extends Notifier<ServerConfigStage> {
       // Most plausibly protected storage: the database could not be opened, so
       // there is nowhere to keep an answer. Nothing durable is lost and the
       // client runs on its own constants.
-      _setStage(ServerConfigStage.unavailable);
+      _setStage(
+        isCurrent() ? ServerConfigStage.unavailable : ServerConfigStage.idle,
+      );
     }
   }
 
@@ -123,5 +211,30 @@ final class ServerConfigController extends Notifier<ServerConfigStage> {
     if (!_closed) {
       state = stage;
     }
+  }
+}
+
+final class _SessionServerConfigStore implements ServerConfigStore {
+  const _SessionServerConfigStore(this._delegate, {required this.isCurrent});
+
+  final ServerConfigStore _delegate;
+  final bool Function() isCurrent;
+
+  @override
+  Future<ServerConfig> read() => _delegate.read();
+
+  @override
+  Stream<ServerConfig> watch() => _delegate.watch();
+
+  @override
+  Future<Result<void>> write(ServerConfig config) {
+    if (!isCurrent()) {
+      return Future.value(
+        const Result.failure(
+          CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+        ),
+      );
+    }
+    return _delegate.write(config);
   }
 }

@@ -167,16 +167,12 @@ final class DeliveryOwnershipGate {
 
   final MethodChannel _channel;
 
-  /// How long an entry point waits before it gives up and starts anyway.
+  /// How long an entry point waits before failing closed when another owner
+  /// has not stood down.
   ///
-  /// Giving up is not fail-open by accident. Refusing to start would turn a
-  /// platform that stopped answering into an application that cannot be opened,
-  /// which is a permanent availability failure in place of an intermittent
-  /// correctness one. What makes starting anyway survivable is what two owners
-  /// can do to each other: hand one envelope to the ratchet twice, which fails
-  /// and is retried, and send one outbox batch twice, which recipients
-  /// deduplicate (ADR-050). The session is no part of it, because nothing
-  /// retires a token (ADR-083).
+  /// Letting startup continue past this timeout would allow the foreground to
+  /// unlock protected storage and read/refresh session credentials while a
+  /// deferred or sustained delivery engine is still running.
   final Duration deadline;
 
   Future<void> awaitExclusiveOwnership() async {
@@ -190,16 +186,9 @@ final class DeliveryOwnershipGate {
             const <String, Object?>{},
           )
           .timeout(deadline);
-    } on TimeoutException {
-      // The platform did not answer in time. Reported by no one: there is
-      // nothing the user could do about it and nothing that would be true
-      // about the next launch.
     } on MissingPluginException {
       // No implementation behind the channel, so nothing schedules a catch-up
       // and there is no second owner to wait for.
-    } on PlatformException {
-      // Same conclusion: the thing that could not answer is also the thing that
-      // would have started the other owner.
     }
   }
 }

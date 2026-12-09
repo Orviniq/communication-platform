@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_call_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_providers.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
 import 'package:communication_platform/features/voice/application/ports/voice_call_platform_ports.dart';
 import 'package:communication_platform/features/voice/application/voice_call_controller.dart';
 import 'package:communication_platform/features/voice/application/voice_call_service_guard.dart';
@@ -91,6 +93,7 @@ final voiceCallControllerProvider =
       ref,
       scope,
     ) async {
+      final runtime = ref.watch(localStorageRuntimeProvider);
       final engine = await ref.watch(voiceCallEngineProvider(scope).future);
       final service = await ref.watch(voiceCallServiceProvider(scope).future);
       final controller = VoiceCallController(
@@ -99,6 +102,10 @@ final voiceCallControllerProvider =
         service: service,
         availability: ref.watch(relayCredentialServiceProvider),
       );
+      final teardownParticipant = StorageTeardownCallback(
+        (_) => controller.dispose(),
+      );
+      runtime.addTeardownParticipant(teardownParticipant);
       final mirror = ref.read(voiceCallMirrorProvider.notifier);
       final following = engine.states.listen(mirror.follow);
       ref.listen(voiceSessionActiveProvider(scope), (_, active) {
@@ -107,6 +114,7 @@ final voiceCallControllerProvider =
         }
       });
       ref.onDispose(() {
+        runtime.removeTeardownParticipant(teardownParticipant);
         unawaited(following.cancel());
         unawaited(controller.dispose());
       });

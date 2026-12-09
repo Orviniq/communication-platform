@@ -35,7 +35,8 @@ final class DioRestClient {
         const TransportSecurity.platformDefault(),
     NetworkDiagnostics diagnostics = const NoopNetworkDiagnostics(),
     RetryScheduler retryScheduler = const TimerRetryScheduler(),
-  }) : _diagnostics = diagnostics,
+  }) : _boundGeneration = null,
+       _diagnostics = diagnostics,
        _retryScheduler = retryScheduler,
        _transportSecurity = transportSecurity,
        _dio =
@@ -68,24 +69,48 @@ final class DioRestClient {
     _dio.options.validateStatus = (_) => true;
   }
 
+  DioRestClient._forSession(DioRestClient root)
+    : _dio = root._dio,
+      _diagnostics = root._diagnostics,
+      _retryScheduler = root._retryScheduler,
+      _transportSecurity = root._transportSecurity,
+      _tokenCoordinator = root._tokenCoordinator,
+      _readGeneration = root._readGeneration,
+      _boundGeneration = root._readGeneration?.call();
+
   final Dio _dio;
   final TransportSecurity _transportSecurity;
   final NetworkDiagnostics _diagnostics;
   final RetryScheduler _retryScheduler;
   AccessTokenCoordinator? _tokenCoordinator;
+  int Function()? _readGeneration;
+  final int? _boundGeneration;
+
+  /// Reuses the provisioned transport with the authority of this session only.
+  DioRestClient forSession() => DioRestClient._forSession(this);
 
   /// Binds the one coordinator owned by the application dependency scope.
-  void bindTokenCoordinator(AccessTokenCoordinator coordinator) {
+  void bindTokenCoordinator(
+    AccessTokenCoordinator coordinator, {
+    int Function()? readGeneration,
+  }) {
     if (_tokenCoordinator != null) {
       throw StateError('A token coordinator is already bound.');
     }
     _tokenCoordinator = coordinator;
+    _readGeneration = readGeneration;
   }
 
   Future<Result<T>> send<T>(
     ApiRequest<T> request, {
     CancellationSignal? cancellation,
   }) async {
+    final generation = _boundGeneration ?? _readGeneration?.call();
+    bool isCurrent() => generation == _readGeneration?.call();
+    const interrupted = CancellationFailure(
+      CancellationFailureKind.lifecycleInterrupted,
+    );
+    if (!isCurrent()) return const Result.failure(interrupted);
     if (cancellation?.isCancelled ?? false) {
       return const Result.failure(
         CancellationFailure(CancellationFailureKind.requestedByUser),
@@ -105,6 +130,7 @@ final class DioRestClient {
       accessToken = request.capturedAccessToken;
     } else if (request.authentication != AuthenticationRequirement.none) {
       final tokenResult = await _requiredAccessToken(request.authentication);
+      if (!isCurrent()) return const Result.failure(interrupted);
       switch (tokenResult) {
         case FailureResult(failure: final failure):
           return Result.failure(failure);
@@ -117,6 +143,7 @@ final class DioRestClient {
     var authenticatedRetryUsed = false;
     var attempt = 0;
     while (true) {
+      if (!isCurrent()) return const Result.failure(interrupted);
       attempt += 1;
       final started = DateTime.now();
       final response = await _attempt(
@@ -124,7 +151,9 @@ final class DioRestClient {
         encodedBody,
         accessToken,
         cancellation,
+        isCurrent: isCurrent,
       );
+      if (!isCurrent()) return const Result.failure(interrupted);
       final elapsed = DateTime.now().difference(started);
 
       switch (response) {
@@ -136,6 +165,7 @@ final class DioRestClient {
           if (canRetry) {
             transportRetryUsed = true;
             await _retryScheduler.wait(const Duration(milliseconds: 100));
+            if (!isCurrent()) return const Result.failure(interrupted);
             continue;
           }
           _record(
@@ -163,6 +193,7 @@ final class DioRestClient {
             } else if (!authenticatedRetryUsed) {
               final recovery = await _tokenCoordinator!
                   .recoverAfterUnauthorized(accessToken);
+              if (!isCurrent()) return const Result.failure(interrupted);
               if (request.canReplay) {
                 if (recovery case Success(value: final token)) {
                   authenticatedRetryUsed = true;
@@ -179,6 +210,7 @@ final class DioRestClient {
               !_isStandingRefusal(wireResponse)) {
             transportRetryUsed = true;
             await _retryScheduler.wait(const Duration(milliseconds: 100));
+            if (!isCurrent()) return const Result.failure(interrupted);
             continue;
           }
 
@@ -255,8 +287,9 @@ final class DioRestClient {
     ApiRequest<T> request,
     Uint8List body,
     String? accessToken,
-    CancellationSignal? cancellation,
-  ) async {
+    CancellationSignal? cancellation, {
+    required bool Function() isCurrent,
+  }) async {
     final cancelToken = CancelToken();
     final attemptCancellation = CancellationSignal();
     var timedOut = false;
@@ -367,7 +400,8 @@ final class DioRestClient {
       final failure = timedOut && error.type == DioExceptionType.cancel
           ? const TransportFailure(TransportFailureKind.timeout)
           : _mapDioFailure(error);
-      if (bodyDispatched &&
+      if (isCurrent() &&
+          bodyDispatched &&
           !responseAvailable &&
           error.response == null &&
           _isRetryableTransportFailure(failure)) {
