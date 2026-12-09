@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:communication_platform/app/app.dart';
@@ -8,6 +9,10 @@ import 'package:communication_platform/app/dependencies/local_storage_providers.
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_room_providers.dart';
+import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
+import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/authentication/domain/authentication_model.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/safety_number_page.dart';
@@ -17,6 +22,8 @@ import 'package:communication_platform/features/messaging/domain/conversation_mo
 import 'package:communication_platform/features/messaging/presentation/chat_list_row.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
+import 'package:drift/drift.dart' show Value;
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -646,6 +653,208 @@ void main() {
       );
     }
   });
+
+  group('mixed-subject database Chats banner isolation', () {
+    testWidgets(
+      'real peerVerificationClaimsProvider renders only the active subject banner and never leaks foreign subject claims',
+      (tester) async {
+        const subjectA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+        const subjectB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+        const deviceB = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+        const peerForA = '11111111-1111-1111-1111-111111111111';
+        const peerForB = '22222222-2222-2222-2222-222222222222';
+        final masterA = Uint8List(32)..[0] = 0xa1;
+        final masterB = Uint8List(32)..[0] = 0xb1;
+        final sigA = Uint8List(64)..[0] = 0xa2;
+        final sigB = Uint8List(64)..[0] = 0xb2;
+
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = _narrow;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final db = LocalDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+
+        // Seed active owner/session/identity for subjectB.
+        await db
+            .into(db.accountSessions)
+            .insert(
+              AccountSessionsCompanion.insert(
+                singletonId: const Value(1),
+                userIdCiphertext: Uint8List.fromList(utf8.encode(subjectB)),
+                deviceIdCiphertext: Value(
+                  Uint8List.fromList(utf8.encode(deviceB)),
+                ),
+                scope: 1,
+                tokenMetadataCiphertext: Uint8List(0),
+                serverProfileCiphertext: Uint8List.fromList(
+                  utf8.encode('bob_owner'),
+                ),
+              ),
+            );
+        final pkgB = BytesBuilder(copy: false)
+          ..add('CPIDV001'.codeUnits)
+          ..addByte(0)
+          ..add(protocolUuidBytes(subjectB))
+          ..add(masterB)
+          ..add(List<int>.filled(32, 0x21))
+          ..add(List<int>.filled(32, 0x22))
+          ..add(List<int>.filled(64, 0x23))
+          ..add([0, 0])
+          ..add([0, 0, 0, 0])
+          ..add(List<int>.filled(96, 0x24));
+        await db
+            .into(db.secureSecrets)
+            .insert(
+              SecureSecretsCompanion.insert(
+                secretId: 'account-cross-signing-state-v1',
+                kind: 1,
+                wrappedCiphertextOrOpaqueHandle: pkgB.toBytes(),
+                formatVersion: 1,
+              ),
+            );
+
+        // Seed both peer contacts and a mixed-subject claim table containing claims for BOTH A and B.
+        for (final entry in const [
+          (peerForA, 'peer_from_a'),
+          (peerForB, 'peer_from_b'),
+        ]) {
+          await db
+              .into(db.users)
+              .insert(
+                UsersCompanion.insert(
+                  userId: entry.$1,
+                  activated: true,
+                  directoryEntryCiphertext: Uint8List(0),
+                  localState: 0,
+                ),
+              );
+          await db
+              .into(db.contactEntries)
+              .insert(
+                ContactEntriesCompanion.insert(
+                  userId: entry.$1,
+                  revision: 1,
+                  authorDeviceId: deviceB,
+                  state: 1,
+                  username: Value(entry.$2),
+                ),
+              );
+        }
+        final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+        await db
+            .into(db.peerVerificationClaims)
+            .insert(
+              PeerVerificationClaimsCompanion.insert(
+                subjectUserId: subjectA,
+                peerUserId: peerForA,
+                signerUserId: peerForA,
+                subjectMasterPublic: masterA,
+                signature: sigA,
+                rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+                  MasterVerificationNoticeRecord(
+                    signerUserId: protocolUuidBytes(peerForA),
+                    subjectUserId: protocolUuidBytes(subjectA),
+                    subjectMasterPublic: masterA,
+                    signature: sigA,
+                    replyRequested: false,
+                  ),
+                ),
+                replyRequested: false,
+                receivedAtMs: nowMs,
+                fromSnapshot: const Value(false),
+              ),
+            );
+        await db
+            .into(db.peerVerificationClaims)
+            .insert(
+              PeerVerificationClaimsCompanion.insert(
+                subjectUserId: subjectB,
+                peerUserId: peerForB,
+                signerUserId: peerForB,
+                subjectMasterPublic: masterB,
+                signature: sigB,
+                rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+                  MasterVerificationNoticeRecord(
+                    signerUserId: protocolUuidBytes(peerForB),
+                    subjectUserId: protocolUuidBytes(subjectB),
+                    subjectMasterPublic: masterB,
+                    signature: sigB,
+                    replyRequested: false,
+                  ),
+                ),
+                replyRequested: false,
+                receivedAtMs: nowMs,
+                fromSnapshot: const Value(false),
+              ),
+            );
+
+        final harness = AuthenticationHarness(
+          loginResult: Result.success(
+            AccountSessionGrant(
+              accessToken: 'full-b',
+              accessExpiresAt: DateTime.utc(2026, 12, 31),
+              accessLifetime: const Duration(minutes: 10),
+              userId: subjectB,
+              scope: AccountSessionScope.full,
+            ),
+          ),
+        );
+        addTearDown(harness.close);
+
+        final container = ProviderContainer(
+          overrides: [
+            authenticationUseCasesProvider.overrideWithValue(harness.useCases),
+            localDatabaseProvider.overrideWith(
+              (ref) => Future<LocalDatabase>.value(db),
+            ),
+            conversationSummariesProvider.overrideWith(
+              (ref, userId) => Stream.value(const <ConversationSummary>[]),
+            ),
+            heldSendersProvider.overrideWith(
+              (ref) => Stream.value(const <HeldSender>[]),
+            ),
+            voiceRoomsProvider.overrideWith((ref) => Stream.value(const [])),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final signedIn = await container
+            .read(authenticationControllerProvider.notifier)
+            .login(username: 'bob_owner', password: 'correct horse battery');
+        expect(signedIn, isTrue);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const CommunicationPlatformApp(
+              environment: AppEnvironment.production,
+              locale: Locale('en'),
+              themeMode: ThemeMode.light,
+            ),
+          ),
+        );
+        await _settle(tester);
+
+        expect(
+          container
+              .read(peerVerificationClaimsProvider)
+              .value
+              ?.map((c) => (c.subjectUserId, c.peerUserId)),
+          [(subjectB, peerForB)],
+        );
+        expect(
+          find.text(
+            '@peer_from_b says they verified you. Verify them to start messaging.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('peer_from_a'), findsNothing);
+        expect(find.byType(ChatHeldSenderRow), findsOneWidget);
+      },
+    );
+  });
 }
 
 Duration _minutes(int count) => Duration(minutes: count);
@@ -793,9 +1002,11 @@ Future<void> _settle(WidgetTester tester) async {
 
 PeerVerificationClaim _claim(
   String peerUserId, {
+  String subjectUserId = userId,
   required int receivedAtMs,
   bool fromSnapshot = false,
 }) => PeerVerificationClaim(
+  subjectUserId: subjectUserId,
   peerUserId: peerUserId,
   signerUserId: peerUserId,
   subjectMasterPublic: Uint8List(32),

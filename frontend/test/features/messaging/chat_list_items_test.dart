@@ -286,9 +286,11 @@ ConversationSummary _summary(
 
 PeerVerificationClaim _claim(
   String peerUserId, {
+  String subjectUserId = 'own-id',
   required int receivedAtMs,
   bool fromSnapshot = false,
 }) => PeerVerificationClaim(
+  subjectUserId: subjectUserId,
   peerUserId: peerUserId,
   signerUserId: peerUserId,
   subjectMasterPublic: Uint8List(32),

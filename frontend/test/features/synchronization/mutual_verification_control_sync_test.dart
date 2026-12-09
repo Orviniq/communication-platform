@@ -186,6 +186,7 @@ void main() {
       );
       await contacts.storeVerificationClaim(
         PeerVerificationClaim(
+          subjectUserId: localUserId,
           peerUserId: verifiedPeer,
           signerUserId: verifiedPeer,
           subjectMasterPublic: ownMaster,
@@ -199,13 +200,23 @@ void main() {
         ),
       );
       // Unauthenticated claim must NEVER be forwarded in §3.5 snapshot.
+      final unverifiedSig = _fill(0x55, 64);
       await contacts.storeVerificationClaim(
         PeerVerificationClaim(
+          subjectUserId: localUserId,
           peerUserId: unverifiedPeer,
           signerUserId: unverifiedPeer,
           subjectMasterPublic: ownMaster,
-          signature: _fill(0x55, 64),
-          rawNoticeBytes: Uint8List(140)..[0] = 0x55,
+          signature: unverifiedSig,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(unverifiedPeer),
+              subjectUserId: protocolUuidBytes(localUserId),
+              subjectMasterPublic: ownMaster,
+              signature: unverifiedSig,
+              replyRequested: true,
+            ),
+          ),
           replyRequested: true,
           receivedAtMs: 1001,
         ),
@@ -751,6 +762,169 @@ void main() {
       expect(await contacts.readCarriedOverConfirmation(peerUserId), isNotNull);
       expect(await contacts.readCarriedOverConfirmation(uuid(77)), isNull);
     });
+
+    test(
+      'subject-bound intake refuses foreign-subject notices and revoked exporter omits claims',
+      () async {
+        final otherSubjectId = uuid(88);
+        await device.holdSession(
+          peerUserId: localUserId,
+          peerDeviceId: uuid(9),
+          sessionId: _fill(0x10, 16),
+        );
+        await device.holdSession(
+          peerUserId: peerUserId,
+          peerDeviceId: peerDeviceId,
+          sessionId: _fill(0x20, 16),
+        );
+
+        // Same peer sends valid notice for A (localUserId) AND valid notice for B (otherSubjectId).
+        final noticeForB = MasterVerificationNoticeRecord(
+          signerUserId: protocolUuidBytes(peerUserId),
+          subjectUserId: protocolUuidBytes(otherSubjectId),
+          subjectMasterPublic: ownMaster,
+          signature: _sig(
+            protocolUuidBytes(peerUserId),
+            peerSigning,
+            protocolUuidBytes(otherSubjectId),
+            ownMaster,
+          ),
+          replyRequested: true,
+        );
+        expect(
+          await receiveControl(
+            senderDevice: peerDeviceId,
+            sessionByte: 0x20,
+            payload: noticeForB,
+          ),
+          isA<FailureResult<bool>>(),
+        );
+        expect(await contacts.readAllVerificationClaims(), isEmpty);
+
+        // Live notice for A is accepted and appears in A's claims.
+        final noticeForA = MasterVerificationNoticeRecord(
+          signerUserId: protocolUuidBytes(peerUserId),
+          subjectUserId: protocolUuidBytes(localUserId),
+          subjectMasterPublic: ownMaster,
+          signature: _sig(
+            protocolUuidBytes(peerUserId),
+            peerSigning,
+            protocolUuidBytes(localUserId),
+            ownMaster,
+          ),
+          replyRequested: true,
+        );
+        expect(
+          await receiveControl(
+            senderDevice: peerDeviceId,
+            sessionByte: 0x20,
+            payload: noticeForA,
+          ),
+          isA<Success<bool>>(),
+        );
+        final claims = await contacts.readAllVerificationClaims();
+        expect(claims, hasLength(1));
+        expect(claims.single.subjectUserId, localUserId);
+        expect(claims.single.peerUserId, peerUserId);
+
+        // Exporter running with mismatched userId OR revoked guard never exports A's claims.
+        final deviceControls = _TestDeviceControls();
+        final store = FakePairwiseStore()
+          ..contexts[uuid(3)] = context(primary: session(1, 3));
+        final devices = FakeLiveResolver({
+          localUserId: [live(1, 17), live(1, 3)],
+          otherSubjectId: [live(1, 3)],
+        });
+        await contacts.writeTrust(
+          _verifiedTrust(
+            peerUserId,
+            peerMaster: peerMaster,
+            peerSigning: peerSigning,
+            ownSigning: ownSigning,
+          ),
+        );
+        const transferIdMismatch = '000000000000000000000000000000ce';
+        const transferIdRevoked = '000000000000000000000000000000cf';
+        for (final tid in const [transferIdMismatch, transferIdRevoked]) {
+          await device.database
+              .into(device.database.historyTransfers)
+              .insert(
+                HistoryTransfersCompanion.insert(
+                  transferId: tid,
+                  manifestCiphertext: Uint8List(0),
+                  sourceDeviceId: Value(localDeviceId),
+                  targetDeviceId: Value(uuid(3)),
+                  direction: const Value(1),
+                  state: Value(HistoryTransferState.waitingForSource.index),
+                  sourceCompleteness: 0,
+                ),
+              );
+        }
+        var exportActive = true;
+        final mismatchedCoordinator = HistoryTransferCoordinator(
+          database: device.database,
+          applicationProtocol: SequentialEventIds(),
+          controlCrypto: deviceControls,
+          contactCrypto: controlCrypto,
+          identityCrypto: const _Crypto(),
+          fanout: PairwiseFanoutCoordinator(
+            store: store,
+            liveDevices: devices,
+            claims: FakeSelectiveClaims(devices),
+            crypto: FakeOutboundCrypto(),
+            clock: const FixedClock(),
+          ),
+          local: const _HistoryLocal(),
+          currentUserId: otherSubjectId,
+          currentDeviceId: localDeviceId,
+          ownershipGuard: ContactStoreOwnershipGuard(
+            expectedOwnerUserId: localUserId,
+            isActive: () => exportActive,
+          ),
+        );
+        await mismatchedCoordinator.sendNextBatch(
+          transferId: transferIdMismatch,
+          targetDeviceId: uuid(3),
+          batchIndex: 0,
+        );
+        final revokedCoordinator = HistoryTransferCoordinator(
+          database: device.database,
+          applicationProtocol: SequentialEventIds(),
+          controlCrypto: deviceControls,
+          contactCrypto: controlCrypto,
+          identityCrypto: const _Crypto(),
+          fanout: PairwiseFanoutCoordinator(
+            store: store,
+            liveDevices: devices,
+            claims: FakeSelectiveClaims(devices),
+            crypto: FakeOutboundCrypto(),
+            clock: const FixedClock(),
+          ),
+          local: const _HistoryLocal(),
+          currentUserId: localUserId,
+          currentDeviceId: localDeviceId,
+          ownershipGuard: ContactStoreOwnershipGuard(
+            expectedOwnerUserId: localUserId,
+            isActive: () => false,
+          ),
+        );
+        exportActive = false;
+        await revokedCoordinator.sendNextBatch(
+          transferId: transferIdRevoked,
+          targetDeviceId: uuid(3),
+          batchIndex: 0,
+        );
+        final exportedNotices = <MasterVerificationNoticeRecord>[
+          for (final send in store.commits)
+            if (controlCrypto.decoded[protocolBytesToHex(
+                  send.openedLocalPayload,
+                )]
+                case final MasterVerificationNoticeRecord record)
+              record,
+        ];
+        expect(exportedNotices, isEmpty);
+      },
+    );
   });
 }
 
@@ -868,6 +1042,11 @@ final class _TestDeviceControls implements DeviceControlCryptoPort {
       Uint8List.fromList([...'CPDCV001'.codeUnits, encoded.length]),
     );
   }
+
+  @override
+  Future<Result<DeviceControlEvent>> decodeDeviceControl(
+    Uint8List bytes,
+  ) async => Result.success(encoded[bytes[8] - 1]);
 
   @override
   Never noSuchMethod(Invocation invocation) => throw UnimplementedError();

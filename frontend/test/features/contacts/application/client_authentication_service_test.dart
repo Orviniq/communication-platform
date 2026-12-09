@@ -387,12 +387,22 @@ void main() {
         final ownMaster = Uint8List.fromList(
           IdentityKeyPackage.fromNative(_identityPackage()).masterPub,
         );
+        final withClaimSig = _bytes(64, 9);
         withClaim.local.claims[_peerUserId] = PeerVerificationClaim(
+          subjectUserId: _localUserId,
           peerUserId: _peerUserId,
           signerUserId: _peerUserId,
           subjectMasterPublic: ownMaster,
-          signature: _bytes(64, 9),
-          rawNoticeBytes: _bytes(140, 3),
+          signature: withClaimSig,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_peerUserId),
+              subjectUserId: protocolUuidBytes(_localUserId),
+              subjectMasterPublic: ownMaster,
+              signature: withClaimSig,
+              replyRequested: true,
+            ),
+          ),
           replyRequested: true,
           receivedAtMs: 1000,
           fromSnapshot: false,
@@ -489,12 +499,22 @@ void main() {
         final ownMaster = Uint8List.fromList(
           IdentityKeyPackage.fromNative(_identityPackage()).masterPub,
         );
+        final replyClaimSig = _bytes(64, 9);
         harness.local.claims[_peerUserId] = PeerVerificationClaim(
+          subjectUserId: _localUserId,
           peerUserId: _peerUserId,
           signerUserId: _peerUserId,
           subjectMasterPublic: ownMaster,
-          signature: _bytes(64, 9),
-          rawNoticeBytes: _bytes(140, 7),
+          signature: replyClaimSig,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_peerUserId),
+              subjectUserId: protocolUuidBytes(_localUserId),
+              subjectMasterPublic: ownMaster,
+              signature: replyClaimSig,
+              replyRequested: true,
+            ),
+          ),
           replyRequested: true,
           receivedAtMs: 2000,
           fromSnapshot: false,
@@ -1583,6 +1603,16 @@ final class _Local implements ContactLocalPort {
   }
 
   @override
+  Stream<PeerVerificationClaim?> watchVerificationClaim(String peerUserId) =>
+      Stream<PeerVerificationClaim?>.value(claims[peerUserId.toLowerCase()]);
+
+  @override
+  Stream<List<PeerVerificationClaim>> watchAllVerificationClaims() =>
+      Stream<List<PeerVerificationClaim>>.value(
+        claims.values.toList(growable: false),
+      );
+
+  @override
   Future<PeerVerificationClaim?> readVerificationClaim(
     String peerUserId,
   ) async => claims[peerUserId.toLowerCase()];
@@ -1602,6 +1632,7 @@ final class _Local implements ContactLocalPort {
       return;
     }
     claims[peerId] = PeerVerificationClaim(
+      subjectUserId: existing.subjectUserId,
       peerUserId: existing.peerUserId,
       signerUserId: existing.signerUserId,
       subjectMasterPublic: existing.subjectMasterPublic,

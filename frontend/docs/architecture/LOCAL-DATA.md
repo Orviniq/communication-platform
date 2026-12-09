@@ -5,7 +5,7 @@
 Drift is the durable source of truth. REST, WebSocket, user commands, crypto results, and
 background work may modify durable UI-visible state only through repositories that execute
 Drift transactions. Riverpod observes database queries and exposes immutable projections.
-The current database schema is [29](#schema-29). See [sync ownership](SYNC.md#composition-and-ownership)
+The current database schema is [30](#schema-30). See [sync ownership](SYNC.md#composition-and-ownership)
 for the activity and headless isolates that use this store.
 
 ## Storage classes
@@ -44,7 +44,7 @@ Names are conceptual; migrations may refine physical layout without changing own
 | `contact_entries` | User-owned contact register, keyed by peer user id. Stores a revision, author device UUID, saved or removed state and optional username. Removed entries carry no username |
 | `blocked_peers` | Independent blocking register, keyed by peer user id. Stores a revision, author device UUID and blocked flag |
 | `co_member_names` | Legacy username cache, keyed by peer user id, for unsaved peers who still share an active group or voice room |
-| `peer_verification_claims` | Latest signed verification notice (`CPCTV001` kind `3`) received from or forwarded for a peer, keyed by peer user id |
+| `peer_verification_claims` | Latest signed verification notice (`CPCTV001` kind `3`) received from or forwarded for a peer, keyed by `(subject_user_id, peer_user_id)` ([schema 30](#schema-30)) and validated against the active account identity and master public key |
 | `carried_over_confirmations` | Pre-upgrade mutual verification anchors (`CPCTV001` kind `6`) linking verified peer and own master keys, keyed by peer user id |
 | `peer_notice_states` | Per-peer UTC daily quota day and advisory `CPCTV001` kind `4` protocol version, keyed by peer user id |
 | `profile_keys` | Highest admitted 32-byte key and version per owner. The own key also tracks routes already queued for that version so a new contact or roster member can receive it after restart |
@@ -540,3 +540,7 @@ never leave the device. Each surface states its own scope.
 ### Schema 29
 
 The migration creates `profile_keys` and `own_profile_states` in the account database, and rebuilds `profiles` without a foreign key to `users` so authenticated co-member profiles can live independently of saved contact rows while clearing legacy unauthenticated rows. Both new tables start empty on upgrade, and existing logout/revocation wipes cover them. Reopening a database stamped back to version 28 preserves existing keys, the own head and rotation progress.
+
+### Schema 30
+
+Schema 30 binds `peer_verification_claims` to `(subject_user_id, peer_user_id)` with canonical lowercase UUID, key/signature/notice length (`32`/`64`/`140`), and `subject_user_id <> peer_user_id` check constraints. On upgrade from older schemas, the migration inspects `protected_store.ownership.v1`, `account_session`, and `account-cross-signing-state-v1` together with each stored `raw_notice_bytes` payload: rows whose canonical `CPCTV001` kind-3 bytes, `signer_user_id`, `subject_user_id`, `subject_master_public`, `signature`, and `reply_requested` flag match a non-conflicting active owner and current master public key are preserved under normalized lowercase UUIDs; invalid, stale-key, foreign-subject, or ambiguous-owner rows are discarded and recorded in `quarantine` (reason code `31`, empty `opaque_digest`) instead of backfilling an unknown subject from the current session. Runtime reads, reactive streams, projection joins, history exports, and Chats verification banners enforce the same active owner, local master key, and storage generation.

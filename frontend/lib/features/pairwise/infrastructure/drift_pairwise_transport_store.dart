@@ -51,6 +51,7 @@ final class DriftPairwiseTransportStore
     this.maximumConsumedPrekeyTombstones = 50000,
     this.maximumLocalApplications = 50000,
     this.maximumPendingSendPreparations = 10000,
+    this.ownershipGuard,
   }) : assert(maximumOutboxTargets > 0),
        assert(maximumReplayMarkers > 0),
        assert(maximumOpenedPayloads > 0),
@@ -66,6 +67,7 @@ final class DriftPairwiseTransportStore
   final ContactControlCryptoPort? contactControlCrypto;
   final ApplicationProtocolPort? applicationProtocol;
   final TimeSource? clock;
+  final ContactStoreOwnershipGuard? ownershipGuard;
 
   static const String pendingProfileRefreshPrefix = 'profile.pending_refresh.';
   static const String pendingUnknownRotationKey =
@@ -548,6 +550,7 @@ final class DriftPairwiseTransportStore
             database,
             crypto: identityCrypto,
             clock: clock?.now,
+            ownershipGuard: ownershipGuard,
           );
           final blocked = identityCrypto != null
               ? (await contacts.readDirectConversationTrustState(peerUserId)) !=
@@ -841,6 +844,7 @@ final class DriftPairwiseTransportStore
           database,
           crypto: identityCrypto,
           clock: clock?.now,
+          ownershipGuard: ownershipGuard,
         );
         final discard =
             commit.discardOpenedPayload ||
@@ -919,6 +923,7 @@ final class DriftPairwiseTransportStore
                   ),
                 );
               case StoreVerificationClaimPlan(
+                :final subjectUserId,
                 :final peerUserId,
                 :final signerUserId,
                 :final subjectMasterPublic,
@@ -930,6 +935,7 @@ final class DriftPairwiseTransportStore
               ):
                 await contacts.storeVerificationClaimInsideTransaction(
                   PeerVerificationClaim(
+                    subjectUserId: subjectUserId,
                     peerUserId: peerUserId,
                     signerUserId: signerUserId,
                     subjectMasterPublic: subjectMasterPublic,
@@ -1580,6 +1586,7 @@ final class DriftPairwiseTransportStore
             database,
             crypto: identityCrypto,
             clock: clock?.now,
+            ownershipGuard: ownershipGuard,
           );
       final routes = SplayTreeMap<String, String?>();
       for (final entry in await (database.select(

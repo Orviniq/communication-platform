@@ -2,6 +2,12 @@
 
 import 'dart:convert';
 
+import 'package:communication_platform/core/protocol/application_message_model.dart'
+    show protocolUuidString;
+import 'package:communication_platform/core/protocol/contact_control_model.dart'
+    show normalizeCanonicalContactUuid, tryParseKind3VerificationNoticeBytes;
+import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart'
+    show EnrollmentCryptoFormatException, IdentityKeyPackage;
 import 'package:communication_platform/features/groups/domain/group_model.dart';
 import 'package:communication_platform/features/voice/domain/room_model.dart';
 import 'package:drift/drift.dart';
@@ -151,6 +157,7 @@ class CoMemberNames extends Table {
 
 @DataClassName('StoredPeerVerificationClaimRow')
 class PeerVerificationClaims extends Table {
+  TextColumn get subjectUserId => text()();
   TextColumn get peerUserId => text()();
   TextColumn get signerUserId => text()();
   BlobColumn get subjectMasterPublic => blob()();
@@ -161,7 +168,19 @@ class PeerVerificationClaims extends Table {
   BoolColumn get fromSnapshot => boolean().withDefault(const Constant(false))();
 
   @override
-  Set<Column<Object>> get primaryKey => {peerUserId};
+  Set<Column<Object>> get primaryKey => {subjectUserId, peerUserId};
+
+  @override
+  List<String> get customConstraints => [
+    "CHECK (subject_user_id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')",
+    "CHECK (peer_user_id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')",
+    "CHECK (signer_user_id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')",
+    'CHECK (subject_user_id <> peer_user_id)',
+    'CHECK (peer_user_id = signer_user_id)',
+    'CHECK (length(subject_master_public) = 32)',
+    'CHECK (length(signature) = 64)',
+    'CHECK (length(raw_notice_bytes) = 140)',
+  ];
 }
 
 @DataClassName('StoredCarriedOverConfirmationRow')
@@ -1480,7 +1499,7 @@ final class LocalDatabase extends _$LocalDatabase {
   LocalDatabase(super.executor, {StorageMigrationHooks? migrationHooks})
     : _migrationHooks = migrationHooks ?? const StorageMigrationHooks();
 
-  static const currentSchemaVersion = 29;
+  static const currentSchemaVersion = 30;
   final StorageMigrationHooks _migrationHooks;
 
   @override
@@ -2230,6 +2249,9 @@ final class LocalDatabase extends _$LocalDatabase {
           await migrator.createTable(profileKeys);
           await migrator.createTable(ownProfileStates);
         }
+        if (from < 30) {
+          await _migratePeerVerificationClaimsToSubjectBound(migrator);
+        }
         await _migrationHooks.afterUpgrade(from, to);
       });
     },
@@ -2246,6 +2268,243 @@ final class LocalDatabase extends _$LocalDatabase {
       }
     },
   );
+
+  Future<void> _migratePeerVerificationClaimsToSubjectBound(
+    Migrator migrator,
+  ) async {
+    final columns = await customSelect(
+      'PRAGMA table_info("${peerVerificationClaims.actualTableName}")',
+    ).map((row) => row.read<String>('name')).get();
+    if (columns.isEmpty) {
+      await migrator.createTable(peerVerificationClaims);
+      return;
+    }
+
+    final hasSubjectColumn = columns.contains(
+      peerVerificationClaims.subjectUserId.$name,
+    );
+    final existingRows = await customSelect(
+      'SELECT * FROM "${peerVerificationClaims.actualTableName}"',
+    ).get();
+
+    final retained =
+        <({String subject, String peer}), PeerVerificationClaimsCompanion>{};
+    var discardedCount = 0;
+
+    if (existingRows.isNotEmpty) {
+      final ownerContext = await _inspectMigrationClaimOwnerContext();
+      if (ownerContext == null) {
+        discardedCount = existingRows.length;
+      } else {
+        for (final row in existingRows) {
+          final companion = _validatedMigratedClaim(
+            row: row,
+            hasSubjectColumn: hasSubjectColumn,
+            ownerUserId: ownerContext.userId,
+            ownMasterPublic: ownerContext.masterPublic,
+          );
+          if (companion == null) {
+            discardedCount += 1;
+            continue;
+          }
+          final key = (
+            subject: companion.subjectUserId.value,
+            peer: companion.peerUserId.value,
+          );
+          retained[key] = companion;
+        }
+      }
+    }
+
+    if (!hasSubjectColumn || existingRows.isNotEmpty) {
+      final secureDelete = await customSelect(
+        'PRAGMA secure_delete',
+      ).map((row) => row.read<int>('secure_delete')).getSingle();
+      await customStatement('PRAGMA secure_delete = 1');
+      await migrator.deleteTable(peerVerificationClaims.actualTableName);
+      await customStatement('PRAGMA secure_delete = $secureDelete');
+      await migrator.createTable(peerVerificationClaims);
+      for (final companion in retained.values) {
+        await into(peerVerificationClaims).insert(companion);
+      }
+    }
+
+    if (discardedCount > 0) {
+      for (var index = 0; index < discardedCount; index += 1) {
+        await into(quarantineRecords).insert(
+          QuarantineRecordsCompanion.insert(
+            reasonCode: 31,
+            opaqueDigest: Uint8List(0),
+          ),
+        );
+      }
+      await customStatement(
+        'DELETE FROM quarantine WHERE id NOT IN '
+        '(SELECT id FROM quarantine ORDER BY received_at DESC, id DESC LIMIT 256)',
+      );
+    }
+  }
+
+  Future<({String userId, Uint8List masterPublic})?>
+  _inspectMigrationClaimOwnerContext() async {
+    final userIds = <String>{};
+
+    final ownershipRow =
+        await (select(localPreferences)..where(
+              (entry) =>
+                  entry.preferenceKey.equals('protected_store.ownership.v1'),
+            ))
+            .getSingleOrNull();
+    if (ownershipRow != null) {
+      if (ownershipRow.valueVersion != 1) {
+        return null;
+      }
+      try {
+        final decoded = jsonDecode(
+          utf8.decode(ownershipRow.valueCiphertext, allowMalformed: false),
+        );
+        if (decoded is! Map<String, Object?> || decoded['version'] != 1) {
+          return null;
+        }
+        final userId = normalizeCanonicalContactUuid(
+          decoded['user_id'] as String?,
+        );
+        if (userId == null) {
+          return null;
+        }
+        userIds.add(userId);
+      } on Object {
+        return null;
+      }
+    }
+
+    final sessions = await select(accountSessions).get();
+    if (sessions.length > 1) {
+      return null;
+    }
+    if (sessions.length == 1) {
+      try {
+        final decoded = utf8.decode(
+          sessions.single.userIdCiphertext,
+          allowMalformed: false,
+        );
+        final sessionUserId = normalizeCanonicalContactUuid(decoded);
+        if (sessionUserId == null) {
+          return null;
+        }
+        userIds.add(sessionUserId);
+      } on Object {
+        return null;
+      }
+    }
+
+    final identitySecret =
+        await (select(secureSecrets)..where(
+              (entry) =>
+                  entry.secretId.equals('account-cross-signing-state-v1'),
+            ))
+            .getSingleOrNull();
+    if (identitySecret == null) {
+      return null;
+    }
+    final IdentityKeyPackage pkg;
+    try {
+      pkg = IdentityKeyPackage.fromNative(
+        identitySecret.wrappedCiphertextOrOpaqueHandle,
+      );
+    } on EnrollmentCryptoFormatException {
+      return null;
+    }
+    final identityUserId = protocolUuidString(pkg.userId);
+    userIds.add(identityUserId);
+
+    if (userIds.length != 1) {
+      return null;
+    }
+    return (userId: userIds.single, masterPublic: pkg.masterPub);
+  }
+
+  PeerVerificationClaimsCompanion? _validatedMigratedClaim({
+    required QueryRow row,
+    required bool hasSubjectColumn,
+    required String ownerUserId,
+    required Uint8List ownMasterPublic,
+  }) {
+    final peerUserId = normalizeCanonicalContactUuid(
+      row.readNullable<String>('peer_user_id'),
+    );
+    final signerUserId = normalizeCanonicalContactUuid(
+      row.readNullable<String>('signer_user_id'),
+    );
+    final subjectMasterPublic = row.readNullable<Uint8List>(
+      'subject_master_public',
+    );
+    final signature = row.readNullable<Uint8List>('signature');
+    final rawNoticeBytes = row.readNullable<Uint8List>('raw_notice_bytes');
+    final replyRequestedInt = row.readNullable<int>('reply_requested');
+    final receivedAtMs = row.readNullable<int>('received_at_ms');
+    final fromSnapshotInt = row.readNullable<int>('from_snapshot') ?? 0;
+    if (peerUserId == null ||
+        signerUserId == null ||
+        subjectMasterPublic == null ||
+        signature == null ||
+        rawNoticeBytes == null ||
+        replyRequestedInt == null ||
+        receivedAtMs == null ||
+        (replyRequestedInt != 0 && replyRequestedInt != 1) ||
+        (fromSnapshotInt != 0 && fromSnapshotInt != 1)) {
+      return null;
+    }
+    final replyRequested = replyRequestedInt == 1;
+    final fromSnapshot = fromSnapshotInt == 1;
+
+    final parsed = tryParseKind3VerificationNoticeBytes(rawNoticeBytes);
+    if (parsed == null) {
+      return null;
+    }
+    final wireSigner = protocolUuidString(parsed.signerUserId);
+    final wireSubject = protocolUuidString(parsed.subjectUserId);
+    if (wireSigner != peerUserId ||
+        wireSigner != signerUserId ||
+        wireSubject != ownerUserId ||
+        wireSubject == wireSigner ||
+        (!parsed.replyRequested && replyRequested) ||
+        !_sameMigrationBytes(parsed.subjectMasterPublic, subjectMasterPublic) ||
+        !_sameMigrationBytes(parsed.subjectMasterPublic, ownMasterPublic) ||
+        !_sameMigrationBytes(parsed.signature, signature)) {
+      return null;
+    }
+    if (hasSubjectColumn) {
+      final existingSubject = normalizeCanonicalContactUuid(
+        row.readNullable<String>('subject_user_id'),
+      );
+      if (existingSubject != wireSubject) {
+        return null;
+      }
+    }
+    return PeerVerificationClaimsCompanion.insert(
+      subjectUserId: wireSubject,
+      peerUserId: wireSigner,
+      signerUserId: wireSigner,
+      subjectMasterPublic: Uint8List.fromList(subjectMasterPublic),
+      signature: Uint8List.fromList(signature),
+      rawNoticeBytes: Uint8List.fromList(rawNoticeBytes),
+      replyRequested: replyRequested,
+      receivedAtMs: receivedAtMs,
+      fromSnapshot: Value(fromSnapshot),
+    );
+  }
+
+  static bool _sameMigrationBytes(List<int> left, List<int> right) {
+    if (left.length != right.length) {
+      return false;
+    }
+    var diff = 0;
+    for (var index = 0; index < left.length; index += 1) {
+      diff |= left[index] ^ right[index];
+    }
+    return diff == 0;
+  }
 
   Future<T> writeTransaction<T>(Future<T> Function() operation) {
     return transaction(operation);

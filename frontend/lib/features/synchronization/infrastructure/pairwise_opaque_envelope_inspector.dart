@@ -1076,6 +1076,20 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     }
     final localIdentity =
         (localIdentityResult as Success<LocalAccountIdentity>).value;
+    if (localIdentity.userId.toLowerCase() != normalizedOwn ||
+        tryFormatContactUuidBytes(localIdentity.identityPackage.userId) !=
+            normalizedOwn) {
+      return const Result.failure(refused);
+    }
+    final parsedNotice = tryParseKind3VerificationNoticeBytes(rawBytes);
+    if (parsedNotice == null ||
+        protocolUuidString(parsedNotice.signerUserId) != signerId ||
+        protocolUuidString(parsedNotice.subjectUserId) != subjectId ||
+        !_same(parsedNotice.subjectMasterPublic, record.subjectMasterPublic) ||
+        !_same(parsedNotice.signature, record.signature) ||
+        parsedNotice.replyRequested != record.replyRequested) {
+      return const Result.failure(refused);
+    }
     if (!_same(
       record.subjectMasterPublic,
       localIdentity.identityPackage.masterPub,
@@ -1127,6 +1141,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         opaqueEventId: 'contact-control:$envelopeId',
         contactControl: record,
         contactControlPlan: StoreVerificationClaimPlan(
+          subjectUserId: subjectId,
           peerUserId: peerId,
           signerUserId: signerId,
           subjectMasterPublic: record.subjectMasterPublic,
@@ -1351,12 +1366,21 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       if (signerId != normalizedSender || subjectId != normalizedOwn) {
         return null;
       }
+      final parsedNotice = tryParseKind3VerificationNoticeBytes(noticeBytes);
+      if (parsedNotice == null) {
+        return null;
+      }
       final localIdentityResult = await localContacts.readLocalIdentity();
       if (localIdentityResult case FailureResult()) {
         return null;
       }
       final localIdentity =
           (localIdentityResult as Success<LocalAccountIdentity>).value;
+      if (localIdentity.userId.toLowerCase() != normalizedOwn ||
+          tryFormatContactUuidBytes(localIdentity.identityPackage.userId) !=
+              normalizedOwn) {
+        return null;
+      }
       if (!_same(
         payload.subjectMasterPublic,
         localIdentity.identityPackage.masterPub,
@@ -1374,6 +1398,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         return null;
       }
       return StoreVerificationClaimPlan(
+        subjectUserId: subjectId,
         peerUserId: normalizedSender,
         signerUserId: normalizedSender,
         subjectMasterPublic: payload.subjectMasterPublic,

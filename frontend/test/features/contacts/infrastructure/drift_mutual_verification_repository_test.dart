@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
@@ -14,8 +16,10 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const _ownId = '00000000-0000-0000-0000-000000000001';
+const _otherOwnId = '00000000-0000-0000-0000-000000000002';
 const _deviceId = '00000000-0000-0000-0000-000000000011';
 const _verifiedPeerId = '00000000-0000-0000-0000-000000000099';
+const _secondPeerId = '00000000-0000-0000-0000-000000000098';
 
 Uint8List _fill(int byte, int length) =>
     Uint8List.fromList(List<int>.filled(length, byte));
@@ -58,6 +62,7 @@ Uint8List _identityPackageBytes({
 
 Future<void> _seedLocalIdentity(
   LocalDatabase db, {
+  String userId = _ownId,
   required Uint8List masterPub,
   required Uint8List userSigningPub,
 }) async {
@@ -66,7 +71,7 @@ Future<void> _seedLocalIdentity(
       .insertOnConflictUpdate(
         AccountSessionsCompanion.insert(
           singletonId: const Value(1),
-          userIdCiphertext: Uint8List.fromList(utf8.encode(_ownId)),
+          userIdCiphertext: Uint8List.fromList(utf8.encode(userId)),
           deviceIdCiphertext: Value(Uint8List.fromList(utf8.encode(_deviceId))),
           scope: 1,
           tokenMetadataCiphertext: Uint8List(0),
@@ -80,7 +85,7 @@ Future<void> _seedLocalIdentity(
           secretId: 'account-cross-signing-state-v1',
           kind: 1,
           wrappedCiphertextOrOpaqueHandle: _identityPackageBytes(
-            userId: protocolUuidBytes(_ownId),
+            userId: protocolUuidBytes(userId),
             masterPub: masterPub,
             userSigningPub: userSigningPub,
           ),
@@ -123,13 +128,27 @@ void main() {
     final db = LocalDatabase(NativeDatabase.memory());
     addTearDown(db.close);
     var now = DateTime.utc(2026, 6, 1, 12);
-    final repo = DriftContactRepository(db, clock: () => now);
     final master = _fill(0xaa, 32);
+    await _seedLocalIdentity(
+      db,
+      masterPub: master,
+      userSigningPub: _fill(0xa2, 32),
+    );
+    final repo = DriftContactRepository(db, clock: () => now);
     final sig = _fill(0xbb, 64);
-    final raw = Uint8List.fromList([140, ...List<int>.filled(139, 7)]);
+    final raw = encodeKind3VerificationNoticeBytes(
+      MasterVerificationNoticeRecord(
+        signerUserId: protocolUuidBytes(_verifiedPeerId),
+        subjectUserId: protocolUuidBytes(_ownId),
+        subjectMasterPublic: master,
+        signature: sig,
+        replyRequested: true,
+      ),
+    );
 
     await repo.storeVerificationClaim(
       PeerVerificationClaim(
+        subjectUserId: _ownId,
         peerUserId: _verifiedPeerId,
         signerUserId: _verifiedPeerId,
         subjectMasterPublic: master,
@@ -144,6 +163,7 @@ void main() {
     // Identical bytes from snapshot again: no timestamp change.
     await repo.storeVerificationClaim(
       PeerVerificationClaim(
+        subjectUserId: _ownId,
         peerUserId: _verifiedPeerId,
         signerUserId: _verifiedPeerId,
         subjectMasterPublic: master,
@@ -164,6 +184,7 @@ void main() {
     // Live notice with identical bytes clears fromSnapshot without changing receivedAtMs.
     await repo.storeVerificationClaim(
       PeerVerificationClaim(
+        subjectUserId: _ownId,
         peerUserId: _verifiedPeerId,
         signerUserId: _verifiedPeerId,
         subjectMasterPublic: master,
@@ -212,18 +233,28 @@ void main() {
           ownSigningPub: ownSigning,
         ),
       );
+      final authenticSig = _sig(
+        signerUserId: protocolUuidBytes(_verifiedPeerId),
+        signerSigningPub: peerSigning,
+        subjectUserId: protocolUuidBytes(_ownId),
+        masterPub: ownMaster,
+      );
       await repo.storeVerificationClaim(
         PeerVerificationClaim(
+          subjectUserId: _ownId,
           peerUserId: _verifiedPeerId,
           signerUserId: _verifiedPeerId,
           subjectMasterPublic: ownMaster,
-          signature: _sig(
-            signerUserId: protocolUuidBytes(_verifiedPeerId),
-            signerSigningPub: peerSigning,
-            subjectUserId: protocolUuidBytes(_ownId),
-            masterPub: ownMaster,
+          signature: authenticSig,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_verifiedPeerId),
+              subjectUserId: protocolUuidBytes(_ownId),
+              subjectMasterPublic: ownMaster,
+              signature: authenticSig,
+              replyRequested: false,
+            ),
           ),
-          rawNoticeBytes: Uint8List(140)..[0] = 0xfe,
           replyRequested: false,
           receivedAtMs: now.millisecondsSinceEpoch,
         ),
@@ -232,15 +263,23 @@ void main() {
       for (var index = 1; index <= 65; index++) {
         final hexTail = index.toRadixString(16).padLeft(4, '0');
         final id = '00000000-0000-0000-0000-00000001$hexTail';
+        final sig = _fill(index & 0xff, 64);
         await repo.storeVerificationClaim(
           PeerVerificationClaim(
+            subjectUserId: _ownId,
             peerUserId: id,
             signerUserId: id,
             subjectMasterPublic: ownMaster,
-            signature: _fill(index & 0xff, 64),
-            rawNoticeBytes: Uint8List(140)
-              ..[0] = index & 0xff
-              ..[1] = (index >> 8) & 0xff,
+            signature: sig,
+            rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+              MasterVerificationNoticeRecord(
+                signerUserId: protocolUuidBytes(id),
+                subjectUserId: protocolUuidBytes(_ownId),
+                subjectMasterPublic: ownMaster,
+                signature: sig,
+                replyRequested: true,
+              ),
+            ),
             replyRequested: true,
             receivedAtMs: now.millisecondsSinceEpoch + index,
           ),
@@ -303,29 +342,49 @@ void main() {
           ownSigningPub: ownSigning,
         ),
       );
+      final authenticClaimSig = _sig(
+        signerUserId: protocolUuidBytes(_verifiedPeerId),
+        signerSigningPub: peerSigning,
+        subjectUserId: protocolUuidBytes(_ownId),
+        masterPub: ownMaster,
+      );
       await repo.storeVerificationClaim(
         PeerVerificationClaim(
+          subjectUserId: _ownId,
           peerUserId: _verifiedPeerId,
           signerUserId: _verifiedPeerId,
           subjectMasterPublic: ownMaster,
-          signature: _sig(
-            signerUserId: protocolUuidBytes(_verifiedPeerId),
-            signerSigningPub: peerSigning,
-            subjectUserId: protocolUuidBytes(_ownId),
-            masterPub: ownMaster,
+          signature: authenticClaimSig,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_verifiedPeerId),
+              subjectUserId: protocolUuidBytes(_ownId),
+              subjectMasterPublic: ownMaster,
+              signature: authenticClaimSig,
+              replyRequested: false,
+            ),
           ),
-          rawNoticeBytes: Uint8List(140)..[0] = 1,
           replyRequested: false,
           receivedAtMs: now.millisecondsSinceEpoch,
         ),
       );
+      final unverifiedSig = _fill(9, 64);
       await repo.storeVerificationClaim(
         PeerVerificationClaim(
+          subjectUserId: _ownId,
           peerUserId: unverifiedPeer,
           signerUserId: unverifiedPeer,
           subjectMasterPublic: ownMaster,
-          signature: _fill(9, 64),
-          rawNoticeBytes: Uint8List(140)..[0] = 2,
+          signature: unverifiedSig,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(unverifiedPeer),
+              subjectUserId: protocolUuidBytes(_ownId),
+              subjectMasterPublic: ownMaster,
+              signature: unverifiedSig,
+              replyRequested: true,
+            ),
+          ),
           replyRequested: true,
           receivedAtMs: now.millisecondsSinceEpoch,
         ),
@@ -441,6 +500,323 @@ void main() {
         (await repo.watchContact(_verifiedPeerId).first)!.directTrustState,
         DirectConversationTrustState.keyChanged,
       );
+    },
+  );
+
+  test(
+    'mixed-subject store isolates same-peer claims across accounts, preserves multi-peer claims, and never grants local verification from a peer claim alone',
+    () async {
+      final db = LocalDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final masterA = _fill(0xa1, 32);
+      final signingA = _fill(0xa2, 32);
+      final masterB = _fill(0xb1, 32);
+      final signingB = _fill(0xb2, 32);
+      final now = DateTime.utc(2026, 6, 1, 12);
+
+      await _seedLocalIdentity(
+        db,
+        userId: _ownId,
+        masterPub: masterA,
+        userSigningPub: signingA,
+      );
+      final repo = DriftContactRepository(
+        db,
+        crypto: const _DeterministicCrypto(),
+        clock: () => now,
+      );
+      await repo.saveLocalContact(
+        userId: _verifiedPeerId,
+        username: 'peer_one',
+        localDeviceId: _deviceId,
+        ownUserId: _ownId,
+      );
+      await repo.saveLocalContact(
+        userId: _secondPeerId,
+        username: 'peer_two',
+        localDeviceId: _deviceId,
+        ownUserId: _ownId,
+      );
+
+      final sigPeer1ForA = _fill(0x11, 64);
+      final sigPeer2ForA = _fill(0x12, 64);
+      final sigPeer1ForB = _fill(0x21, 64);
+
+      await repo.storeVerificationClaim(
+        PeerVerificationClaim(
+          subjectUserId: _ownId,
+          peerUserId: _verifiedPeerId,
+          signerUserId: _verifiedPeerId,
+          subjectMasterPublic: masterA,
+          signature: sigPeer1ForA,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_verifiedPeerId),
+              subjectUserId: protocolUuidBytes(_ownId),
+              subjectMasterPublic: masterA,
+              signature: sigPeer1ForA,
+              replyRequested: true,
+            ),
+          ),
+          replyRequested: true,
+          receivedAtMs: now.millisecondsSinceEpoch,
+        ),
+      );
+      await repo.storeVerificationClaim(
+        PeerVerificationClaim(
+          subjectUserId: _ownId,
+          peerUserId: _secondPeerId,
+          signerUserId: _secondPeerId,
+          subjectMasterPublic: masterA,
+          signature: sigPeer2ForA,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_secondPeerId),
+              subjectUserId: protocolUuidBytes(_ownId),
+              subjectMasterPublic: masterA,
+              signature: sigPeer2ForA,
+              replyRequested: false,
+            ),
+          ),
+          replyRequested: false,
+          receivedAtMs: now.millisecondsSinceEpoch + 1,
+        ),
+      );
+
+      // Multi-peer claims for A are both preserved; peer claim alone never grants local verified trust.
+      final aClaims = await repo.readAllVerificationClaims();
+      expect(aClaims.map((c) => c.peerUserId).toSet(), {
+        _secondPeerId,
+        _verifiedPeerId,
+      });
+      final watchedAClaims = await repo.watchAllVerificationClaims().first;
+      expect(watchedAClaims.map((c) => c.peerUserId).toSet(), {
+        _secondPeerId,
+        _verifiedPeerId,
+      });
+      final contact1AsA = (await repo.watchContact(_verifiedPeerId).first)!;
+      expect(contact1AsA.trustState, ContactTrustState.unverified);
+      expect(
+        contact1AsA.directTrustState,
+        DirectConversationTrustState.peerSaysVerified,
+      );
+      expect(contact1AsA.hasUnauthenticatedClaim, isTrue);
+
+      // Also seed a claim for account B directly into the mixed-subject table
+      // (simulating mixed-subject store before account switch to B).
+      await db
+          .into(db.peerVerificationClaims)
+          .insert(
+            PeerVerificationClaimsCompanion.insert(
+              subjectUserId: _otherOwnId,
+              peerUserId: _verifiedPeerId,
+              signerUserId: _verifiedPeerId,
+              subjectMasterPublic: masterB,
+              signature: sigPeer1ForB,
+              rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+                MasterVerificationNoticeRecord(
+                  signerUserId: protocolUuidBytes(_verifiedPeerId),
+                  subjectUserId: protocolUuidBytes(_otherOwnId),
+                  subjectMasterPublic: masterB,
+                  signature: sigPeer1ForB,
+                  replyRequested: false,
+                ),
+              ),
+              replyRequested: false,
+              receivedAtMs: now.millisecondsSinceEpoch + 2,
+            ),
+          );
+
+      // Switch local owner/session/identity to B.
+      await _seedLocalIdentity(
+        db,
+        userId: _otherOwnId,
+        masterPub: masterB,
+        userSigningPub: signingB,
+      );
+
+      // Account B sees ONLY B's claim for peer1 and zero claims from A (never peer2).
+      final bClaims = await repo.readAllVerificationClaims();
+      expect(bClaims, hasLength(1));
+      expect(bClaims.single.subjectUserId, _otherOwnId);
+      expect(bClaims.single.peerUserId, _verifiedPeerId);
+      expect(
+        (await repo.watchAllVerificationClaims().first).map(
+          (c) => (c.subjectUserId, c.peerUserId),
+        ),
+        [(_otherOwnId, _verifiedPeerId)],
+      );
+      expect(await repo.readVerificationClaim(_secondPeerId), isNull);
+      expect(await repo.watchVerificationClaim(_secondPeerId).first, isNull);
+
+      final peer2AsB = (await repo.watchContact(_secondPeerId).first)!;
+      expect(
+        peer2AsB.directTrustState,
+        DirectConversationTrustState.unverified,
+      );
+      expect(peer2AsB.hasUnauthenticatedClaim, isFalse);
+
+      // Deleting B's claim never deletes A's stored row for peer1.
+      await repo.deleteVerificationClaim(_verifiedPeerId);
+      expect(await repo.readVerificationClaim(_verifiedPeerId), isNull);
+      await _seedLocalIdentity(
+        db,
+        userId: _ownId,
+        masterPub: masterA,
+        userSigningPub: signingA,
+      );
+      expect(
+        (await repo.readVerificationClaim(_verifiedPeerId))?.subjectUserId,
+        _ownId,
+      );
+    },
+  );
+
+  test(
+    'rejects missing local key, wrong master key, wrong subject, and revoked stale writers/subscriptions',
+    () async {
+      final db = LocalDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final masterA = _fill(0xa1, 32);
+      final signingA = _fill(0xa2, 32);
+      final wrongMaster = _fill(0xcc, 32);
+      final now = DateTime.utc(2026, 6, 1, 12);
+
+      // 1. No local identity/key: store & read fail closed.
+      final repo = DriftContactRepository(
+        db,
+        crypto: const _DeterministicCrypto(),
+        clock: () => now,
+      );
+      final sig = _fill(0x51, 64);
+      final validClaimA = PeerVerificationClaim(
+        subjectUserId: _ownId,
+        peerUserId: _verifiedPeerId,
+        signerUserId: _verifiedPeerId,
+        subjectMasterPublic: masterA,
+        signature: sig,
+        rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+          MasterVerificationNoticeRecord(
+            signerUserId: protocolUuidBytes(_verifiedPeerId),
+            subjectUserId: protocolUuidBytes(_ownId),
+            subjectMasterPublic: masterA,
+            signature: sig,
+            replyRequested: false,
+          ),
+        ),
+        replyRequested: false,
+        receivedAtMs: now.millisecondsSinceEpoch,
+      );
+      await expectLater(
+        repo.storeVerificationClaim(validClaimA),
+        throwsStateError,
+      );
+      expect(await repo.readAllVerificationClaims(), isEmpty);
+
+      // 2. Seed local identity for A with masterA; wrong master key or wrong subject is rejected.
+      await _seedLocalIdentity(
+        db,
+        userId: _ownId,
+        masterPub: masterA,
+        userSigningPub: signingA,
+      );
+      await repo.storeVerificationClaim(validClaimA);
+      expect(await repo.readAllVerificationClaims(), hasLength(1));
+
+      await expectLater(
+        repo.storeVerificationClaim(
+          PeerVerificationClaim(
+            subjectUserId: _ownId,
+            peerUserId: _secondPeerId,
+            signerUserId: _secondPeerId,
+            subjectMasterPublic: wrongMaster,
+            signature: sig,
+            rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+              MasterVerificationNoticeRecord(
+                signerUserId: protocolUuidBytes(_secondPeerId),
+                subjectUserId: protocolUuidBytes(_ownId),
+                subjectMasterPublic: wrongMaster,
+                signature: sig,
+                replyRequested: false,
+              ),
+            ),
+            replyRequested: false,
+            receivedAtMs: now.millisecondsSinceEpoch,
+          ),
+        ),
+        throwsStateError,
+      );
+      await expectLater(
+        repo.storeVerificationClaim(
+          PeerVerificationClaim(
+            subjectUserId: _otherOwnId,
+            peerUserId: _secondPeerId,
+            signerUserId: _secondPeerId,
+            subjectMasterPublic: masterA,
+            signature: sig,
+            rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+              MasterVerificationNoticeRecord(
+                signerUserId: protocolUuidBytes(_secondPeerId),
+                subjectUserId: protocolUuidBytes(_otherOwnId),
+                subjectMasterPublic: masterA,
+                signature: sig,
+                replyRequested: false,
+              ),
+            ),
+            replyRequested: false,
+            receivedAtMs: now.millisecondsSinceEpoch,
+          ),
+        ),
+        throwsStateError,
+      );
+
+      // 3. Guarded writer/subscription rejects stale operations & emits empty once invalidated.
+      var active = true;
+      final invalidations = StreamController<void>.broadcast();
+      addTearDown(invalidations.close);
+      final guardedRepo = DriftContactRepository(
+        db,
+        crypto: const _DeterministicCrypto(),
+        clock: () => now,
+        ownershipGuard: ContactStoreOwnershipGuard(
+          expectedOwnerUserId: _ownId,
+          isActive: () => active,
+          invalidationStream: invalidations.stream,
+        ),
+      );
+
+      final emissions = <List<PeerVerificationClaim>>[];
+      final sub = guardedRepo.watchAllVerificationClaims().listen(
+        emissions.add,
+      );
+      addTearDown(sub.cancel);
+      await pumpEventQueue();
+      expect(emissions.last, hasLength(1));
+
+      // Simulate account switch / generation revocation.
+      active = false;
+      invalidations.add(null);
+      await pumpEventQueue();
+      expect(emissions.last, isEmpty);
+      expect(await guardedRepo.readAllVerificationClaims(), isEmpty);
+      await expectLater(
+        guardedRepo.storeVerificationClaim(
+          validClaimA.copyWith(fromSnapshot: true),
+        ),
+        throwsStateError,
+      );
+      await expectLater(
+        guardedRepo.deleteVerificationClaim(_verifiedPeerId),
+        throwsStateError,
+      );
+
+      // Existing stored row for A remains intact under restarted un-revoked store.
+      final restarted = DriftContactRepository(
+        db,
+        crypto: const _DeterministicCrypto(),
+        clock: () => now,
+      );
+      expect(await restarted.readAllVerificationClaims(), hasLength(1));
     },
   );
 }

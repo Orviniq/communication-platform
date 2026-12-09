@@ -50,12 +50,14 @@ import 'package:communication_platform/shared/infrastructure/crypto/native/pairw
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final durableSyncStoreProvider = FutureProvider<DurableSyncStore>((ref) async {
+  final ownership = resolveContactOwnershipContext(ref);
   final database = await ref.watch(localDatabaseProvider.future);
   return DriftSyncStore(
     database,
     config: ref.watch(serverConfigSnapshotProvider),
     identityCrypto: ref.watch(identityCryptoProvider),
     clock: ref.watch(timeSourceProvider),
+    ownershipGuard: ownership.guard,
   );
 });
 
@@ -144,6 +146,10 @@ final durableSyncEngineProvider =
       final profileService = await ref.watch(
         durableProfileServiceProvider(scope).future,
       );
+      final ownershipGuard = resolveContactOwnershipGuardForScope(
+        ref,
+        scope.userId,
+      );
       final store = DriftSyncStore(
         database,
         mayDeliverProfileKey: profileKeys.mayDeliver,
@@ -153,6 +159,7 @@ final durableSyncEngineProvider =
         applicationProtocol: ref.watch(applicationProtocolProvider),
         clock: ref.watch(timeSourceProvider),
         verificationObserver: authentication.verificationObserver,
+        ownershipGuard: ownershipGuard,
       );
       final sender = await ref.watch(
         sendConversationEventsProvider((
@@ -178,6 +185,7 @@ final durableSyncEngineProvider =
         local: await ref.watch(linkedDeviceLocalProvider.future),
         currentUserId: scope.userId,
         currentDeviceId: scope.deviceId,
+        ownershipGuard: ownershipGuard,
       );
       final inspector = PairwiseOpaqueEnvelopeInspector(
         localDeviceId: scope.deviceId,
@@ -188,6 +196,7 @@ final durableSyncEngineProvider =
           contactControlCrypto: ref.watch(contactControlCryptoProvider),
           applicationProtocol: ref.watch(applicationProtocolProvider),
           clock: ref.watch(timeSourceProvider),
+          ownershipGuard: ownershipGuard,
         ),
         liveDevices: ContactPairwiseLiveDeviceResolverAdapter(
           delegate: authentication,

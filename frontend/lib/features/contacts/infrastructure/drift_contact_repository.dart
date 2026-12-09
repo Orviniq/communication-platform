@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show max;
 
@@ -8,7 +9,9 @@ import 'package:communication_platform/core/protocol/contact_control_model.dart'
         BlockedPeerRecord,
         ContactControlFormatException,
         ContactControlProtocolV1,
-        ContactEntryRecord;
+        ContactEntryRecord,
+        normalizeCanonicalContactUuid,
+        tryFormatContactUuidBytes;
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
@@ -17,11 +20,31 @@ import 'package:communication_platform/features/contacts/application/ports/conta
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/devices/domain/linked_device_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/store_ownership.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:drift/drift.dart';
 
+/// Enforces active account ownership and storage generation on repository reads,
+/// writes, and long-lived reactive subscriptions.
+final class ContactStoreOwnershipGuard {
+  const ContactStoreOwnershipGuard({
+    required this.expectedOwnerUserId,
+    required this.isActive,
+    this.invalidationStream,
+  });
+
+  final String expectedOwnerUserId;
+  final bool Function() isActive;
+  final Stream<void>? invalidationStream;
+}
+
 final class DriftContactRepository implements ContactLocalPort {
-  const DriftContactRepository(this.database, {this.crypto, this.clock});
+  const DriftContactRepository(
+    this.database, {
+    this.crypto,
+    this.clock,
+    this.ownershipGuard,
+  });
 
   static const _trustPrefix = 'contact.trust.v1.';
   static const _identitySecretId = 'account-cross-signing-state-v1';
@@ -30,30 +53,48 @@ final class DriftContactRepository implements ContactLocalPort {
   final LocalDatabase database;
   final IdentityCryptoPort? crypto;
   final DateTime Function()? clock;
+  final ContactStoreOwnershipGuard? ownershipGuard;
 
   @override
-  Stream<List<ContactProjection>> watchContacts({required String ownUserId}) =>
-      _watchProjectionRows(
+  Stream<List<ContactProjection>> watchContacts({required String ownUserId}) {
+    final normalizedOwn = normalizeCanonicalContactUuid(ownUserId);
+    if (normalizedOwn == null) {
+      return Stream<List<ContactProjection>>.value(const []);
+    }
+    return _guardStream(
+      () => _watchProjectionRows(
         'SELECT user_id FROM contact_entries WHERE state = 1 AND user_id <> ?',
-        [Variable(ownUserId.toLowerCase())],
-      ).asyncMap(_buildProjections);
+        [Variable(normalizedOwn)],
+      ).asyncMap(_buildProjections),
+      const <ContactProjection>[],
+    );
+  }
 
   @override
-  Stream<ContactProjection?> watchContact(String userId) =>
-      _watchProjectionRows('SELECT ? AS user_id', [
-        Variable(userId.toLowerCase()),
-      ]).asyncMap((rows) async => (await _buildProjections(rows)).single);
+  Stream<ContactProjection?> watchContact(String userId) {
+    final normalizedPeer = userId.toLowerCase();
+    return _guardStream(
+      () => _watchProjectionRows('SELECT ? AS user_id', [
+        Variable(normalizedPeer),
+      ]).asyncMap((rows) async => (await _buildProjections(rows)).firstOrNull),
+      null,
+    );
+  }
 
   @override
   Stream<List<ContactProjection>> watchMemberContacts(Set<String> userIds) {
     if (userIds.isEmpty) return Stream.value(const []);
+    final normalizedIds = [for (final userId in userIds) userId.toLowerCase()];
     // These roster IDs are already known to the caller. Read their contact
     // labels, kept names and authenticated profiles in one reactive snapshot.
-    return _watchProjectionRows(
-      'WITH peers(user_id) AS (VALUES ${List.filled(userIds.length, '(?)').join(', ')}) '
-      'SELECT user_id FROM peers',
-      [for (final userId in userIds) Variable(userId)],
-    ).asyncMap(_buildProjections);
+    return _guardStream(
+      () => _watchProjectionRows(
+        'WITH peers(user_id) AS (VALUES ${List.filled(normalizedIds.length, '(?)').join(', ')}) '
+        'SELECT user_id FROM peers',
+        [for (final userId in normalizedIds) Variable(userId)],
+      ).asyncMap(_buildProjections),
+      const <ContactProjection>[],
+    );
   }
 
   @override
@@ -115,15 +156,25 @@ LEFT JOIN own_profile_states ops ON ops.singleton_id = 1
         .distinct();
   }
 
+  String _expectedOwnerSqlFilter() {
+    final guard = ownershipGuard;
+    if (guard == null) return '';
+    return normalizeCanonicalContactUuid(guard.expectedOwnerUserId) ??
+        '__invalid_owner__';
+  }
+
   Stream<List<QueryRow>> _watchProjectionRows(
     String peers,
-    List<Variable<String>> variables,
-  ) => database
-      .customSelect(
-        '''
+    List<Variable<Object>> variables,
+  ) {
+    final expectedOwnerFilter = _expectedOwnerSqlFilter();
+    return database
+        .customSelect(
+          '''
 SELECT peer.user_id, COALESCE(NULLIF(c.username, ''), cn.username, '') AS username,
        c.state AS contact_state, b.blocked, p.profile_ciphertext,
        p.verification_state, lp.value_ciphertext AS trust_ciphertext,
+       pvc.subject_user_id AS claim_subject_user_id,
        pvc.signer_user_id AS claim_signer_user_id,
        pvc.subject_master_public AS claim_subject_master_public,
        pvc.signature AS claim_signature,
@@ -144,33 +195,51 @@ LEFT JOIN local_preferences lp
   ON lp.preference_key = '$_trustPrefix' || peer.user_id
 LEFT JOIN peer_verification_claims pvc
   ON pvc.peer_user_id = LOWER(peer.user_id)
+ AND pvc.subject_user_id = (
+   SELECT LOWER(CAST(user_id_ciphertext AS TEXT))
+   FROM account_session
+   WHERE (SELECT COUNT(*) FROM account_session) = 1
+   LIMIT 1
+ )
+ AND (? = '' OR pvc.subject_user_id = ?)
 LEFT JOIN carried_over_confirmations coc
   ON coc.peer_user_id = LOWER(peer.user_id)
 LEFT JOIN peer_notice_states pns
   ON pns.peer_user_id = LOWER(peer.user_id)
 ORDER BY username, peer.user_id
 ''',
-        variables: variables,
-        readsFrom: {
-          database.contactEntries,
-          database.coMemberNames,
-          database.blockedPeers,
-          database.profiles,
-          database.localPreferences,
-          database.peerVerificationClaims,
-          database.carriedOverConfirmations,
-          database.peerNoticeStates,
-          database.securityPostures,
-          database.accountSessions,
-          database.secureSecrets,
-        },
-      )
-      .watch();
+          variables: [
+            ...variables,
+            Variable<String>(expectedOwnerFilter),
+            Variable<String>(expectedOwnerFilter),
+          ],
+          readsFrom: {
+            database.contactEntries,
+            database.coMemberNames,
+            database.blockedPeers,
+            database.profiles,
+            database.localPreferences,
+            database.peerVerificationClaims,
+            database.carriedOverConfirmations,
+            database.peerNoticeStates,
+            database.securityPostures,
+            database.accountSessions,
+            database.secureSecrets,
+          },
+        )
+        .watch();
+  }
 
   Future<List<ContactProjection>> _buildProjections(List<QueryRow> rows) async {
     if (rows.isEmpty) return const <ContactProjection>[];
-    final localIdentity = await _readLocalIdentityOrNull();
-    final ownMasterPublic = localIdentity?.identityPackage.masterPub;
+    final owner = await _readOwnerConsistency();
+    if (owner.conflicting) {
+      return const <ContactProjection>[];
+    }
+    final activeSubject = await _resolveActiveSubjectContext();
+    final localIdentity = activeSubject?.identity;
+    final ownMasterPublic = activeSubject?.masterPublic;
+    final ownUserId = activeSubject?.userId;
     final forkResult = await hasAnyDeviceLogFork();
     final hasGlobalFork = forkResult is! Success<bool> || forkResult.value;
     final now = (clock ?? DateTime.now)().toUtc();
@@ -185,7 +254,10 @@ ORDER BY username, peer.user_id
         row.readNullable<Uint8List>('trust_ciphertext'),
       );
       final isBlocked = row.readNullable<bool>('blocked') ?? false;
-      final claim = _claimFromProjectionRow(id, row);
+      final claim = _validatedClaimForSubject(
+        _claimFromProjectionRow(id, row),
+        activeSubject,
+      );
       final carriedOver = _carriedOverFromProjectionRow(id, row);
       final noticeLastDay = row.readNullable<int>('notice_last_utc_day');
       final protocolVersion = row.readNullable<int>('notice_protocol_version');
@@ -205,6 +277,8 @@ ORDER BY username, peer.user_id
           directTrustState == DirectConversationTrustState.peerSaysVerified ||
           (directTrustState == DirectConversationTrustState.keyChanged &&
               claim != null &&
+              ownUserId != null &&
+              claim.subjectUserId.toLowerCase() == ownUserId &&
               !claim.isExpiredAt(nowMs) &&
               ownMasterPublic != null &&
               _same(claim.subjectMasterPublic, ownMasterPublic) &&
@@ -266,6 +340,7 @@ ORDER BY username, peer.user_id
   }
 
   PeerVerificationClaim? _claimFromProjectionRow(String userId, QueryRow row) {
+    final subject = row.readNullable<String>('claim_subject_user_id');
     final signer = row.readNullable<String>('claim_signer_user_id');
     final master = row.readNullable<Uint8List>('claim_subject_master_public');
     final signature = row.readNullable<Uint8List>('claim_signature');
@@ -273,7 +348,8 @@ ORDER BY username, peer.user_id
     final replyRequested = row.readNullable<bool>('claim_reply_requested');
     final receivedAtMs = row.readNullable<int>('claim_received_at_ms');
     final fromSnapshot = row.readNullable<bool>('claim_from_snapshot');
-    if (signer == null ||
+    if (subject == null ||
+        signer == null ||
         master == null ||
         signature == null ||
         rawBytes == null ||
@@ -284,6 +360,7 @@ ORDER BY username, peer.user_id
     }
     return PeerVerificationClaim(
       peerUserId: userId.toLowerCase(),
+      subjectUserId: subject.toLowerCase(),
       signerUserId: signer.toLowerCase(),
       subjectMasterPublic: master,
       signature: signature,
@@ -877,41 +954,137 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   Future<PeerVerificationClaim?> readVerificationClaim(
     String peerUserId,
   ) async {
+    final activeSubject = await _resolveActiveSubjectContext();
+    if (activeSubject == null) return null;
     final row =
         await (database.select(database.peerVerificationClaims)..where(
-              (entry) => entry.peerUserId.equals(peerUserId.toLowerCase()),
+              (entry) =>
+                  entry.subjectUserId.equals(activeSubject.userId) &
+                  entry.peerUserId.equals(peerUserId.toLowerCase()),
             ))
             .getSingleOrNull();
-    return row == null ? null : _claimFromRow(row);
+    return _validatedClaimRowForSubject(row, activeSubject);
   }
 
   @override
   Future<List<PeerVerificationClaim>> readAllVerificationClaims() async {
-    final rows = await (database.select(
-      database.peerVerificationClaims,
-    )..orderBy([(entry) => OrderingTerm.asc(entry.peerUserId)])).get();
-    return rows.map(_claimFromRow).toList(growable: false);
+    final activeSubject = await _resolveActiveSubjectContext();
+    if (activeSubject == null) return const [];
+    final rows =
+        await (database.select(database.peerVerificationClaims)
+              ..where(
+                (entry) => entry.subjectUserId.equals(activeSubject.userId),
+              )
+              ..orderBy([(entry) => OrderingTerm.asc(entry.peerUserId)]))
+            .get();
+    final claims = <PeerVerificationClaim>[];
+    for (final row in rows) {
+      final claim = _validatedClaimRowForSubject(row, activeSubject);
+      if (claim != null) {
+        claims.add(claim);
+      }
+    }
+    return List<PeerVerificationClaim>.unmodifiable(claims);
   }
 
   @override
-  Stream<PeerVerificationClaim?> watchVerificationClaim(String peerUserId) =>
-      (database.select(database.peerVerificationClaims)..where(
-            (entry) => entry.peerUserId.equals(peerUserId.toLowerCase()),
-          ))
-          .watchSingleOrNull()
-          .map((row) => row == null ? null : _claimFromRow(row))
-          .distinct();
-
-  Stream<List<PeerVerificationClaim>> watchAllVerificationClaims() =>
-      (database.select(database.peerVerificationClaims)
-            ..orderBy([(entry) => OrderingTerm.asc(entry.peerUserId)]))
-          .watch()
-          .map(
-            (rows) => List<PeerVerificationClaim>.unmodifiable(
-              rows.map(_claimFromRow),
-            ),
+  Stream<PeerVerificationClaim?> watchVerificationClaim(String peerUserId) {
+    final peerId = peerUserId.toLowerCase();
+    final expectedOwnerFilter = _expectedOwnerSqlFilter();
+    return _guardStream(
+      () => database
+          .customSelect(
+            '''
+SELECT subject_user_id, peer_user_id, signer_user_id, subject_master_public,
+       signature, raw_notice_bytes, reply_requested, received_at_ms, from_snapshot
+FROM peer_verification_claims
+WHERE peer_user_id = ?
+  AND subject_user_id = (
+    SELECT LOWER(CAST(user_id_ciphertext AS TEXT))
+    FROM account_session
+    WHERE (SELECT COUNT(*) FROM account_session) = 1
+    LIMIT 1
+  )
+  AND (? = '' OR subject_user_id = ?)
+LIMIT 1
+''',
+            variables: [
+              Variable<String>(peerId),
+              Variable<String>(expectedOwnerFilter),
+              Variable<String>(expectedOwnerFilter),
+            ],
+            readsFrom: {
+              database.peerVerificationClaims,
+              database.accountSessions,
+              database.secureSecrets,
+              database.localPreferences,
+            },
           )
-          .distinct(_sameClaimList);
+          .watchSingleOrNull()
+          .asyncMap((row) async {
+            if (row == null) return null;
+            final activeSubject = await _resolveActiveSubjectContext();
+            if (activeSubject == null) return null;
+            return _validatedClaimForSubject(
+              _claimFromSelectRow(row),
+              activeSubject,
+            );
+          })
+          .distinct(),
+      null,
+    );
+  }
+
+  @override
+  Stream<List<PeerVerificationClaim>> watchAllVerificationClaims() {
+    final expectedOwnerFilter = _expectedOwnerSqlFilter();
+    return _guardStream(
+      () => database
+          .customSelect(
+            '''
+SELECT subject_user_id, peer_user_id, signer_user_id, subject_master_public,
+       signature, raw_notice_bytes, reply_requested, received_at_ms, from_snapshot
+FROM peer_verification_claims
+WHERE subject_user_id = (
+  SELECT LOWER(CAST(user_id_ciphertext AS TEXT))
+  FROM account_session
+  WHERE (SELECT COUNT(*) FROM account_session) = 1
+  LIMIT 1
+)
+  AND (? = '' OR subject_user_id = ?)
+ORDER BY peer_user_id
+''',
+            variables: [
+              Variable<String>(expectedOwnerFilter),
+              Variable<String>(expectedOwnerFilter),
+            ],
+            readsFrom: {
+              database.peerVerificationClaims,
+              database.accountSessions,
+              database.secureSecrets,
+              database.localPreferences,
+            },
+          )
+          .watch()
+          .asyncMap((rows) async {
+            final activeSubject = await _resolveActiveSubjectContext();
+            if (activeSubject == null) return const <PeerVerificationClaim>[];
+            final claims = <PeerVerificationClaim>[];
+            for (final row in rows) {
+              final claim = _validatedClaimForSubject(
+                _claimFromSelectRow(row),
+                activeSubject,
+              );
+              if (claim != null) {
+                claims.add(claim);
+              }
+            }
+            return List<PeerVerificationClaim>.unmodifiable(claims);
+          })
+          .distinct(_sameClaimList),
+      const <PeerVerificationClaim>[],
+    );
+  }
 
   static bool _sameClaimList(
     List<PeerVerificationClaim> left,
@@ -935,19 +1108,49 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   Future<void> storeVerificationClaimInsideTransaction(
     PeerVerificationClaim claim,
   ) async {
-    final peerId = claim.peerUserId.toLowerCase();
-    final signerId = claim.signerUserId.toLowerCase();
-    final existing = await (database.select(
-      database.peerVerificationClaims,
-    )..where((entry) => entry.peerUserId.equals(peerId))).getSingleOrNull();
+    final activeSubject = await _resolveActiveSubjectContext();
+    if (activeSubject == null) {
+      throw StateError(
+        'Cannot store a verification claim without active account ownership.',
+      );
+    }
+    final normalizedClaim = PeerVerificationClaim(
+      peerUserId: claim.peerUserId.toLowerCase(),
+      subjectUserId: claim.subjectUserId.toLowerCase(),
+      signerUserId: claim.signerUserId.toLowerCase(),
+      subjectMasterPublic: claim.subjectMasterPublic,
+      signature: claim.signature,
+      rawNoticeBytes: claim.rawNoticeBytes,
+      replyRequested: claim.replyRequested,
+      receivedAtMs: claim.receivedAtMs,
+      fromSnapshot: claim.fromSnapshot,
+    );
+    if (_validatedClaimForSubject(normalizedClaim, activeSubject) == null) {
+      throw StateError(
+        'Verification claim evidence does not match active subject or key.',
+      );
+    }
+    final subjectId = activeSubject.userId;
+    final peerId = normalizedClaim.peerUserId;
+    final signerId = normalizedClaim.signerUserId;
+    final existing =
+        await (database.select(database.peerVerificationClaims)..where(
+              (entry) =>
+                  entry.subjectUserId.equals(subjectId) &
+                  entry.peerUserId.equals(peerId),
+            ))
+            .getSingleOrNull();
     if (existing != null &&
-        _same(existing.rawNoticeBytes, claim.rawNoticeBytes)) {
-      if (existing.fromSnapshot && !claim.fromSnapshot) {
-        await (database.update(
-          database.peerVerificationClaims,
-        )..where((entry) => entry.peerUserId.equals(peerId))).write(
-          const PeerVerificationClaimsCompanion(fromSnapshot: Value(false)),
-        );
+        _same(existing.rawNoticeBytes, normalizedClaim.rawNoticeBytes)) {
+      if (existing.fromSnapshot && !normalizedClaim.fromSnapshot) {
+        await (database.update(database.peerVerificationClaims)..where(
+              (entry) =>
+                  entry.subjectUserId.equals(subjectId) &
+                  entry.peerUserId.equals(peerId),
+            ))
+            .write(
+              const PeerVerificationClaimsCompanion(fromSnapshot: Value(false)),
+            );
       }
       return;
     }
@@ -956,14 +1159,17 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
         .into(database.peerVerificationClaims)
         .insertOnConflictUpdate(
           PeerVerificationClaimsCompanion.insert(
+            subjectUserId: subjectId,
             peerUserId: peerId,
             signerUserId: signerId,
-            subjectMasterPublic: Uint8List.fromList(claim.subjectMasterPublic),
-            signature: Uint8List.fromList(claim.signature),
-            rawNoticeBytes: Uint8List.fromList(claim.rawNoticeBytes),
-            replyRequested: claim.replyRequested,
-            receivedAtMs: claim.receivedAtMs,
-            fromSnapshot: Value(claim.fromSnapshot),
+            subjectMasterPublic: Uint8List.fromList(
+              normalizedClaim.subjectMasterPublic,
+            ),
+            signature: Uint8List.fromList(normalizedClaim.signature),
+            rawNoticeBytes: Uint8List.fromList(normalizedClaim.rawNoticeBytes),
+            replyRequested: normalizedClaim.replyRequested,
+            receivedAtMs: normalizedClaim.receivedAtMs,
+            fromSnapshot: Value(normalizedClaim.fromSnapshot),
           ),
         );
     await _pruneUnauthenticatedClaimsInsideTransaction(
@@ -971,7 +1177,7 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
           ? null
           : max(
               clock!.call().toUtc().millisecondsSinceEpoch,
-              claim.receivedAtMs,
+              normalizedClaim.receivedAtMs,
             ),
     );
   }
@@ -995,8 +1201,17 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   Future<void> deleteVerificationClaimInsideTransaction(
     String peerUserId,
   ) async {
-    await (database.delete(database.peerVerificationClaims)
-          ..where((entry) => entry.peerUserId.equals(peerUserId.toLowerCase())))
+    final activeSubject = await _resolveActiveSubjectContext();
+    if (activeSubject == null) {
+      throw StateError(
+        'Cannot delete a verification claim without active account ownership.',
+      );
+    }
+    await (database.delete(database.peerVerificationClaims)..where(
+          (entry) =>
+              entry.subjectUserId.equals(activeSubject.userId) &
+              entry.peerUserId.equals(peerUserId.toLowerCase()),
+        ))
         .go();
   }
 
@@ -1201,6 +1416,10 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
     required String peerUserId,
     required Uint8List rawNoticeBytes,
   }) async {
+    final activeSubject = await _resolveActiveSubjectContext();
+    if (activeSubject == null) {
+      return;
+    }
     final peerId = peerUserId.toLowerCase();
     final existing = await readVerificationClaim(peerId);
     if (existing == null ||
@@ -1208,11 +1427,14 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
         !_same(existing.rawNoticeBytes, rawNoticeBytes)) {
       return;
     }
-    await (database.update(
-      database.peerVerificationClaims,
-    )..where((entry) => entry.peerUserId.equals(peerId))).write(
-      const PeerVerificationClaimsCompanion(replyRequested: Value(false)),
-    );
+    await (database.update(database.peerVerificationClaims)..where(
+          (entry) =>
+              entry.subjectUserId.equals(activeSubject.userId) &
+              entry.peerUserId.equals(peerId),
+        ))
+        .write(
+          const PeerVerificationClaimsCompanion(replyRequested: Value(false)),
+        );
   }
 
   Future<
@@ -1256,6 +1478,7 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
       claim: claim,
       carriedOverConfirmation: carriedOver,
       ownMasterPublic: localIdentity?.identityPackage.masterPub,
+      ownUserId: localIdentity?.userId,
       ownAttestationValid: ownAttestationValid,
       claimSignatureValid: claimSignatureValid,
       nowMs: nowMs,
@@ -1306,24 +1529,40 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   Future<int> _pruneUnauthenticatedClaimsInsideTransaction({
     int? expiryCutoffMs,
   }) async {
+    final activeSubject = await _resolveActiveSubjectContext();
+    if (activeSubject == null) {
+      return 0;
+    }
     final rows =
-        await (database.select(database.peerVerificationClaims)..orderBy([
-              (entry) => OrderingTerm.asc(entry.receivedAtMs),
-              (entry) => OrderingTerm.asc(entry.peerUserId),
-            ]))
+        await (database.select(database.peerVerificationClaims)
+              ..where(
+                (entry) => entry.subjectUserId.equals(activeSubject.userId),
+              )
+              ..orderBy([
+                (entry) => OrderingTerm.asc(entry.receivedAtMs),
+                (entry) => OrderingTerm.asc(entry.peerUserId),
+              ]))
             .get();
     if (rows.isEmpty) return 0;
 
-    final localIdentity = await _readLocalIdentityOrNull();
     final unauthenticated = <PeerVerificationClaim>[];
     for (final row in rows) {
-      final claim = _claimFromRow(row);
+      final claim = _validatedClaimRowForSubject(row, activeSubject);
+      if (claim == null) {
+        await (database.delete(database.peerVerificationClaims)..where(
+              (entry) =>
+                  entry.subjectUserId.equals(activeSubject.userId) &
+                  entry.peerUserId.equals(row.peerUserId),
+            ))
+            .go();
+        continue;
+      }
       final trustResult = await readTrust(claim.peerUserId);
       final trust = trustResult is Success<ContactTrustRecord?>
           ? trustResult.value
           : null;
       final authentic = await _isStoredClaimAuthentic(
-        localIdentity,
+        activeSubject.identity,
         claim,
         trust,
       );
@@ -1354,6 +1593,7 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   PeerVerificationClaim _claimFromRow(StoredPeerVerificationClaimRow row) =>
       PeerVerificationClaim(
         peerUserId: row.peerUserId,
+        subjectUserId: row.subjectUserId,
         signerUserId: row.signerUserId,
         subjectMasterPublic: row.subjectMasterPublic,
         signature: row.signature,
@@ -1362,6 +1602,255 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
         receivedAtMs: row.receivedAtMs,
         fromSnapshot: row.fromSnapshot,
       );
+
+  PeerVerificationClaim _claimFromSelectRow(QueryRow row) =>
+      PeerVerificationClaim(
+        peerUserId: row.read<String>('peer_user_id'),
+        subjectUserId: row.read<String>('subject_user_id'),
+        signerUserId: row.read<String>('signer_user_id'),
+        subjectMasterPublic: row.read<Uint8List>('subject_master_public'),
+        signature: row.read<Uint8List>('signature'),
+        rawNoticeBytes: row.read<Uint8List>('raw_notice_bytes'),
+        replyRequested: row.read<bool>('reply_requested'),
+        receivedAtMs: row.read<int>('received_at_ms'),
+        fromSnapshot: row.read<bool>('from_snapshot'),
+      );
+
+  PeerVerificationClaim? _validatedClaimRowForSubject(
+    StoredPeerVerificationClaimRow? row,
+    ({String userId, Uint8List masterPublic, LocalAccountIdentity identity})
+    activeSubject,
+  ) {
+    if (row == null) return null;
+    return _validatedClaimForSubject(_claimFromRow(row), activeSubject);
+  }
+
+  PeerVerificationClaim? _validatedClaimForSubject(
+    PeerVerificationClaim? claim,
+    ({String userId, Uint8List masterPublic, LocalAccountIdentity identity})?
+    activeSubject,
+  ) {
+    if (claim == null || activeSubject == null) {
+      return null;
+    }
+    final normalizedSubject = normalizeCanonicalContactUuid(
+      claim.subjectUserId,
+    );
+    final normalizedPeer = normalizeCanonicalContactUuid(claim.peerUserId);
+    final normalizedSigner = normalizeCanonicalContactUuid(claim.signerUserId);
+    if (normalizedSubject == null ||
+        normalizedPeer == null ||
+        normalizedSigner == null ||
+        normalizedSubject != activeSubject.userId ||
+        normalizedPeer == activeSubject.userId ||
+        normalizedSigner != normalizedPeer) {
+      return null;
+    }
+    if (!_same(claim.subjectMasterPublic, activeSubject.masterPublic)) {
+      return null;
+    }
+    if (!isValidPeerVerificationClaimEvidence(claim)) {
+      return null;
+    }
+    return claim;
+  }
+
+  Stream<T> _guardStream<T>(Stream<T> Function() sourceFactory, T emptyValue) {
+    final guard = ownershipGuard;
+    if (guard == null) {
+      return sourceFactory();
+    }
+    if (!guard.isActive()) {
+      return Stream<T>.value(emptyValue);
+    }
+    final controller = StreamController<T>();
+    StreamSubscription<T>? sourceSub;
+    StreamSubscription<void>? invalidationSub;
+    var terminated = false;
+
+    void handleInvalidation() {
+      if (terminated) return;
+      terminated = true;
+      if (sourceSub != null) {
+        unawaited(sourceSub!.cancel());
+        sourceSub = null;
+      }
+      if (invalidationSub != null) {
+        unawaited(invalidationSub!.cancel());
+        invalidationSub = null;
+      }
+      if (!controller.isClosed) {
+        controller.add(emptyValue);
+      }
+    }
+
+    controller.onListen = () {
+      if (!guard.isActive()) {
+        handleInvalidation();
+        return;
+      }
+      invalidationSub = guard.invalidationStream?.listen((_) {
+        if (!guard.isActive()) {
+          handleInvalidation();
+        }
+      });
+      sourceSub = sourceFactory().listen(
+        (value) {
+          if (!guard.isActive()) {
+            handleInvalidation();
+            return;
+          }
+          if (!controller.isClosed) {
+            controller.add(value);
+          }
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!guard.isActive()) {
+            handleInvalidation();
+            return;
+          }
+          if (!controller.isClosed) {
+            controller.addError(error, stackTrace);
+          }
+        },
+        onDone: () {
+          if (!controller.isClosed) {
+            unawaited(controller.close());
+          }
+        },
+      );
+    };
+    controller.onCancel = () async {
+      terminated = true;
+      await sourceSub?.cancel();
+      await invalidationSub?.cancel();
+    };
+    return controller.stream;
+  }
+
+  Future<({String? storedOwner, String? sessionUserId, bool conflicting})>
+  _readOwnerConsistency() async {
+    final ownerRow =
+        await (database.select(database.localPreferences)..where(
+              (entry) =>
+                  entry.preferenceKey.equals(storeOwnershipPreferenceKey),
+            ))
+            .getSingleOrNull();
+    String? storedOwner;
+    if (ownerRow != null) {
+      storedOwner = _decodeStoredOwnershipUserId(ownerRow);
+      if (storedOwner == null) {
+        return (storedOwner: null, sessionUserId: null, conflicting: true);
+      }
+    }
+    final sessions = await database.select(database.accountSessions).get();
+    if (sessions.length > 1) {
+      return (storedOwner: storedOwner, sessionUserId: null, conflicting: true);
+    }
+    String? sessionUserId;
+    if (sessions.length == 1) {
+      try {
+        sessionUserId = normalizeCanonicalContactUuid(
+          utf8.decode(sessions.single.userIdCiphertext),
+        );
+      } on FormatException {
+        return (
+          storedOwner: storedOwner,
+          sessionUserId: null,
+          conflicting: true,
+        );
+      }
+      if (sessionUserId == null) {
+        return (
+          storedOwner: storedOwner,
+          sessionUserId: null,
+          conflicting: true,
+        );
+      }
+    }
+    if (storedOwner != null &&
+        sessionUserId != null &&
+        storedOwner != sessionUserId) {
+      return (
+        storedOwner: storedOwner,
+        sessionUserId: sessionUserId,
+        conflicting: true,
+      );
+    }
+    final guard = ownershipGuard;
+    if (guard != null) {
+      if (!guard.isActive()) {
+        return (
+          storedOwner: storedOwner,
+          sessionUserId: sessionUserId,
+          conflicting: true,
+        );
+      }
+      final expectedOwner = normalizeCanonicalContactUuid(
+        guard.expectedOwnerUserId,
+      );
+      if (expectedOwner == null ||
+          (storedOwner != null && storedOwner != expectedOwner) ||
+          (sessionUserId != null && sessionUserId != expectedOwner)) {
+        return (
+          storedOwner: storedOwner,
+          sessionUserId: sessionUserId,
+          conflicting: true,
+        );
+      }
+    }
+    return (
+      storedOwner: storedOwner,
+      sessionUserId: sessionUserId,
+      conflicting: false,
+    );
+  }
+
+  String? _decodeStoredOwnershipUserId(LocalPreference row) {
+    if (row.valueVersion != 1) return null;
+    try {
+      final decoded = jsonDecode(
+        utf8.decode(row.valueCiphertext, allowMalformed: false),
+      );
+      if (decoded is! Map<String, Object?>) return null;
+      if (decoded['version'] != 1) return null;
+      final rawUserId = decoded['user_id'];
+      if (rawUserId is! String) return null;
+      return normalizeCanonicalContactUuid(rawUserId);
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<
+    ({String userId, Uint8List masterPublic, LocalAccountIdentity identity})?
+  >
+  _resolveActiveSubjectContext() async {
+    final owner = await _readOwnerConsistency();
+    if (owner.conflicting || owner.sessionUserId == null) {
+      return null;
+    }
+    final identityResult = await readLocalIdentity();
+    if (identityResult case Success<LocalAccountIdentity>(:final value)) {
+      final identityUserId = normalizeCanonicalContactUuid(value.userId);
+      if (identityUserId == null || identityUserId != owner.sessionUserId) {
+        return null;
+      }
+      final packageUserId = tryFormatContactUuidBytes(
+        value.identityPackage.userId,
+      );
+      if (packageUserId != identityUserId ||
+          value.identityPackage.masterPub.length != 32) {
+        return null;
+      }
+      return (
+        userId: identityUserId,
+        masterPublic: Uint8List.fromList(value.identityPackage.masterPub),
+        identity: value,
+      );
+    }
+    return null;
+  }
 
   CarriedOverConfirmation _carriedOverFromRow(
     StoredCarriedOverConfirmationRow row,
@@ -1384,8 +1873,11 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
     if (attestation == null) {
       return false;
     }
-    if (crypto == null || localIdentity == null) {
+    if (crypto == null) {
       return true;
+    }
+    if (localIdentity == null) {
+      return false;
     }
     final ownUuid = _tryUuidBytes(localIdentity.userId);
     final peerUuid = _tryUuidBytes(trust.userId);
@@ -1459,13 +1951,15 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
       claim,
       trust,
     );
-    return isPeerVerificationClaimAuthentic(
-      trust: trust,
-      claim: claim,
-      ownMasterPublic: localIdentity?.identityPackage.masterPub,
-      claimSignatureValid: claimSignatureValid,
-      ownAttestationValid: ownAttestationValid,
-    );
+    return isValidPeerVerificationClaimEvidence(claim) &&
+        isPeerVerificationClaimAuthentic(
+          trust: trust,
+          claim: claim,
+          ownMasterPublic: localIdentity?.identityPackage.masterPub,
+          ownUserId: localIdentity?.userId,
+          claimSignatureValid: claimSignatureValid,
+          ownAttestationValid: ownAttestationValid,
+        );
   }
 
   Uint8List? _tryUuidBytes(String value) {
@@ -1554,6 +2048,12 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   @override
   Future<Result<LocalAccountIdentity>> readLocalIdentity() async {
     try {
+      final owner = await _readOwnerConsistency();
+      if (owner.conflicting || owner.sessionUserId == null) {
+        return const Result.failure(
+          StorageFailure(StorageFailureKind.unavailable),
+        );
+      }
       final session = await database
           .select(database.accountSessions)
           .getSingle();
@@ -1561,14 +2061,21 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
           await (database.select(database.secureSecrets)
                 ..where((entry) => entry.secretId.equals(_identitySecretId)))
               .getSingle();
+      final identityPackage = IdentityKeyPackage.fromNative(
+        secret.wrappedCiphertextOrOpaqueHandle,
+      );
+      final packageUserId = tryFormatContactUuidBytes(identityPackage.userId);
+      if (packageUserId != owner.sessionUserId) {
+        return const Result.failure(
+          SecurityFailure(SecurityFailureKind.integrityCheckFailed),
+        );
+      }
       return Result.success(
         LocalAccountIdentity(
-          userId: utf8.decode(session.userIdCiphertext),
+          userId: owner.sessionUserId!,
           deviceId: utf8.decode(session.deviceIdCiphertext!),
           username: utf8.decode(session.serverProfileCiphertext),
-          identityPackage: IdentityKeyPackage.fromNative(
-            secret.wrappedCiphertextOrOpaqueHandle,
-          ),
+          identityPackage: identityPackage,
         ),
       );
     } on EnrollmentCryptoFormatException {

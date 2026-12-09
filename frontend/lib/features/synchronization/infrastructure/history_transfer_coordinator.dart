@@ -41,6 +41,7 @@ final class HistoryTransferCoordinator {
     required this.currentDeviceId,
     this.identityCrypto,
     this.profileCrypto,
+    this.ownershipGuard,
   });
 
   final LocalDatabase database;
@@ -53,6 +54,7 @@ final class HistoryTransferCoordinator {
   final LinkedDeviceLocalPort local;
   final String currentUserId;
   final String currentDeviceId;
+  final ContactStoreOwnershipGuard? ownershipGuard;
 
   Future<Result<String>> requestHistory({
     required String sourceDeviceId,
@@ -382,7 +384,11 @@ final class HistoryTransferCoordinator {
           ValidationFailure(ValidationFailureKind.conflict),
         );
       }
-      final contacts = DriftContactRepository(database, crypto: identityCrypto);
+      final contacts = DriftContactRepository(
+        database,
+        crypto: identityCrypto,
+        ownershipGuard: ownershipGuard,
+      );
       final payloads = <ContactControlPayload>[
         ...contactControlBatches(
           await contacts.readAllContactEntries(),
@@ -395,11 +401,15 @@ final class HistoryTransferCoordinator {
       ];
       final localIdentityResult = await contacts.readLocalIdentity();
       final verifier = identityCrypto;
-      if (verifier != null &&
+      if ((ownershipGuard == null || ownershipGuard!.isActive()) &&
+          verifier != null &&
           localIdentityResult is Success<LocalAccountIdentity>) {
         final value = localIdentityResult.value;
         final ownUserIdLower = value.userId.toLowerCase();
-        if (_uuid(ownUserIdLower)) {
+        if (_uuid(ownUserIdLower) &&
+            ownUserIdLower == currentUserId.toLowerCase() &&
+            protocolUuidBytesToString(value.identityPackage.userId) ==
+                ownUserIdLower) {
           final ownUuid = protocolUuidBytes(ownUserIdLower);
           final ownMasterPublic = value.identityPackage.masterPub;
           final ownUserSigningPublic = value.identityPackage.userSigningPub;
@@ -453,8 +463,10 @@ final class HistoryTransferCoordinator {
             final peerId = claim.peerUserId.toLowerCase();
             final trust = verifiedByPeer[peerId];
             if (trust == null ||
+                claim.subjectUserId.toLowerCase() != ownUserIdLower ||
                 claim.signerUserId.toLowerCase() != peerId ||
                 !_sameBytes(claim.subjectMasterPublic, ownMasterPublic) ||
+                !isValidPeerVerificationClaimEvidence(claim) ||
                 !_uuid(peerId)) {
               continue;
             }

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_application_event_projector.dart';
 import 'package:drift/drift.dart' show OrderingTerm, Value, Variable;
@@ -1818,15 +1819,56 @@ void main() {
               ),
             );
         if (stampedBack) {
+          const ownV30 = '11111111-1111-1111-1111-111111111111';
+          final ownMaster = Uint8List(32)..[0] = 1;
+          await current
+              .into(current.accountSessions)
+              .insert(
+                AccountSessionsCompanion.insert(
+                  singletonId: const Value(1),
+                  userIdCiphertext: Uint8List.fromList(utf8.encode(ownV30)),
+                  deviceIdCiphertext: Value(
+                    Uint8List.fromList(utf8.encode(_deviceV19)),
+                  ),
+                  scope: 1,
+                  tokenMetadataCiphertext: Uint8List(0),
+                  serverProfileCiphertext: Uint8List.fromList(
+                    utf8.encode('owner'),
+                  ),
+                ),
+              );
+          await current
+              .into(current.secureSecrets)
+              .insert(
+                SecureSecretsCompanion.insert(
+                  secretId: 'account-cross-signing-state-v1',
+                  kind: 1,
+                  wrappedCiphertextOrOpaqueHandle: _identityPackageForMigration(
+                    userId: protocolUuidBytes(ownV30),
+                    masterPub: ownMaster,
+                  ),
+                  formatVersion: 1,
+                ),
+              );
+          final claimSig = Uint8List(64)..[0] = 2;
           await current
               .into(current.peerVerificationClaims)
               .insert(
                 PeerVerificationClaimsCompanion.insert(
+                  subjectUserId: ownV30,
                   peerUserId: _userV19,
                   signerUserId: _userV19,
-                  subjectMasterPublic: Uint8List(32)..[0] = 1,
-                  signature: Uint8List(64)..[0] = 2,
-                  rawNoticeBytes: Uint8List(140)..[0] = 3,
+                  subjectMasterPublic: ownMaster,
+                  signature: claimSig,
+                  rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+                    MasterVerificationNoticeRecord(
+                      signerUserId: protocolUuidBytes(_userV19),
+                      subjectUserId: protocolUuidBytes(ownV30),
+                      subjectMasterPublic: ownMaster,
+                      signature: claimSig,
+                      replyRequested: true,
+                    ),
+                  ),
                   replyRequested: true,
                   receivedAtMs: 1700000000000,
                   fromSnapshot: const Value(true),
@@ -1960,7 +2002,7 @@ void main() {
         expect(
           (await migrated.customSelect('PRAGMA user_version').getSingle())
               .read<int>('user_version'),
-          29,
+          LocalDatabase.currentSchemaVersion,
         );
       },
     );
@@ -1985,6 +2027,350 @@ void main() {
     await insert('device-a');
     await expectLater(insert('device-b', tokens: 5), throwsA(anything));
     await expectLater(insert('device-c', probes: -1), throwsA(anything));
+  });
+
+  group('schema 30 subject-bound peer verification claims', () {
+    const ownerA = 'aaaaaaaa-1111-1111-1111-111111111111';
+    const ownerB = 'bbbbbbbb-2222-2222-2222-222222222222';
+    const peerOne = '33333333-3333-3333-3333-333333333333';
+    const peerTwo = '44444444-4444-4444-4444-444444444444';
+    const peerThree = '55555555-5555-5555-5555-555555555555';
+    const peerFour = '66666666-6666-6666-6666-666666666666';
+
+    Uint8List filled(int b, int n) => Uint8List.fromList(List.filled(n, b));
+
+    Future<void> seedV29ClaimsSchema(
+      Database raw, {
+      String? ownershipRecordUserId,
+      String? sessionUserId,
+      String? secretPackageUserId,
+      Uint8List? secretMasterPublic,
+      bool includeSession = true,
+      bool includeSecret = true,
+    }) async {
+      // Build a schema-29 table shape (without subject_user_id) and set version 29.
+      raw.execute('DROP TABLE IF EXISTS peer_verification_claims');
+      raw.execute(
+        'CREATE TABLE "peer_verification_claims" ('
+        '"peer_user_id" TEXT NOT NULL, '
+        '"signer_user_id" TEXT NOT NULL, '
+        '"subject_master_public" BLOB NOT NULL, '
+        '"signature" BLOB NOT NULL, '
+        '"raw_notice_bytes" BLOB NOT NULL, '
+        '"reply_requested" INTEGER NOT NULL CHECK ("reply_requested" IN (0, 1)), '
+        '"received_at_ms" INTEGER NOT NULL, '
+        '"from_snapshot" INTEGER NOT NULL DEFAULT 0 CHECK ("from_snapshot" IN (0, 1)), '
+        'PRIMARY KEY ("peer_user_id"))',
+      );
+      if (ownershipRecordUserId != null) {
+        final payload = utf8.encode(
+          jsonEncode(<String, Object?>{
+            'version': 1,
+            'user_id': ownershipRecordUserId,
+            'device_id': _deviceV19,
+          }),
+        );
+        raw.execute(
+          'INSERT OR REPLACE INTO local_preferences '
+          '(preference_key, value_ciphertext, value_version) VALUES (?, ?, ?)',
+          ['protected_store.ownership.v1', payload, 1],
+        );
+      }
+      if (includeSession && sessionUserId != null) {
+        raw.execute(
+          'INSERT OR REPLACE INTO account_session '
+          '(singleton_id, user_id_ciphertext, device_id_ciphertext, scope, '
+          'token_metadata_ciphertext, server_profile_ciphertext) '
+          'VALUES (?, ?, ?, ?, ?, ?)',
+          [
+            1,
+            utf8.encode(sessionUserId),
+            utf8.encode(_deviceV19),
+            1,
+            Uint8List(0),
+            utf8.encode('alice'),
+          ],
+        );
+      }
+      if (includeSecret && secretPackageUserId != null) {
+        raw.execute(
+          'INSERT OR REPLACE INTO secure_secrets '
+          '(secret_id, kind, wrapped_ciphertext_or_opaque_handle, format_version) '
+          'VALUES (?, ?, ?, ?)',
+          [
+            'account-cross-signing-state-v1',
+            1,
+            _identityPackageForMigration(
+              userId: protocolUuidBytes(secretPackageUserId),
+              masterPub: secretMasterPublic ?? filled(0x11, 32),
+            ),
+            1,
+          ],
+        );
+      }
+      raw.execute('PRAGMA user_version = 29');
+    }
+
+    void insertLegacyClaim(
+      Database raw, {
+      required String peerId,
+      required String signerId,
+      required Uint8List masterPub,
+      required Uint8List signature,
+      required Uint8List rawBytes,
+      int replyRequested = 1,
+      int receivedAtMs = 1000,
+      int fromSnapshot = 0,
+    }) {
+      raw.execute(
+        'INSERT INTO peer_verification_claims '
+        '(peer_user_id, signer_user_id, subject_master_public, signature, '
+        'raw_notice_bytes, reply_requested, received_at_ms, from_snapshot) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          peerId,
+          signerId,
+          masterPub,
+          signature,
+          rawBytes,
+          replyRequested,
+          receivedAtMs,
+          fromSnapshot,
+        ],
+      );
+    }
+
+    test(
+      'retains only rows matching active owner, current master key, and canonical kind-3 wire bytes; quarantines invalid, stale-key, and wrong-subject rows',
+      () async {
+        final masterA = filled(0x11, 32);
+        final masterStale = filled(0x22, 32);
+        final sigValid = filled(0x31, 64);
+        final sigWrongSub = filled(0x32, 64);
+        final sigStale = filled(0x33, 64);
+        final sigCorrupt = filled(0x34, 64);
+
+        final seeded = LocalDatabase(NativeDatabase(databaseFile));
+        await seeded.customSelect('SELECT 1').get();
+        await seeded.close();
+
+        final raw = sqlite3.open(databaseFile.path);
+        await seedV29ClaimsSchema(
+          raw,
+          ownershipRecordUserId: ownerA,
+          sessionUserId: ownerA,
+          secretPackageUserId: ownerA,
+          secretMasterPublic: masterA,
+        );
+        // 1. Valid claim for ownerA and masterA.
+        insertLegacyClaim(
+          raw,
+          peerId: peerOne.toUpperCase(),
+          signerId: peerOne.toUpperCase(),
+          masterPub: masterA,
+          signature: sigValid,
+          rawBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(peerOne),
+              subjectUserId: protocolUuidBytes(ownerA),
+              subjectMasterPublic: masterA,
+              signature: sigValid,
+              replyRequested: true,
+            ),
+          ),
+          replyRequested: 1,
+          receivedAtMs: 5000,
+        );
+        // 2. Wrong subject (signed for ownerB while store belongs to ownerA).
+        insertLegacyClaim(
+          raw,
+          peerId: peerTwo,
+          signerId: peerTwo,
+          masterPub: masterA,
+          signature: sigWrongSub,
+          rawBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(peerTwo),
+              subjectUserId: protocolUuidBytes(ownerB),
+              subjectMasterPublic: masterA,
+              signature: sigWrongSub,
+              replyRequested: false,
+            ),
+          ),
+          replyRequested: 0,
+          receivedAtMs: 5001,
+        );
+        // 3. Stale master key.
+        insertLegacyClaim(
+          raw,
+          peerId: peerThree,
+          signerId: peerThree,
+          masterPub: masterStale,
+          signature: sigStale,
+          rawBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(peerThree),
+              subjectUserId: protocolUuidBytes(ownerA),
+              subjectMasterPublic: masterStale,
+              signature: sigStale,
+              replyRequested: false,
+            ),
+          ),
+          replyRequested: 0,
+          receivedAtMs: 5002,
+        );
+        // 4. Corrupt non-CPCTV001 raw bytes.
+        insertLegacyClaim(
+          raw,
+          peerId: peerFour,
+          signerId: peerFour,
+          masterPub: masterA,
+          signature: sigCorrupt,
+          rawBytes: filled(0x77, 140),
+          replyRequested: 0,
+          receivedAtMs: 5003,
+        );
+        raw.close();
+
+        final upgraded = LocalDatabase(NativeDatabase(databaseFile));
+        addTearDown(upgraded.close);
+
+        final claims = await upgraded
+            .select(upgraded.peerVerificationClaims)
+            .get();
+        expect(claims, hasLength(1));
+        expect(claims.single.subjectUserId, ownerA);
+        expect(claims.single.peerUserId, peerOne);
+        expect(claims.single.signerUserId, peerOne);
+        expect(claims.single.receivedAtMs, 5000);
+
+        final quarantine = await upgraded
+            .select(upgraded.quarantineRecords)
+            .get();
+        expect(quarantine.where((r) => r.reasonCode == 31), hasLength(3));
+      },
+    );
+
+    test(
+      'discards and quarantines all legacy claims when owner is ambiguous or local master key is missing',
+      () async {
+        final masterA = filled(0x11, 32);
+        final sigValid = filled(0x31, 64);
+
+        final seeded = LocalDatabase(NativeDatabase(databaseFile));
+        await seeded.customSelect('SELECT 1').get();
+        await seeded.close();
+
+        final raw = sqlite3.open(databaseFile.path);
+        // Ambiguous: ownership pref says ownerB while account_session says ownerA.
+        await seedV29ClaimsSchema(
+          raw,
+          ownershipRecordUserId: ownerB,
+          sessionUserId: ownerA,
+          secretPackageUserId: ownerA,
+          secretMasterPublic: masterA,
+        );
+        insertLegacyClaim(
+          raw,
+          peerId: peerOne,
+          signerId: peerOne,
+          masterPub: masterA,
+          signature: sigValid,
+          rawBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(peerOne),
+              subjectUserId: protocolUuidBytes(ownerA),
+              subjectMasterPublic: masterA,
+              signature: sigValid,
+              replyRequested: true,
+            ),
+          ),
+        );
+        raw.close();
+
+        final upgraded = LocalDatabase(NativeDatabase(databaseFile));
+        addTearDown(upgraded.close);
+        expect(
+          await upgraded.select(upgraded.peerVerificationClaims).get(),
+          isEmpty,
+        );
+        final quarantine = await upgraded
+            .select(upgraded.quarantineRecords)
+            .get();
+        expect(quarantine.where((r) => r.reasonCode == 31), hasLength(1));
+      },
+    );
+
+    test(
+      'schema 30 check constraints enforce canonical lowercase subject_user_id and evidence sizes',
+      () async {
+        final fresh = LocalDatabase(NativeDatabase.memory());
+        addTearDown(fresh.close);
+        final rawSig = filled(0x41, 64);
+        final master = filled(0x11, 32);
+        final validRaw = encodeKind3VerificationNoticeBytes(
+          MasterVerificationNoticeRecord(
+            signerUserId: protocolUuidBytes(peerOne),
+            subjectUserId: protocolUuidBytes(ownerA),
+            subjectMasterPublic: master,
+            signature: rawSig,
+            replyRequested: false,
+          ),
+        );
+
+        await expectLater(
+          fresh
+              .into(fresh.peerVerificationClaims)
+              .insert(
+                PeerVerificationClaimsCompanion.insert(
+                  subjectUserId: ownerA.toUpperCase(),
+                  peerUserId: peerOne,
+                  signerUserId: peerOne,
+                  subjectMasterPublic: master,
+                  signature: rawSig,
+                  rawNoticeBytes: validRaw,
+                  replyRequested: false,
+                  receivedAtMs: 1000,
+                ),
+              ),
+          throwsA(anything),
+        );
+        await expectLater(
+          fresh
+              .into(fresh.peerVerificationClaims)
+              .insert(
+                PeerVerificationClaimsCompanion.insert(
+                  subjectUserId: ownerA,
+                  peerUserId: ownerA,
+                  signerUserId: ownerA,
+                  subjectMasterPublic: master,
+                  signature: rawSig,
+                  rawNoticeBytes: validRaw,
+                  replyRequested: false,
+                  receivedAtMs: 1000,
+                ),
+              ),
+          throwsA(anything),
+        );
+        await expectLater(
+          fresh
+              .into(fresh.peerVerificationClaims)
+              .insert(
+                PeerVerificationClaimsCompanion.insert(
+                  subjectUserId: ownerA,
+                  peerUserId: peerOne,
+                  signerUserId: peerOne,
+                  subjectMasterPublic: master,
+                  signature: rawSig,
+                  rawNoticeBytes: filled(0, 12),
+                  replyRequested: false,
+                  receivedAtMs: 1000,
+                ),
+              ),
+          throwsA(anything),
+        );
+      },
+    );
   });
 }
 
@@ -2189,4 +2575,22 @@ final class _FailAfterSchemaCreation extends StorageMigrationHooks {
   Future<void> afterUpgrade(int from, int to) {
     throw StateError('fault-injected migration failure');
   }
+}
+
+Uint8List _identityPackageForMigration({
+  required Uint8List userId,
+  required Uint8List masterPub,
+}) {
+  final builder = BytesBuilder(copy: false)
+    ..add('CPIDV001'.codeUnits)
+    ..addByte(0)
+    ..add(userId)
+    ..add(masterPub)
+    ..add(List<int>.filled(32, 0x31))
+    ..add(List<int>.filled(32, 0x32))
+    ..add(List<int>.filled(64, 0x41))
+    ..add([0, 0])
+    ..add([0, 0, 0, 0])
+    ..add(List<int>.filled(96, 0x51));
+  return builder.toBytes();
 }
