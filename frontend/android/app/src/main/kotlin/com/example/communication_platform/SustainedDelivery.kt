@@ -161,13 +161,14 @@ internal object SustainedDelivery {
     ): MethodChannel =
         MethodChannel(messenger, CHANNEL).also { channel ->
             channel.setMethodCallHandler { call, result ->
-                handle(context.applicationContext, activity, call, result)
+                handle(context.applicationContext, activity, channel, call, result)
             }
         }
 
     private fun handle(
         context: Context,
         activity: android.app.Activity?,
+        channel: MethodChannel,
         call: MethodCall,
         result: MethodChannel.Result,
     ) {
@@ -207,7 +208,7 @@ internal object SustainedDelivery {
                 awaitTransition(context, stop(context), result)
             }
             "finished" -> {
-                run?.finish()
+                run?.takeIf { it.channel === channel }?.finish()
                 result.success(null)
             }
             else -> result.notImplemented()
@@ -331,14 +332,25 @@ internal object SustainedDelivery {
             return false
         }
         val applicationContext = context.applicationContext
-        val started = SustainedRun(
+        lateinit var started: SustainedRun
+        started = SustainedRun(
             context = applicationContext,
             attachChannels = { messenger ->
                 // A headless engine reaches only the plugins Flutter registers
                 // automatically. Everything this application owns has to be put
                 // on it here, and an engine without the protected-storage
                 // channel could not open its database at all.
-                ProtectedStorageChannel(applicationContext).attach(messenger)
+                val storage = ProtectedStorageChannel(applicationContext)
+                MethodChannel(messenger, ProtectedStorageChannel.NAME)
+                    .setMethodCallHandler { call, result ->
+                        if (run !== started || started.isSettled()) {
+                            result.error("storage_unavailable", null, null)
+                            return@setMethodCallHandler
+                        }
+                        if (!storage.handle(call, result)) {
+                            result.notImplemented()
+                        }
+                    }
                 MessageAlertChannel(applicationContext).attach(messenger)
                 BackgroundDelivery.attach(applicationContext, messenger)
                 attach(applicationContext, messenger)
@@ -386,6 +398,8 @@ internal object SustainedDelivery {
         var channel: MethodChannel? = null
             private set
         private var settled = false
+
+        fun isSettled(): Boolean = settled
 
         fun start(): Boolean {
             return try {

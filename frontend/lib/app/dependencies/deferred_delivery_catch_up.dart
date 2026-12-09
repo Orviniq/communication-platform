@@ -182,19 +182,30 @@ Future<DeferredCatchUpOutcome> _catchUp(
   if (standDown.standDownRequested) {
     return DeferredCatchUpOutcome.displaced;
   }
+  final sessionGeneration = runtime.localStorage.generation;
+  bool isCurrent() =>
+      !standDown.standDownRequested &&
+      runtime.localStorage.generation == sessionGeneration;
+
   final boundary = (restored as Success<AccountSessionBoundary>).value;
   final scope = (userId: boundary.userId, deviceId: boundary.deviceId!);
   final engine = await container.read(durableSyncEngineProvider(scope).future);
+  if (!isCurrent()) {
+    return DeferredCatchUpOutcome.displaced;
+  }
   // The engine reads the same signal between envelopes, batches and pages, so
   // a run displaced mid-drain stops after the transaction it is holding rather
   // than after the whole cycle.
   final cycle = await engine.synchronize();
-  if (standDown.standDownRequested) {
+  if (!isCurrent()) {
     // The alert pass is deliberately skipped: the foreground owns the shade
     // from here, and it reconciles from the same committed state.
     return DeferredCatchUpOutcome.displaced;
   }
-  await _reconcileAlerts(container);
+  await _reconcileAlerts(container, isCurrent: isCurrent);
+  if (!isCurrent()) {
+    return DeferredCatchUpOutcome.displaced;
+  }
   // And, last, whether the opt-in sustained capability should be running.
   //
   // This is how it comes back after a restart and after an update, both of
@@ -203,15 +214,27 @@ Future<DeferredCatchUpOutcome> _catchUp(
   // only a Dart isolate that has opened it knows whether there is anything to
   // start, and starting first and asking afterwards would show a permanent
   // entry to people who chose nothing.
-  await _reconcileSustainedDelivery(container);
+  await _reconcileSustainedDelivery(container, isCurrent: isCurrent);
+  if (!isCurrent()) {
+    return DeferredCatchUpOutcome.displaced;
+  }
   return cycle is Success
       ? DeferredCatchUpOutcome.delivered
       : DeferredCatchUpOutcome.cycleFailed;
 }
 
-Future<void> _reconcileSustainedDelivery(ProviderContainer container) async {
+Future<void> _reconcileSustainedDelivery(
+  ProviderContainer container, {
+  required bool Function() isCurrent,
+}) async {
   try {
+    if (!isCurrent()) {
+      return;
+    }
     final database = await container.read(localDatabaseProvider.future);
+    if (!isCurrent()) {
+      return;
+    }
     await ReconcileSustainedDelivery(
       platform: const PlatformSustainedDeliveryPort(
         strings: resolveSustainedDeliveryStrings,
@@ -225,9 +248,18 @@ Future<void> _reconcileSustainedDelivery(ProviderContainer container) async {
   }
 }
 
-Future<void> _reconcileAlerts(ProviderContainer container) async {
+Future<void> _reconcileAlerts(
+  ProviderContainer container, {
+  required bool Function() isCurrent,
+}) async {
   try {
+    if (!isCurrent()) {
+      return;
+    }
     final database = await container.read(localDatabaseProvider.future);
+    if (!isCurrent()) {
+      return;
+    }
     await ReconcileMessageAlerts(
       store: DriftMessageAlertStore(database),
       presenter: container.read(messageAlertPresenterProvider),

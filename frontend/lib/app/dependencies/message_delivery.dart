@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:communication_platform/app/dependencies/core_providers.dart';
+import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/networking_foundation.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
@@ -12,6 +13,8 @@ import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_providers.dart';
 import 'package:communication_platform/core/application/signal_router.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
 import 'package:communication_platform/features/networking/application/ports/realtime_gateway.dart';
 import 'package:communication_platform/features/signals/application/presence_channel.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
@@ -109,7 +112,17 @@ final class MessageDeliverySession {
   static Future<MessageDeliverySession> compose(
     Ref ref, {
     required PairwiseSyncScope scope,
+    int? expectedGeneration,
   }) async {
+    final runtime = ref.read(localStorageRuntimeProvider);
+    final generation = expectedGeneration ?? runtime.generation;
+    void requireSession() {
+      if (!ref.mounted || runtime.generation != generation) {
+        throw StateError('Delivery session ended.');
+      }
+    }
+
+    requireSession();
     final platform = await ref.read(deliveryPlatformPortsProvider)();
     final realtime = GatewayRealtimeSyncAdapter();
     try {
@@ -121,8 +134,11 @@ final class MessageDeliverySession {
       // retires a token, so two owners renewing at once both keep working ones
       // (ADR-083).
       await platform.polling.awaitExclusiveOwnership();
+      requireSession();
       final store = await ref.read(durableSyncStoreProvider.future);
+      requireSession();
       final engine = await ref.read(durableSyncEngineProvider(scope).future);
+      requireSession();
       // The gateway comes from the shared foundation, so this socket presents
       // the same session token, renews through the same single-flight
       // coordinator, and terminates its TLS chain at the same provisioned
@@ -141,10 +157,18 @@ final class MessageDeliverySession {
       PresenceChannel? presence;
       try {
         signals = await ref.read(signalRouterProvider(scope).future);
-        presence = await ref.read(presenceChannelProvider(scope).future);
+        if (runtime.generation != generation || !ref.mounted) {
+          signals = null;
+        } else {
+          presence = await ref.read(presenceChannelProvider(scope).future);
+          if (runtime.generation != generation || !ref.mounted) {
+            presence = null;
+          }
+        }
       } on Object {
         // Whatever was composed is still started and stopped below.
       }
+      requireSession();
       return MessageDeliverySession._(
         realtime: realtime,
         platform: platform,
@@ -183,6 +207,7 @@ final class MessageDeliverySession {
   final GatewayRealtimeSyncAdapter _realtime;
   final DeliveryPlatformPorts _platform;
   final RealtimeGateway _gateway;
+  Future<void>? _beginDisposeRun;
 
   /// Call signalling rides this session's connection rather than a socket of
   /// its own: the same token, the same provisioned trust, and the one
@@ -215,29 +240,51 @@ final class MessageDeliverySession {
     await _platform.polling.schedule(minimumInterval: deferredCatchUpInterval);
   }
 
+  /// Whether the caller is running inside the supervisor's active delivery
+  /// cycle, so waiting on that cycle would deadlock teardown.
+  bool get isCurrentZoneActiveCycle => _supervisor.isCurrentZoneActiveCycle;
+
+  /// Stops session listeners, transport, and platform polling without waiting
+  /// for an in-flight delivery cycle outside the current zone.
+  Future<void> beginDispose() {
+    final running = _beginDisposeRun;
+    if (running != null) {
+      return running;
+    }
+    final run = () async {
+      await _disconnects?.cancel();
+      _disconnects = null;
+      await _presence?.stop();
+      await _signals?.stop();
+      await _voiceSignals.detach(_gateway);
+      await _supervisor.beginDispose();
+      // Before the platform ports are released, because releasing them takes the
+      // channel handler with them.
+      try {
+        await _platform.polling.cancel();
+      } on Object {
+        // The job outliving a session costs one wasted wake-up, which the
+        // headless entry point then disarms for itself. Failing to stop is never
+        // a reason to leave the rest of the session running.
+      }
+      await _realtime.dispose();
+      await _platform.dispose();
+    }();
+    _beginDisposeRun = run;
+    return run;
+  }
+
+  /// Waits for any supervisor cycle running outside the caller's zone.
+  Future<void> waitForActiveCycle() => _supervisor.waitForActiveCycle();
+
   /// Stops the session, and disarms the deferred catch-up with it.
   ///
   /// A session stops because there is no longer a signed-in device to deliver
   /// to, so leaving the job armed would wake the process every interval to
   /// discover exactly that.
   Future<void> dispose() async {
-    await _disconnects?.cancel();
-    _disconnects = null;
-    await _presence?.stop();
-    await _signals?.stop();
-    await _voiceSignals.detach(_gateway);
-    await _supervisor.dispose();
-    // Before the platform ports are released, because releasing them takes the
-    // channel handler with them.
-    try {
-      await _platform.polling.cancel();
-    } on Object {
-      // The job outliving a session costs one wasted wake-up, which the
-      // headless entry point then disarms for itself. Failing to stop is never
-      // a reason to leave the rest of the session running.
-    }
-    await _realtime.dispose();
-    await _platform.dispose();
+    await beginDispose();
+    await waitForActiveCycle();
   }
 }
 
@@ -262,10 +309,17 @@ final messageDeliveryControllerProvider =
     );
 
 final class MessageDeliveryController extends Notifier<MessageDeliveryStage> {
+  static final Object _transitionZoneKey = Object();
+
   Future<void> _transitions = Future<void>.value();
+  Object? _activeTransitionToken;
+  Future<void>? _activeStop;
   MessageDeliverySession? _session;
+  MessageDeliverySession? _stoppingSession;
   String? _wantedUserId;
   String? _startedUserId;
+  int? _wantedGeneration;
+  int _generation = 0;
   bool _closed = false;
 
   /// The transition queue, so a test can await composition instead of pumping
@@ -275,27 +329,62 @@ final class MessageDeliveryController extends Notifier<MessageDeliveryStage> {
 
   @override
   MessageDeliveryStage build() {
+    final runtime = ref.watch(localStorageRuntimeProvider);
+    _generation = ref.watch(storageGenerationProvider);
+    late final StorageTeardownParticipant participant;
+    participant = StorageTeardownCallback(
+      (_) => _handleStorageTeardown(runtime),
+    );
+    runtime.addTeardownParticipant(participant);
     ref.onDispose(() {
       _closed = true;
-      final session = _session;
-      _session = null;
       _wantedUserId = null;
-      if (session != null) {
-        unawaited(session.dispose());
-      }
+      _wantedGeneration = null;
+      unawaited(
+        _stop().whenComplete(
+          () => runtime.removeTeardownParticipant(participant),
+        ),
+      );
     });
     ref.listen(
       authenticationControllerProvider,
-      (previous, next) => _enqueue(next),
+      (previous, next) => _enqueue(next, runtime),
       fireImmediately: true,
     );
     return MessageDeliveryStage.idle;
   }
 
-  void _enqueue(AuthenticationViewState view) {
+  Future<void> _handleStorageTeardown(SecureLocalStorageRuntime runtime) async {
+    _wantedUserId = null;
+    _wantedGeneration = null;
+    final activeToken = _activeTransitionToken;
+    if (activeToken != null &&
+        !identical(Zone.current[_transitionZoneKey], activeToken)) {
+      await _transitions.catchError((Object _) {});
+    }
+    await _stop();
+  }
+
+  void _enqueue(
+    AuthenticationViewState view,
+    SecureLocalStorageRuntime runtime,
+  ) {
     final userId = _deliverableUserId(view);
+    final generation = runtime.generation;
     _wantedUserId = userId;
-    _transitions = _transitions.then((_) => _apply(userId));
+    _wantedGeneration = userId == null ? null : generation;
+    _transitions = _transitions.then((_) {
+      final token = Object();
+      _activeTransitionToken = token;
+      return runZoned(
+        () => _apply(userId, generation, runtime),
+        zoneValues: <Object?, Object?>{_transitionZoneKey: token},
+      ).whenComplete(() {
+        if (identical(_activeTransitionToken, token)) {
+          _activeTransitionToken = null;
+        }
+      });
+    });
   }
 
   /// Delivery requires a device-bound full session, and stops the moment a
@@ -320,7 +409,11 @@ final class MessageDeliveryController extends Notifier<MessageDeliveryStage> {
     };
   }
 
-  Future<void> _apply(String? userId) async {
+  Future<void> _apply(
+    String? userId,
+    int generation,
+    SecureLocalStorageRuntime runtime,
+  ) async {
     if (_closed) {
       return;
     }
@@ -328,29 +421,60 @@ final class MessageDeliveryController extends Notifier<MessageDeliveryStage> {
       await _stop();
       return;
     }
+    if (runtime.generation != _generation || runtime.generation != generation) {
+      await _stop();
+      return;
+    }
     if (_session != null && _startedUserId == userId) {
       return;
     }
     await _stop();
-    await _start(userId);
+    await _start(userId, generation, runtime);
   }
 
-  Future<void> _start(String userId) async {
+  Future<void> _start(
+    String userId,
+    int generation,
+    SecureLocalStorageRuntime runtime,
+  ) async {
+    if (_closed ||
+        _wantedUserId != userId ||
+        _wantedGeneration != generation ||
+        runtime.generation != generation) {
+      return;
+    }
     _setStage(MessageDeliveryStage.starting);
     MessageDeliverySession? session;
     try {
       final deviceId = await ref.read(currentMessagingDeviceIdProvider.future);
+      if (_closed ||
+          _wantedUserId != userId ||
+          _wantedGeneration != generation ||
+          runtime.generation != generation) {
+        return;
+      }
       session = await MessageDeliverySession.compose(
         ref,
         scope: (userId: userId, deviceId: deviceId),
+        expectedGeneration: generation,
       );
-      if (_closed || _wantedUserId != userId) {
+      if (_closed ||
+          _wantedUserId != userId ||
+          _wantedGeneration != generation ||
+          runtime.generation != generation) {
         await session.dispose();
         return;
       }
       _session = session;
       _startedUserId = userId;
       await session.start();
+      if (_closed ||
+          _wantedUserId != userId ||
+          _wantedGeneration != generation ||
+          runtime.generation != generation) {
+        await _stop();
+        return;
+      }
       _setStage(MessageDeliveryStage.running);
     } on Object {
       // Composition failed — most plausibly because protected storage is
@@ -361,18 +485,41 @@ final class MessageDeliveryController extends Notifier<MessageDeliveryStage> {
         _startedUserId = null;
       }
       await session?.dispose();
-      _setStage(MessageDeliveryStage.unavailable);
+      _setStage(
+        _wantedUserId == userId
+            ? MessageDeliveryStage.unavailable
+            : MessageDeliveryStage.idle,
+      );
     }
   }
 
-  Future<void> _stop() async {
+  Future<void> _stop() {
+    final running = _activeStop;
+    if (running != null) {
+      final stopping = _stoppingSession;
+      if (stopping != null && stopping.isCurrentZoneActiveCycle) {
+        return stopping.beginDispose();
+      }
+      return running;
+    }
     final session = _session;
     _session = null;
+    _stoppingSession = session;
     _startedUserId = null;
-    if (session != null) {
-      await session.dispose();
-    }
-    _setStage(MessageDeliveryStage.idle);
+    final run = () async {
+      if (session != null) {
+        await session.beginDispose();
+        await session.waitForActiveCycle();
+      }
+      _setStage(MessageDeliveryStage.idle);
+    }();
+    _activeStop = run;
+    return run.whenComplete(() {
+      if (identical(_activeStop, run)) {
+        _activeStop = null;
+        _stoppingSession = null;
+      }
+    });
   }
 
   void _setStage(MessageDeliveryStage stage) {

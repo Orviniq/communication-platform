@@ -90,6 +90,10 @@ final class SecureLocalStorageRuntime {
   Stream<StorageLifecycleEvent> get lifecycleEvents =>
       _lifecycleController.stream;
 
+  /// Waits for any serialized open, close, prepare, or wipe already queued on
+  /// this runtime to settle.
+  Future<void> awaitPendingOperations() => _runSerialized(() async {});
+
   void addTeardownParticipant(StorageTeardownParticipant participant) {
     _teardownParticipants.add(participant);
   }
@@ -219,7 +223,7 @@ final class SecureLocalStorageRuntime {
     return _runSerialized(() async {
       try {
         if (await erasureCleanupJournal.read() != null) {
-          await existingDb?.close();
+          await _closeLocked(existingDb, reason: null);
           return const Result.failure(
             StorageFailure(StorageFailureKind.unavailable),
           );
@@ -236,7 +240,7 @@ final class SecureLocalStorageRuntime {
       }
 
       if (generation != _generation) {
-        await existingDb?.close();
+        await _closeLocked(existingDb, reason: null);
         return const Result.failure(
           CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
         );

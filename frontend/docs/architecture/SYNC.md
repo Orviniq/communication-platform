@@ -565,7 +565,10 @@ ADR-046 makes delivery layered, and every layer drives this same engine.
 `MessageDeliveryController` owns the signed-in activity's delivery session.
 Android's [BackgroundDelivery arbiter](../../android/app/src/main/kotlin/com/example/communication_platform/BackgroundDelivery.kt)
 prioritizes the activity, then the opt-in sustained service, then the deferred
-job. The lower-priority run yields at work boundaries. This is in-process
+job. The lower-priority run yields at work boundaries, and `OwnershipSerializedBootstrapHost`
+holds protected storage and delivery composition behind delivery-owner acquisition
+so startup fails closed with explicit retry on ownership timeout instead of opening
+storage while a background worker still holds an older generation. This is in-process
 coordination. Drift persists the inbox, outbox, held rows and checkpoints across
 process death. Recovery resumes from those writes, with idempotent retries for
 acknowledgements and reuse of recorded ciphertext for sends.

@@ -6,6 +6,7 @@ import 'package:communication_platform/app/dependencies/local_storage_providers.
 import 'package:communication_platform/app/dependencies/message_delivery.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
+import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/attachments/application/attachment_crypto_service.dart';
 import 'package:communication_platform/features/attachments/application/attachment_downloads.dart';
@@ -24,6 +25,7 @@ import 'package:communication_platform/features/attachments/infrastructure/drift
 import 'package:communication_platform/features/attachments/infrastructure/drift_attachment_local_state.dart';
 import 'package:communication_platform/features/attachments/infrastructure/method_channel_attachment_platform.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
 import 'package:communication_platform/features/messaging/application/conversation_use_cases.dart';
 import 'package:communication_platform/features/messaging/application/ports/attachment_sweep_port.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
@@ -185,6 +187,19 @@ final attachmentTransferServiceProvider =
 /// closes it: every job is cancelled and every copy deleted.
 final attachmentUploadsProvider =
     Provider.family<AttachmentUploads, MessagingScope>((ref, scope) {
+      final runtime = ref.watch(localStorageRuntimeProvider);
+      final generation = ref.watch(storageGenerationProvider);
+      Future<T> requireSession<T>(Future<T> Function() action) async {
+        if (!ref.mounted || runtime.generation != generation) {
+          throw StateError('Attachment upload session ended.');
+        }
+        final value = await action();
+        if (!ref.mounted || runtime.generation != generation) {
+          throw StateError('Attachment upload session ended.');
+        }
+        return value;
+      }
+
       final uploads = AttachmentUploads(
         platform: ref.watch(attachmentPlatformProvider),
         holds: ref.watch(attachmentOutgoingHoldsProvider),
@@ -196,16 +211,30 @@ final attachmentUploadsProvider =
           );
         },
         clock: ref.watch(timeSourceProvider),
-        files: () => ref.read(attachmentFileCacheProvider.future),
-        allowance: () => ref.read(attachmentAllowanceProvider.future),
-        states: () => ref.read(attachmentLocalStateProvider.future),
-        transfer: () =>
-            ref.read(attachmentTransferServiceProvider(scope).future),
-        messages: () async => _ConversationAttachmentMessages(
-          sender: await ref.read(sendConversationEventsProvider(scope).future),
-          scope: scope,
+        files: () =>
+            requireSession(() => ref.read(attachmentFileCacheProvider.future)),
+        allowance: () =>
+            requireSession(() => ref.read(attachmentAllowanceProvider.future)),
+        states: () =>
+            requireSession(() => ref.read(attachmentLocalStateProvider.future)),
+        transfer: () => requireSession(
+          () => ref.read(attachmentTransferServiceProvider(scope).future),
         ),
+        messages: () => requireSession(() async {
+          return _ConversationAttachmentMessages(
+            sender: await ref.read(
+              sendConversationEventsProvider(scope).future,
+            ),
+            scope: scope,
+            isSessionCurrent: () =>
+                ref.mounted && runtime.generation == generation,
+          );
+        }),
       );
+      final teardownParticipant = StorageTeardownCallback(
+        (_) => uploads.close(),
+      );
+      runtime.addTeardownParticipant(teardownParticipant);
       // Heard through the container, as the downloads hear it: an upload goes
       // on after its chat is closed, when nothing listens to this provider
       // and Riverpod 3 pauses its own subscriptions.
@@ -218,6 +247,7 @@ final attachmentUploadsProvider =
         },
       );
       ref.onDispose(() {
+        runtime.removeTeardownParticipant(teardownParticipant);
         session.close();
         unawaited(uploads.close());
       });
@@ -238,13 +268,33 @@ final attachmentUploadsProvider =
 /// logout that has to stop it.
 final attachmentDownloadsProvider =
     Provider.family<AttachmentDownloads, MessagingScope>((ref, scope) {
+      final runtime = ref.watch(localStorageRuntimeProvider);
+      final generation = ref.watch(storageGenerationProvider);
+      Future<T> requireSession<T>(Future<T> Function() action) async {
+        if (!ref.mounted || runtime.generation != generation) {
+          throw StateError('Attachment download session ended.');
+        }
+        final value = await action();
+        if (!ref.mounted || runtime.generation != generation) {
+          throw StateError('Attachment download session ended.');
+        }
+        return value;
+      }
+
       final downloads = AttachmentDownloads(
         holds: ref.watch(attachmentOutgoingHoldsProvider),
-        files: () => ref.read(attachmentFileCacheProvider.future),
-        states: () => ref.read(attachmentLocalStateProvider.future),
-        transfer: () =>
-            ref.read(attachmentTransferServiceProvider(scope).future),
+        files: () =>
+            requireSession(() => ref.read(attachmentFileCacheProvider.future)),
+        states: () =>
+            requireSession(() => ref.read(attachmentLocalStateProvider.future)),
+        transfer: () => requireSession(
+          () => ref.read(attachmentTransferServiceProvider(scope).future),
+        ),
       );
+      final teardownParticipant = StorageTeardownCallback(
+        (_) => downloads.close(),
+      );
+      runtime.addTeardownParticipant(teardownParticipant);
       final session = ref.container.listen(
         attachmentSessionActiveProvider(scope),
         (_, active) {
@@ -254,6 +304,7 @@ final attachmentDownloadsProvider =
         },
       );
       ref.onDispose(() {
+        runtime.removeTeardownParticipant(teardownParticipant);
         session.close();
         unawaited(downloads.close());
       });
@@ -276,10 +327,12 @@ final class _ConversationAttachmentMessages implements AttachmentMessagePort {
   const _ConversationAttachmentMessages({
     required this.sender,
     required this.scope,
+    required this.isSessionCurrent,
   });
 
   final SendConversationEvents sender;
   final MessagingScope scope;
+  final bool Function() isSessionCurrent;
 
   @override
   Future<Result<void>> send({
@@ -288,6 +341,11 @@ final class _ConversationAttachmentMessages implements AttachmentMessagePort {
     required String? caption,
     required bool imageMessage,
   }) async {
+    if (!isSessionCurrent()) {
+      return const Result.failure(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
+    }
     final sent = await sender.sendAttachments(
       currentUserId: scope.userId,
       currentDeviceId: scope.deviceId,
@@ -320,14 +378,22 @@ final class _FileCacheSweep implements AttachmentSweepPort {
 
   @override
   Future<void> sweepAfterDeletion() async {
+    if (!_ref.mounted) {
+      return;
+    }
     // A picker that is open is writing a copy nothing holds yet, and a sweep
     // now would delete it. What this sweep would have deleted waits for the
     // next one.
     if (_ref.read(attachmentOutgoingHoldsProvider).pickOpen) {
       return;
     }
+    final runtime = _ref.read(localStorageRuntimeProvider);
+    final generation = runtime.generation;
     try {
       final cache = await _ref.read(attachmentFileCacheProvider.future);
+      if (!_ref.mounted || runtime.generation != generation) {
+        return;
+      }
       await cache.sweep(
         liveOutgoing: _ref.read(attachmentLiveOutgoingProvider)(),
       );

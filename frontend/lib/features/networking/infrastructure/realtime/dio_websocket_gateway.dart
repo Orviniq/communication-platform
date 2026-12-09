@@ -23,6 +23,7 @@ final class DioWebSocketGateway implements RealtimeGateway {
     NetworkDiagnostics diagnostics = const NoopNetworkDiagnostics(),
     this.connectTimeout = const Duration(seconds: 10),
     this.keepAlive,
+    this.sessionIsCurrent,
   }) : _socketUri = _socketUriFor(serverOrigin),
        // ignore: prefer_initializing_formals
        _config = config,
@@ -65,6 +66,12 @@ final class DioWebSocketGateway implements RealtimeGateway {
   SocketConnection? _channel;
   StreamSubscription<Object?>? _subscription;
   bool _closingLocally = false;
+  int _connectionGeneration = 0;
+  final bool Function()? sessionIsCurrent;
+  bool get _current => sessionIsCurrent?.call() ?? true;
+  static const _interrupted = CancellationFailure(
+    CancellationFailureKind.lifecycleInterrupted,
+  );
 
   @override
   Stream<RealtimeEvent> get events => _events.stream;
@@ -77,10 +84,15 @@ final class DioWebSocketGateway implements RealtimeGateway {
 
   @override
   Future<Result<void>> connect() async {
+    if (!_current) return const Result.failure(_interrupted);
+    final generation = _connectionGeneration;
     if (_channel != null) {
       return const Result.success(null);
     }
     final tokenResult = await _tokenCoordinator.accessToken();
+    if (!_current || generation != _connectionGeneration) {
+      return const Result.failure(_interrupted);
+    }
     if (tokenResult case FailureResult(failure: final failure)) {
       return Result.failure(failure);
     }
@@ -98,12 +110,16 @@ final class DioWebSocketGateway implements RealtimeGateway {
         accessToken: token.value,
         timeout: connectTimeout,
       );
+      if (!_current || generation != _connectionGeneration) {
+        await channel.close(1000);
+        return const Result.failure(_interrupted);
+      }
       _channel = channel;
       _closingLocally = false;
       _subscription = channel.messages.listen(
-        _onMessage,
-        onError: (_) => _onDone(),
-        onDone: _onDone,
+        (raw) => _onMessage(channel, generation, raw),
+        onError: (_) => _onDone(channel, generation),
+        onDone: () => _onDone(channel, generation),
         cancelOnError: true,
       );
       _record(NetworkOutcome.succeeded, started);
@@ -126,6 +142,7 @@ final class DioWebSocketGateway implements RealtimeGateway {
   @override
   Future<Result<void>> send(Map<String, Object?> frame) async {
     final channel = _channel;
+    if (!_current) return const Result.failure(_interrupted);
     if (channel == null) {
       return const Result.failure(
         TransportFailure(TransportFailureKind.offline),
@@ -154,11 +171,16 @@ final class DioWebSocketGateway implements RealtimeGateway {
     return const Result.success(null);
   }
 
-  void _onMessage(Object? raw) {
+  void _onMessage(SocketConnection channel, int generation, Object? raw) {
+    if (!_current ||
+        generation != _connectionGeneration ||
+        !identical(channel, _channel)) {
+      return;
+    }
     if (raw is! String ||
         utf8.encode(raw).length >
             ApiContractLimits.maximumWebSocketFrameBytes) {
-      unawaited(_closeForProtocolViolation());
+      unawaited(_closeForProtocolViolation(channel, generation));
       return;
     }
     try {
@@ -168,9 +190,9 @@ final class DioWebSocketGateway implements RealtimeGateway {
         _events.add(event);
       }
     } on FormatException {
-      unawaited(_closeForProtocolViolation());
+      unawaited(_closeForProtocolViolation(channel, generation));
     } on MalformedApiBody {
-      unawaited(_closeForProtocolViolation());
+      unawaited(_closeForProtocolViolation(channel, generation));
     }
   }
 
@@ -231,22 +253,33 @@ final class DioWebSocketGateway implements RealtimeGateway {
     return value;
   }
 
-  Future<void> _closeForProtocolViolation() async {
-    await _channel?.close(4008);
+  Future<void> _closeForProtocolViolation(
+    SocketConnection channel,
+    int generation,
+  ) async {
+    if (generation != _connectionGeneration || !identical(channel, _channel)) {
+      return;
+    }
+    await channel.close(4008);
   }
 
-  Future<void> _onDone() async {
-    final channel = _channel;
-    final closeCode = channel?.closeCode;
+  Future<void> _onDone(SocketConnection channel, int generation) async {
+    if (generation != _connectionGeneration || !identical(channel, _channel)) {
+      return;
+    }
+    final closeCode = channel.closeCode;
     _channel = null;
     await _subscription?.cancel();
     _subscription = null;
-    if (!_closingLocally) {
-      await _dispatchClose(closeCode);
+    if (!_closingLocally && _current && generation == _connectionGeneration) {
+      await _dispatchClose(closeCode, generation);
     }
   }
 
-  Future<void> _dispatchClose(int? code) async {
+  Future<void> _dispatchClose(int? code, int generation) async {
+    if (!_current || generation != _connectionGeneration) {
+      return;
+    }
     final (reason, action) = switch (code) {
       4003 => (RealtimeCloseReason.revoked, ReconnectAction.stopRevoked),
       4008 => (
@@ -265,6 +298,11 @@ final class DioWebSocketGateway implements RealtimeGateway {
     };
     if (code == 4003) {
       await _tokenCoordinator.handleRevocation();
+      if (generation != _connectionGeneration) {
+        return;
+      }
+    } else if (!_current || generation != _connectionGeneration) {
+      return;
     }
     await _reconnectHook.onDisconnected(reason: reason, action: action);
   }
@@ -280,6 +318,7 @@ final class DioWebSocketGateway implements RealtimeGateway {
   @override
   Future<void> close() async {
     _closingLocally = true;
+    _connectionGeneration++;
     final channel = _channel;
     _channel = null;
     await _subscription?.cancel();

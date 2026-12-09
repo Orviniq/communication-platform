@@ -5,6 +5,8 @@ import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/message_alerts.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
 import 'package:communication_platform/features/notifications/domain/message_alert_model.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sustained_delivery_ports.dart';
 import 'package:communication_platform/features/synchronization/application/sustained_delivery.dart';
@@ -120,7 +122,12 @@ final sustainedDeliveryControllerProvider =
 /// with this one's behaviour, not a structural imitation of it.
 base class SustainedDeliveryController
     extends Notifier<SustainedDeliveryStatus> {
+  static final Object _workZoneKey = Object();
+
   Future<void> _work = Future<void>.value();
+  Object? _activeWorkToken;
+  late SecureLocalStorageRuntime _runtime;
+  int _generation = 0;
   bool _closed = false;
   bool _signedIn = false;
 
@@ -134,7 +141,28 @@ base class SustainedDeliveryController
 
   @override
   SustainedDeliveryStatus build() {
-    ref.onDispose(() => _closed = true);
+    _runtime = ref.watch(localStorageRuntimeProvider);
+    _generation = ref.watch(storageGenerationProvider);
+    late final StorageTeardownParticipant participant;
+    participant = StorageTeardownCallback((_) => _handleStorageTeardown());
+    _runtime.addTeardownParticipant(participant);
+    ref.onDispose(() {
+      _closed = true;
+      _signedIn = false;
+      final activeToken = _activeWorkToken;
+      if (activeToken != null &&
+          !identical(Zone.current[_workZoneKey], activeToken)) {
+        unawaited(
+          _work
+              .catchError((Object _) {})
+              .whenComplete(
+                () => _runtime.removeTeardownParticipant(participant),
+              ),
+        );
+      } else {
+        _runtime.removeTeardownParticipant(participant);
+      }
+    });
     ref.listen(authenticationControllerProvider, (previous, next) {
       final signedIn = _deliverable(next);
       if (signedIn == _signedIn) {
@@ -145,9 +173,19 @@ base class SustainedDeliveryController
       // nothing to deliver to, and a permanent entry for an account nobody is
       // signed into announces the account rather than a message. Signing in
       // again is what reconciles it back on.
-      _enqueue(signedIn ? _reconcile : _standDown);
+      final expectedGeneration = _runtime.generation;
+      _enqueue(signedIn ? () => _reconcile(expectedGeneration) : _standDown);
     }, fireImmediately: true);
     return SustainedDeliveryStatus.off;
+  }
+
+  Future<void> _handleStorageTeardown() async {
+    _signedIn = false;
+    final activeToken = _activeWorkToken;
+    if (activeToken != null &&
+        !identical(Zone.current[_workZoneKey], activeToken)) {
+      await _work.catchError((Object _) {});
+    }
   }
 
   static bool _deliverable(AuthenticationViewState view) =>
@@ -164,17 +202,22 @@ base class SustainedDeliveryController
   /// transition, because the two things this depends on are both changeable
   /// from outside the application and neither change is reported to it.
   Future<void> refresh() {
-    _enqueue(_signedIn ? _reconcile : _standDown);
+    final expectedGeneration = _runtime.generation;
+    _enqueue(_signedIn ? () => _reconcile(expectedGeneration) : _standDown);
     return _work;
   }
 
   Future<SustainedDeliveryRefusal?> enable() async {
+    final expectedGeneration = _runtime.generation;
     _enqueue(() async {
       final outcome = await EnableSustainedDelivery(
         platform: ref.read(sustainedDeliveryPlatformProvider),
-        store: await _store(),
+        store: await _store(expectedGeneration),
         alerts: MessageAlertGate(ref),
       ).call();
+      if (_closed || _runtime.generation != expectedGeneration) {
+        return;
+      }
       switch (outcome) {
         case SustainedDeliveryEnabled(:final state):
           lastRefusal = null;
@@ -184,7 +227,7 @@ base class SustainedDeliveryController
           // Whatever the platform now says, said plainly. A refusal never
           // leaves a durable choice behind, so this settles on *off* unless
           // something outside this flow had already turned it on.
-          await _reconcile();
+          await _reconcile(expectedGeneration);
       }
     });
     await _work;
@@ -192,14 +235,17 @@ base class SustainedDeliveryController
   }
 
   Future<void> disable() {
+    final expectedGeneration = _runtime.generation;
     _enqueue(() async {
       lastRefusal = null;
-      _publish(
-        await DisableSustainedDelivery(
-          platform: ref.read(sustainedDeliveryPlatformProvider),
-          store: await _store(),
-        ).call(),
-      );
+      final status = await DisableSustainedDelivery(
+        platform: ref.read(sustainedDeliveryPlatformProvider),
+        store: await _store(expectedGeneration),
+      ).call();
+      if (_closed || _runtime.generation != expectedGeneration) {
+        return;
+      }
+      _publish(status);
     });
     return _work;
   }
@@ -210,13 +256,15 @@ base class SustainedDeliveryController
   Future<void> openVendorSettings() =>
       ref.read(sustainedDeliveryPlatformProvider).openVendorSettings();
 
-  Future<void> _reconcile() async {
-    _publish(
-      await ReconcileSustainedDelivery(
-        platform: ref.read(sustainedDeliveryPlatformProvider),
-        store: await _store(),
-      ).call(),
-    );
+  Future<void> _reconcile(int expectedGeneration) async {
+    final status = await ReconcileSustainedDelivery(
+      platform: ref.read(sustainedDeliveryPlatformProvider),
+      store: await _store(expectedGeneration),
+    ).call();
+    if (_closed || _runtime.generation != expectedGeneration) {
+      return;
+    }
+    _publish(status);
   }
 
   /// Stops the service without touching the recorded choice.
@@ -233,20 +281,41 @@ base class SustainedDeliveryController
     );
   }
 
-  Future<SustainedDeliveryStorePort> _store() async =>
-      DriftSustainedDeliveryStore(await ref.read(localDatabaseProvider.future));
+  Future<SustainedDeliveryStorePort> _store(int expectedGeneration) async {
+    if (_closed ||
+        _runtime.generation != _generation ||
+        _runtime.generation != expectedGeneration) {
+      throw StateError('Sustained delivery session ended.');
+    }
+    final database = await ref.read(localDatabaseProvider.future);
+    if (_closed ||
+        _runtime.generation != _generation ||
+        _runtime.generation != expectedGeneration) {
+      throw StateError('Sustained delivery session ended.');
+    }
+    return DriftSustainedDeliveryStore(database);
+  }
 
   void _enqueue(Future<void> Function() work) {
     _work = _work.then((_) async {
       if (_closed) {
         return;
       }
+      final token = Object();
+      _activeWorkToken = token;
       try {
-        await work();
+        await runZoned(
+          work,
+          zoneValues: <Object?, Object?>{_workZoneKey: token},
+        );
       } on Object {
         // Protected storage is unavailable, most plausibly. Nothing durable is
         // changed and nothing is claimed; the surface reports what it can see.
         _publish(SustainedDeliveryStatus.unavailable);
+      } finally {
+        if (identical(_activeWorkToken, token)) {
+          _activeWorkToken = null;
+        }
       }
     });
   }

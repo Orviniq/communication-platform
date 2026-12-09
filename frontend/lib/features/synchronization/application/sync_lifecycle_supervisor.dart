@@ -77,9 +77,13 @@ final class SyncLifecycleSupervisor {
       StreamController<SyncProjection>.broadcast();
   final List<StreamSubscription<Object?>> _subscriptions = [];
   StreamSubscription<SyncProjection>? _projectionSubscription;
+  static final Object _cycleZoneKey = Object();
+
   bool _started = false;
   bool _disposed = false;
+  Future<void>? _beginDisposeRun;
   Future<void>? _activeCycle;
+  Object? _activeCycleToken;
   bool _cycleRequested = false;
   int _generation = 0;
   int _observedOutboxDepth = 0;
@@ -379,7 +383,12 @@ final class SyncLifecycleSupervisor {
       _cycleRequested = true;
       return active;
     }
-    final run = _runCycles();
+    final token = Object();
+    _activeCycleToken = token;
+    final run = runZoned(
+      () => _runCycles(token),
+      zoneValues: <Object?, Object?>{_cycleZoneKey: token},
+    );
     _activeCycle = run;
     return run;
   }
@@ -393,11 +402,17 @@ final class SyncLifecycleSupervisor {
   /// the server refused — needs nothing of the sort: the socket is up, the REST
   /// path is up, and the next request deserves to be serviced now rather than
   /// after a uniform draw of up to five minutes.
-  Future<void> _runCycles() async {
+  Future<void> _runCycles(Object token) async {
     try {
       do {
         _cycleRequested = false;
+        if (_disposed) {
+          break;
+        }
         final result = await _engine.synchronize();
+        if (_disposed) {
+          break;
+        }
         if (result case FailureResult(failure: final failure)) {
           if (_isTransportUnhealthy(failure)) {
             if (_mayConnectNow) {
@@ -418,7 +433,10 @@ final class SyncLifecycleSupervisor {
       // Cleared here rather than from a callback on the returned future, so
       // that a request arriving in the microtask after this run finishes starts
       // a new cycle instead of joining a completed one and being dropped.
-      _activeCycle = null;
+      if (identical(_activeCycleToken, token)) {
+        _activeCycleToken = null;
+        _activeCycle = null;
+      }
     }
   }
 
@@ -531,20 +549,54 @@ final class SyncLifecycleSupervisor {
       _network.current == NetworkAvailability.available &&
       _mayConnectNow;
 
+  /// Whether the current asynchronous execution zone belongs to this
+  /// supervisor's active delivery cycle.
+  bool get isCurrentZoneActiveCycle {
+    final activeToken = _activeCycleToken;
+    return activeToken != null &&
+        identical(Zone.current[_cycleZoneKey], activeToken);
+  }
+
+  /// Stops accepting new cycles and closes supervisor-owned streams without
+  /// waiting for the active cycle itself to unwind.
+  Future<void> beginDispose() {
+    final running = _beginDisposeRun;
+    if (running != null) {
+      return running;
+    }
+    final run = () async {
+      if (!_disposed) {
+        _disposed = true;
+        _generation += 1;
+        _retryWakeAt = null;
+        for (final subscription in _subscriptions) {
+          await subscription.cancel();
+        }
+        _subscriptions.clear();
+        await _projectionSubscription?.cancel();
+        _projectionSubscription = null;
+        await _realtime.close();
+        await _projections.close();
+      }
+    }();
+    _beginDisposeRun = run;
+    return run;
+  }
+
+  /// Waits for any running delivery cycle outside the current zone to finish.
+  Future<void> waitForActiveCycle() async {
+    // Drain any in-flight delivery cycle before closing storage unless
+    // teardown was triggered reentrantly from inside that exact cycle.
+    final activeCycle = _activeCycle;
+    final activeToken = _activeCycleToken;
+    if (activeCycle != null &&
+        !identical(Zone.current[_cycleZoneKey], activeToken)) {
+      await activeCycle.catchError((Object _) {});
+    }
+  }
+
   Future<void> dispose() async {
-    if (_disposed) {
-      return;
-    }
-    _disposed = true;
-    _generation += 1;
-    _retryWakeAt = null;
-    for (final subscription in _subscriptions) {
-      await subscription.cancel();
-    }
-    _subscriptions.clear();
-    await _projectionSubscription?.cancel();
-    _projectionSubscription = null;
-    await _realtime.close();
-    await _projections.close();
+    await beginDispose();
+    await waitForActiveCycle();
   }
 }

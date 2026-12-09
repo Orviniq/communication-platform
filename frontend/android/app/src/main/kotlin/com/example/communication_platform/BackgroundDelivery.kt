@@ -8,6 +8,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
+import java.util.UUID
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -73,6 +75,17 @@ internal object BackgroundDelivery {
      * so re-arming replaces rather than accumulates.
      */
     const val JOB_ID = 0x63704431
+    private const val SCHEDULE_ID = "schedule_id"
+
+    fun ownsForegroundStorage(channel: MethodChannel?): Boolean =
+        channel != null && foreground === channel && headless == null && !SustainedDelivery.isRunning()
+
+    fun isScheduled(context: Context, params: JobParameters): Boolean {
+        val pending = context.getSystemService(JobScheduler::class.java)?.getPendingJob(JOB_ID)
+            ?: return false
+        // Legacy jobs lack this extra on both sides until first re-armed.
+        return pending.extras.getString(SCHEDULE_ID) == params.extras.getString(SCHEDULE_ID)
+    }
 
     /**
      * How long a tick handed to a live foreground isolate may take.
@@ -137,6 +150,7 @@ internal object BackgroundDelivery {
             JOB_ID,
             ComponentName(context, DeferredDeliveryJobService::class.java),
         )
+            .setExtras(PersistableBundle().apply { putString(SCHEDULE_ID, UUID.randomUUID().toString()) })
             .setPeriodic(interval)
             // Any network at all. Never a probe of a public host: the only
             // reachability that matters is the provisioned server's, and the
@@ -231,7 +245,13 @@ internal object BackgroundDelivery {
         }
         val waiting = ownershipWaiters.toList()
         ownershipWaiters.clear()
-        waiting.forEach { it.success(null) }
+        waiting.forEach { waiter ->
+            try {
+                waiter.success(null)
+            } catch (_: Exception) {
+                // Caller engine already tore down after timeout/cancel.
+            }
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -242,12 +262,12 @@ internal object BackgroundDelivery {
         applicationContext = context.applicationContext
         return MethodChannel(messenger, CHANNEL).also { channel ->
             channel.setMethodCallHandler { call, result ->
-                handle(context.applicationContext, call, result)
+                handle(context.applicationContext, channel, call, result)
             }
         }
     }
 
-    private fun handle(context: Context, call: MethodCall, result: MethodChannel.Result) {
+    private fun handle(context: Context, channel: MethodChannel, call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "schedule" -> {
                 val requested = when (val value = call.argument<Any>("minimumIntervalMillis")) {
@@ -277,7 +297,7 @@ internal object BackgroundDelivery {
                 }
             }
             "finished" -> {
-                headless?.finish()
+                headless?.takeIf { it.channel === channel }?.finish()
                 result.success(null)
             }
             else -> result.notImplemented()
@@ -299,6 +319,9 @@ internal object BackgroundDelivery {
         if (headless != null) {
             return false
         }
+        if (foreground != null && SustainedDelivery.isRunning()) {
+            return false
+        }
         // Ranked, not merely excluded. The activity's isolate is the best owner
         // when it exists; the sustained run is the next best, because it is
         // already draining continuously and a tick only asks it for one more
@@ -308,7 +331,8 @@ internal object BackgroundDelivery {
             return deliverToForeground(live, onDone)
         }
         val applicationContext = context.applicationContext
-        val run = HeadlessRun(
+        lateinit var run: HeadlessRun
+        run = HeadlessRun(
             context = applicationContext,
             // A run started while an activity is already attaching is displaced
             // before it has done anything, which is the cheapest moment there
@@ -320,7 +344,17 @@ internal object BackgroundDelivery {
                 // automatically. Everything this application owns has to be put
                 // on it here, and an engine missing the protected-storage
                 // channel could not open its database at all.
-                ProtectedStorageChannel(applicationContext).attach(messenger)
+                val storage = ProtectedStorageChannel(applicationContext)
+                MethodChannel(messenger, ProtectedStorageChannel.NAME)
+                    .setMethodCallHandler { call, result ->
+                        if (headless !== run || run.isSettled()) {
+                            result.error("storage_unavailable", null, null)
+                            return@setMethodCallHandler
+                        }
+                        if (!storage.handle(call, result)) {
+                            result.notImplemented()
+                        }
+                    }
                 MessageAlertChannel(applicationContext).attach(messenger)
                 attach(applicationContext, messenger)
             },
@@ -403,9 +437,12 @@ internal object BackgroundDelivery {
     ) {
         private val handler = Handler(Looper.getMainLooper())
         private var engine: FlutterEngine? = null
-        private var channel: MethodChannel? = null
+        var channel: MethodChannel? = null
+            private set
         private var settled = false
         private val timeout = Runnable { finish() }
+
+        fun isSettled(): Boolean = settled
 
         fun start(): Boolean {
             return try {
@@ -485,6 +522,7 @@ internal object BackgroundDelivery {
  */
 class DeferredDeliveryJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
+        if (!BackgroundDelivery.isScheduled(applicationContext, params)) return false
         val started = BackgroundDelivery.beginCatchUp(applicationContext) {
             // `false` even on failure: this is a periodic job, so it is
             // rescheduled by its own periodic policy. Backing off a catch-up
@@ -496,7 +534,7 @@ class DeferredDeliveryJobService : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        BackgroundDelivery.abandonCatchUp()
+        if (BackgroundDelivery.isScheduled(applicationContext, params)) BackgroundDelivery.abandonCatchUp()
         return false
     }
 }

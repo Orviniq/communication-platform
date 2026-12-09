@@ -131,7 +131,12 @@ class _CommunicationPlatformAppState
       status: widget.shellStatus,
       initialLocation:
           widget.initialLocation ??
-          (widget.bootstrapFlow == null ? '/chats' : '/connection'),
+          (widget.bootstrapFlow == null ||
+                  (_authenticationRouteState != null &&
+                      _authenticationRouteState!.access !=
+                          AuthenticationRouteAccess.dormant)
+              ? '/chats'
+              : '/connection'),
       bootstrapFlow: widget.bootstrapFlow,
       bootstrapPlatform: widget.bootstrapPlatform,
       authenticationRouteState: _authenticationRouteState,

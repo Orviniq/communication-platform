@@ -58,6 +58,184 @@ void main() {
       },
     );
 
+    test(
+      'a displaced client cannot publish a delayed reply or send again',
+      () async {
+        final dispatched = Completer<void>();
+        final reply = Completer<ResponseBody>();
+        final adapter = QueueAdapter([
+          (_, _, _) {
+            dispatched.complete();
+            return reply.future;
+          },
+          jsonResponse(200, {'status': 'ok'}),
+        ]);
+        var generation = 0;
+        final root = testClient(adapter)
+          ..bindTokenCoordinator(
+            FakeAccessTokenCoordinator(),
+            readGeneration: () => generation,
+          );
+        final a = root.forSession();
+        var publications = 0;
+        final read = request<Object?>(
+          decode: (body) {
+            publications++;
+            return body;
+          },
+        );
+        final delayed = a.send(read);
+        await dispatched.future;
+        generation++;
+        final b = root.forSession();
+        expect(await b.send(read), isA<Success<Object?>>());
+        reply.complete(ResponseBody.fromString('{}', 200));
+
+        expect(await delayed, isA<FailureResult<Object?>>());
+        expect(await a.send(read), isA<FailureResult<Object?>>());
+        expect(publications, 1);
+        expect(adapter.calls, 2);
+      },
+    );
+
+    test(
+      'a displaced client delayed 401 token_revoked cannot revoke the new session',
+      () async {
+        final dispatched = Completer<void>();
+        final reply = Completer<ResponseBody>();
+        final adapter = QueueAdapter([
+          (_, _, _) {
+            dispatched.complete();
+            return reply.future;
+          },
+          jsonResponse(200, {'status': 'ok'}),
+        ]);
+        var generation = 0;
+        final coordinator = FakeAccessTokenCoordinator();
+        final root = testClient(adapter)
+          ..bindTokenCoordinator(coordinator, readGeneration: () => generation);
+        final a = root.forSession();
+        final delayed = a.send(
+          request<Object?>(
+            decode: (body) => body,
+            authentication: AuthenticationRequirement.full,
+          ),
+        );
+        await dispatched.future;
+
+        generation += 1;
+        final b = root.forSession();
+        expect(
+          await b.send(
+            request<Object?>(
+              decode: (body) => body,
+              authentication: AuthenticationRequirement.full,
+            ),
+          ),
+          isA<Success<Object?>>(),
+        );
+
+        reply.complete(
+          ResponseBody.fromString(
+            jsonEncode({'code': 'token_revoked'}),
+            401,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          ),
+        );
+
+        final delayedResult = await delayed;
+        expect(
+          (delayedResult as FailureResult<Object?>).failure,
+          const CancellationFailure(
+            CancellationFailureKind.lifecycleInterrupted,
+          ),
+        );
+        expect(coordinator.revocations, 0);
+      },
+    );
+
+    test(
+      'a displaced client aborts after unauthorized recovery or terminal loss',
+      () async {
+        final recoveryStarted = Completer<void>();
+        final recoveryGate = Completer<Result<AccessToken>>();
+        final lossStarted = Completer<void>();
+        final lossError = Completer<ResponseBody>();
+        var generation = 0;
+        var lostCallbacks = 0;
+        final coordinator = _ControlledRecoveryCoordinator(
+          onRecover: () {
+            recoveryStarted.complete();
+            return recoveryGate.future;
+          },
+        );
+        final adapter = QueueAdapter([
+          jsonResponse(401, {'code': 'invalid_token'}),
+          (_, _, _) {
+            lossStarted.complete();
+            return lossError.future;
+          },
+        ]);
+        final root = testClient(adapter)
+          ..bindTokenCoordinator(coordinator, readGeneration: () => generation);
+        final a1 = root.forSession();
+        final a2 = root.forSession();
+
+        final inRecovery = a1.send(
+          request<Object?>(
+            decode: (body) => body,
+            authentication: AuthenticationRequirement.full,
+            replaySafety: ReplaySafety.readOnly,
+          ),
+        );
+        await recoveryStarted.future;
+
+        final inTerminal = a2.send(
+          ApiRequest<void>(
+            method: RestMethod.delete,
+            path: '/api/v1/me',
+            decode: (_) {},
+            acceptedStatusCodes: const {204},
+            authentication: AuthenticationRequirement.full,
+            limits: ApiContractLimits.smallJson,
+            lifecyclePolicy: RequestLifecyclePolicy.terminal,
+            body: const {'password': 'secret'},
+            capturedAccessToken: 'tok',
+            onResponseLost: () => lostCallbacks += 1,
+          ),
+        );
+        await lossStarted.future;
+
+        generation += 1;
+        recoveryGate.complete(Result.success(token('b-only')));
+        lossError.completeError(
+          DioException(
+            requestOptions: RequestOptions(path: '/api/v1/me'),
+            type: DioExceptionType.connectionError,
+          ),
+        );
+
+        final recoveryResult = await inRecovery;
+        final terminalResult = await inTerminal;
+        expect(
+          (recoveryResult as FailureResult<Object?>).failure,
+          const CancellationFailure(
+            CancellationFailureKind.lifecycleInterrupted,
+          ),
+        );
+        expect(
+          (terminalResult as FailureResult<void>).failure,
+          const CancellationFailure(
+            CancellationFailureKind.lifecycleInterrupted,
+          ),
+        );
+        expect(lostCallbacks, 0);
+        expect(coordinator.revocations, 0);
+      },
+    );
+
     test('maps every documented backend error code without detail', () async {
       const cases = <(int, String, BackendFailureCode)>[
         (400, 'invalid_request', BackendFailureCode.invalidRequest),
@@ -721,6 +899,16 @@ final class FakeAccessTokenCoordinator implements AccessTokenCoordinator {
 
   @override
   Future<void> logout() async {}
+}
+
+final class _ControlledRecoveryCoordinator extends FakeAccessTokenCoordinator {
+  _ControlledRecoveryCoordinator({required this.onRecover});
+
+  final Future<Result<AccessToken>> Function() onRecover;
+
+  @override
+  Future<Result<AccessToken>> recoverAfterUnauthorized(String rejectedToken) =>
+      onRecover();
 }
 
 AccessToken token(String value) => AccessToken(

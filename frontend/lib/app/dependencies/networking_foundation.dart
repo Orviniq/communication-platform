@@ -64,7 +64,10 @@ final class NetworkingFoundation {
       terminationHandler: terminationHandler,
       timeSource: timeSource,
     );
-    restClient.bindTokenCoordinator(tokenCoordinator);
+    restClient.bindTokenCoordinator(
+      tokenCoordinator,
+      readGeneration: () => tokenCoordinator.generation,
+    );
     return NetworkingFoundation._(
       restClient: restClient,
       tokenCoordinator: tokenCoordinator,
@@ -105,15 +108,19 @@ final class NetworkingFoundation {
     RealtimeReconnectHook reconnectHook, {
     required ServerConfigSnapshot config,
     Duration? keepAlive,
-  }) => DioWebSocketGateway(
-    serverOrigin: _serverOrigin,
-    connector: _socketConnector,
-    tokenCoordinator: tokenCoordinator,
-    reconnectHook: reconnectHook,
-    config: config,
-    diagnostics: _diagnostics,
-    keepAlive: keepAlive,
-  );
+  }) {
+    final generation = tokenCoordinator.generation;
+    return DioWebSocketGateway(
+      sessionIsCurrent: () => generation == tokenCoordinator.generation,
+      serverOrigin: _serverOrigin,
+      connector: _socketConnector,
+      tokenCoordinator: tokenCoordinator,
+      reconnectHook: reconnectHook,
+      config: config,
+      diagnostics: _diagnostics,
+      keepAlive: keepAlive,
+    );
+  }
 
   /// Builds the attachment transport for one session (ADR-089 D12).
   ///

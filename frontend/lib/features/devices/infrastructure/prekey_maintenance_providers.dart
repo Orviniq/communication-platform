@@ -82,18 +82,30 @@ final scheduledPrekeyMaintenanceProvider =
       ref,
       scope,
     ) {
+      final runtime = ref.watch(localStorageRuntimeProvider);
+      final generation = ref.watch(storageGenerationProvider);
+      void requireSession() {
+        if (!ref.mounted || runtime.generation != generation) {
+          throw StateError('Prekey maintenance session ended.');
+        }
+      }
+
       return ScheduledPrekeyMaintenance(
         clock: ref.watch(timeSourceProvider),
         maintain: () async {
+          requireSession();
           final PrekeyMaintenanceService service;
           try {
             service = await ref.read(
               prekeyMaintenanceServiceProvider(scope).future,
             );
           } on Object {
-            ref.invalidate(prekeyMaintenanceServiceProvider(scope));
+            if (ref.mounted) {
+              ref.invalidate(prekeyMaintenanceServiceProvider(scope));
+            }
             rethrow;
           }
+          requireSession();
           return service.maintain(deviceId: scope.deviceId);
         },
       );

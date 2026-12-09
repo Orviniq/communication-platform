@@ -13,6 +13,8 @@ import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/domain/authentication_model.dart';
 import 'package:communication_platform/features/bootstrap/domain/bootstrap_model.dart';
+import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
+import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/notifications/application/reconcile_message_alerts.dart';
 import 'package:communication_platform/features/notifications/infrastructure/drift_message_alert_store.dart';
@@ -148,9 +150,11 @@ Future<SustainedRunOutcome> _hold(
   if (refusal != null) {
     return refusal;
   }
+  final sessionGeneration = runtime.localStorage.generation;
   final boundary = (restored as Success<AccountSessionBoundary>).value;
   final scope = (userId: boundary.userId, deviceId: boundary.deviceId!);
-  if (handshake.standDownRequested) {
+  if (handshake.standDownRequested ||
+      runtime.localStorage.generation != sessionGeneration) {
     return SustainedRunOutcome.held;
   }
 
@@ -159,11 +163,51 @@ Future<SustainedRunOutcome> _hold(
   final realtime = GatewayRealtimeSyncAdapter();
   final alerts = _SustainedAlertReconciler(container, database);
   SyncLifecycleSupervisor? supervisor;
+  final terminated = Completer<void>();
+  void completeTermination() {
+    if (!terminated.isCompleted) {
+      terminated.complete();
+    }
+  }
+
+  Future<void>? shutdown;
+  Future<void> stopWorkers() {
+    final running = shutdown;
+    if (running != null) {
+      return running;
+    }
+    completeTermination();
+    final stop = () async {
+      await alerts.dispose();
+      await supervisor?.dispose();
+      await realtime.dispose();
+      await network.dispose();
+      await scheduler.dispose();
+    }();
+    shutdown = stop;
+    return stop;
+  }
+
+  final teardownParticipant = StorageTeardownCallback((_) => stopWorkers());
+  runtime.localStorage.addTeardownParticipant(teardownParticipant);
+  final terminations = runtime.authentication!.lifecycle.terminations.listen(
+    (_) => completeTermination(),
+  );
+  final storageEvents = runtime.localStorage.lifecycleEvents.listen((event) {
+    if (event is StorageGenerationRevoked &&
+        event.generation != sessionGeneration) {
+      completeTermination();
+    }
+  });
   try {
     final store = await container.read(durableSyncStoreProvider.future);
     final engine = await container.read(
       durableSyncEngineProvider(scope).future,
     );
+    if (handshake.standDownRequested ||
+        runtime.localStorage.generation != sessionGeneration) {
+      return SustainedRunOutcome.held;
+    }
     realtime.attach(
       container
           .read(networkingFoundationProvider)
@@ -193,6 +237,12 @@ Future<SustainedRunOutcome> _hold(
       delay: const TimerDelayPort(),
     );
     await supervisor.start();
+    if (handshake.standDownRequested ||
+        runtime.localStorage.generation != sessionGeneration) {
+      return terminated.isCompleted
+          ? SustainedRunOutcome.noSession
+          : SustainedRunOutcome.held;
+    }
     alerts.start();
     // Ends when a foreground engine attaches, when the service stops, or when
     // the session this is delivering to ends. Never on a timer: the whole point
@@ -204,28 +254,15 @@ Future<SustainedRunOutcome> _hold(
     // a run whose session ended has nothing left to deliver to, and a permanent
     // entry for an account nobody is signed into announces the account rather
     // than a message.
-    final terminated = Completer<void>();
-    final terminations = runtime.authentication!.lifecycle.terminations.listen((
-      _,
-    ) {
-      if (!terminated.isCompleted) {
-        terminated.complete();
-      }
-    });
-    try {
-      await Future.any<void>([handshake.displaced, terminated.future]);
-    } finally {
-      await terminations.cancel();
-    }
+    await Future.any<void>([handshake.displaced, terminated.future]);
     return terminated.isCompleted
         ? SustainedRunOutcome.noSession
         : SustainedRunOutcome.held;
   } finally {
-    await alerts.dispose();
-    await supervisor?.dispose();
-    await realtime.dispose();
-    await network.dispose();
-    await scheduler.dispose();
+    runtime.localStorage.removeTeardownParticipant(teardownParticipant);
+    await storageEvents.cancel();
+    await terminations.cancel();
+    await stopWorkers();
   }
 }
 

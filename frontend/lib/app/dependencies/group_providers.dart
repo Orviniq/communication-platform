@@ -139,11 +139,21 @@ final groupStateRecoveryServiceProvider =
 /// the account and device are resolved here rather than by each screen.
 final groupUseCasesProvider = FutureProvider<GroupUseCases>((ref) async {
   final userId = ref.watch(
-    authenticationControllerProvider.select((state) => state.userId),
+    authenticationControllerProvider.select(
+      (state) => state.isTearingDown ? null : state.userId,
+    ),
   );
   if (userId == null) {
     throw StateError('group use cases need a signed-in account');
   }
+  final runtime = ref.watch(localStorageRuntimeProvider);
+  final generation = ref.watch(storageGenerationProvider);
+  void requireSession() {
+    if (!ref.mounted || runtime.generation != generation) {
+      throw StateError('Group session ended.');
+    }
+  }
+
   final deviceId = await ref.watch(currentMessagingDeviceIdProvider.future);
   final scope = (userId: userId, deviceId: deviceId);
   final repository = await ref.watch(groupRepositoryProvider.future);
@@ -153,12 +163,14 @@ final groupUseCasesProvider = FutureProvider<GroupUseCases>((ref) async {
   final sender = ConversationGroupMessageSender(
     await ref.watch(sendConversationEventsProvider(scope).future),
   );
-  final container = ref.container;
   Future<void> grantAddedMembers(Iterable<String> userIds) async {
-    final distribution = await container.read(
+    requireSession();
+    final distribution = await ref.read(
       durableProfileKeyDistributionProvider(scope).future,
     );
+    requireSession();
     for (final peerId in userIds) {
+      requireSession();
       await distribution.grantCurrentKeyToPeerIfEligible(peerId);
     }
   }

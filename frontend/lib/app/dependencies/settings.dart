@@ -10,7 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// Where the display preferences live, when this build has protected storage.
 final appearancePreferenceStoreProvider =
     FutureProvider<AppearancePreferenceStore>((ref) async {
-      final database = await ref.watch(localDatabaseProvider.future);
+      final database = await ref.watch(devicePreferenceDatabaseProvider.future);
       return DriftAppearancePreferenceStore(database);
     });
 
@@ -42,6 +42,11 @@ base class AppearanceController extends Notifier<AppearancePreferences> {
   @override
   AppearancePreferences build() {
     ref.onDispose(() => _closed = true);
+    ref.listen(appearancePreferenceStoreProvider, (_, next) {
+      if (!_closed && next.hasValue) {
+        _loaded = _load();
+      }
+    });
     _loaded = _load();
     return AppearancePreferences.followSystem;
   }

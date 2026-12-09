@@ -22,6 +22,7 @@ import 'package:communication_platform/features/groups/application/group_state_r
 import 'package:communication_platform/features/groups/infrastructure/drift_group_access_adapters.dart';
 import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
 import 'package:communication_platform/features/messaging/application/conversation_use_cases.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_application_conversation_resolver.dart';
 import 'package:communication_platform/features/messaging/infrastructure/pairwise_send_preparation_adapter.dart';
@@ -244,6 +245,9 @@ final durableSyncEngineProvider =
         advertise: gossip.queueForUser,
         clock: ref.watch(timeSourceProvider),
       );
+      final generation = ref.watch(storageGenerationProvider);
+      final runtime = ref.watch(localStorageRuntimeProvider);
+      final downstreamStandDown = ref.watch(deliveryStandDownProvider);
       return DurableSyncEngine(
         store: store,
         remote: DioSyncRemotePort(
@@ -254,7 +258,11 @@ final durableSyncEngineProvider =
         staleDeviceRefresh: ContactStaleDeviceRefreshAdapter(authentication),
         clock: ref.watch(timeSourceProvider),
         jitter: FullJitterSource(),
-        standDown: ref.watch(deliveryStandDownProvider),
+        standDown: _SessionStandDownSignal(
+          downstream: downstreamStandDown,
+          runtime: runtime,
+          generation: generation,
+        ),
         heldSenderTrust: ContactHeldSenderTrust(
           await ref.watch(contactLocalProvider.future),
         ),
@@ -340,6 +348,22 @@ final durableSyncEngineProvider =
         committedSenders: _PresenceLedgerHearing(database),
       );
     });
+
+final class _SessionStandDownSignal implements DeliveryStandDownSignal {
+  const _SessionStandDownSignal({
+    required this.downstream,
+    required this.runtime,
+    required this.generation,
+  });
+
+  final DeliveryStandDownSignal downstream;
+  final SecureLocalStorageRuntime runtime;
+  final int generation;
+
+  @override
+  bool get standDownRequested =>
+      downstream.standDownRequested || runtime.generation != generation;
+}
 
 final class _LegacyDirectoryMigrationWork implements PostInboxCommitWorkPort {
   const _LegacyDirectoryMigrationWork(this.migration);

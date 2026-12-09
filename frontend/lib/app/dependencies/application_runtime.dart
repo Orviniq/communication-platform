@@ -1,27 +1,37 @@
+import 'dart:async';
+
 import 'package:communication_platform/app/config/app_configuration.dart';
 import 'package:communication_platform/app/config/app_environment.dart';
 import 'package:communication_platform/app/dependencies/authentication_assembly.dart';
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/core_providers.dart';
+import 'package:communication_platform/app/dependencies/linked_device_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/message_delivery.dart';
 import 'package:communication_platform/app/dependencies/provisioned_transport.dart';
 import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/core/application/ports/crypto_core_port.dart';
 import 'package:communication_platform/core/application/ports/enrollment_crypto_port.dart';
+import 'package:communication_platform/core/result/failure.dart';
+import 'package:communication_platform/features/authentication/application/authentication_use_cases.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/bootstrap/domain/bootstrap_model.dart';
 import 'package:communication_platform/features/devices/presentation/device_enrollment_controller.dart';
+import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/platform/platform_local_storage_native.dart';
 import 'package:communication_platform/features/networking/infrastructure/diagnostics/network_diagnostics.dart';
 import 'package:communication_platform/features/networking/infrastructure/tls/transport_security_native.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
+import 'package:communication_platform/shared/infrastructure/crypto/crypto_core_runtime.dart'
+    show UnsupportedCryptoCore;
 import 'package:communication_platform/shared/infrastructure/crypto/platform_crypto_core_native.dart';
 import 'package:communication_platform/shared/infrastructure/crypto/unsupported_enrollment_crypto.dart';
 import 'package:communication_platform/shared/infrastructure/time/system_time_source.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 
 /// Everything an entry point of this application has to build before any of it
 /// can do anything, built once and in one place.
@@ -47,7 +57,37 @@ final class ApplicationRuntime {
     required this.enrollmentCrypto,
     required this.authentication,
     required this.networkDiagnostics,
+    this.extraOverrides = const [],
+    this.providerRetry,
   });
+
+  @visibleForTesting
+  factory ApplicationRuntime.forTest({
+    required AppEnvironment environment,
+    required BootstrapPlatform platform,
+    required ConfigurationLoadResult configuration,
+    required SecureLocalStorageRuntime localStorage,
+    required AuthenticationAssembly? authentication,
+    CryptoCorePort cryptoCore = const UnsupportedCryptoCore(),
+    EnrollmentCryptoPort enrollmentCrypto = const UnsupportedEnrollmentCrypto(),
+    TransportSecurity transportSecurity =
+        const TransportSecurity.platformDefault(),
+    RecordingNetworkDiagnostics? networkDiagnostics,
+    List<Override> extraOverrides = const [],
+    Duration? Function(int retryCount, Object error)? providerRetry,
+  }) => ApplicationRuntime._(
+    environment: environment,
+    platform: platform,
+    configuration: configuration,
+    transportSecurity: transportSecurity,
+    localStorage: localStorage,
+    cryptoCore: cryptoCore,
+    enrollmentCrypto: enrollmentCrypto,
+    networkDiagnostics: networkDiagnostics ?? RecordingNetworkDiagnostics(),
+    authentication: authentication,
+    extraOverrides: extraOverrides,
+    providerRetry: providerRetry,
+  );
 
   static Future<ApplicationRuntime> create(
     AppEnvironment environment, {
@@ -123,6 +163,8 @@ final class ApplicationRuntime {
   /// Null when this build carries no provisioning, in which case nothing
   /// authenticated is composed at all rather than composed against a default.
   final AuthenticationAssembly? authentication;
+  final List<Override> extraOverrides;
+  final Duration? Function(int retryCount, Object error)? providerRetry;
 
   bool get isAuthenticated => authentication != null;
 
@@ -131,31 +173,91 @@ final class ApplicationRuntime {
   /// A scope built without them has no transport, no storage and no crypto
   /// core, which is why the two entry points below take a whole scope from here
   /// rather than assembling one from parts and hoping they match.
-  late final _overrides = [
-    if (authentication case final assembly?) ...[
-      authenticationUseCasesProvider.overrideWithValue(assembly.useCases),
-      deviceEnrollmentCoordinatorProvider.overrideWithValue(
-        assembly.enrollment,
+  List<Override> _overrides(int generation, {ProviderContainer? authority}) {
+    Future<LocalDatabase> open(Ref ref, {required bool account}) async {
+      const interrupted = LocalStorageProjectionException(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
+      final subscription = localStorage.lifecycleEvents.listen((event) {
+        final shouldInvalidate = switch (event) {
+          StorageGenerationRevoked(generation: final eventGeneration) =>
+            eventGeneration != generation,
+          StorageWipeCompleted(generation: final eventGeneration) =>
+            eventGeneration != generation,
+          StorageHandlePublished(generation: final eventGeneration) =>
+            eventGeneration != generation,
+        };
+        if (shouldInvalidate) {
+          ref.invalidateSelf();
+        }
+      });
+      ref.onDispose(subscription.cancel);
+      if (localStorage.generation != generation) {
+        throw interrupted;
+      }
+      final userId = account && authority != null
+          ? ref.watch(
+              authenticationControllerProvider.select(
+                (view) => view.isTearingDown ? null : view.userId,
+              ),
+            )
+          : null;
+      if (account && authority != null && userId == null) {
+        throw interrupted;
+      }
+      final result = await localStorage.open(expectedUserId: userId);
+      if (localStorage.generation != generation) {
+        throw interrupted;
+      }
+      return result.fold(
+        onSuccess: (db) => db,
+        onFailure: (failure) => throw LocalStorageProjectionException(failure),
+      );
+    }
+
+    return [
+      if (authority != null)
+        authenticationControllerProvider.overrideWith(
+          () => SessionAuthenticationController(authority),
+        ),
+      devicePreferenceDatabaseProvider.overrideWith(
+        (ref) => open(ref, account: false),
       ),
-      authenticatedRestClientProvider.overrideWithValue(assembly.restClient),
-      // The delivery path's socket is built from this, so it shares the one
-      // token coordinator and the one provisioned trust context above rather
-      // than opening a second authenticated transport beside them.
-      networkingFoundationProvider.overrideWithValue(assembly.networking),
-    ],
-    appEnvironmentProvider.overrideWithValue(environment),
-    networkDiagnosticsProvider.overrideWithValue(networkDiagnostics),
-    cryptoCoreProvider.overrideWithValue(cryptoCore),
-    enrollmentCryptoProvider.overrideWithValue(enrollmentCrypto),
-    localStorageRuntimeProvider.overrideWith((ref) {
-      ref.onDispose(localStorage.close);
-      return localStorage;
-    }),
-  ];
+      localDatabaseProvider.overrideWith((ref) => open(ref, account: true)),
+      if (authentication case final assembly?) ...[
+        authenticationUseCasesProvider.overrideWithValue(assembly.useCases),
+        deviceEnrollmentCoordinatorProvider.overrideWithValue(
+          assembly.enrollment,
+        ),
+        selfRevocationCleanupProvider.overrideWithValue(
+          assembly.selfRevocationCleanup,
+        ),
+        authenticatedRestClientProvider.overrideWithValue(
+          assembly.restClient.forSession(),
+        ),
+        // The delivery path's socket is built from this, so it shares the one
+        // token coordinator and the one provisioned trust context above rather
+        // than opening a second authenticated transport beside them.
+        networkingFoundationProvider.overrideWithValue(assembly.networking),
+      ],
+      appEnvironmentProvider.overrideWithValue(environment),
+      networkDiagnosticsProvider.overrideWithValue(networkDiagnostics),
+      cryptoCoreProvider.overrideWithValue(cryptoCore),
+      enrollmentCryptoProvider.overrideWithValue(enrollmentCrypto),
+      localStorageRuntimeProvider.overrideWithValue(localStorage),
+      ...extraOverrides,
+    ];
+  }
 
   /// The scope the application root runs in.
-  ProviderScope scope({required Widget child}) =>
-      ProviderScope(overrides: _overrides, child: child);
+  Widget scope({required Widget child}) => SessionProviderHost(
+    storage: localStorage,
+    useCases: authentication?.useCases,
+    overrides: (generation, authority) =>
+        _overrides(generation, authority: authority),
+    retry: providerRetry,
+    child: child,
+  );
 
   /// The container a headless entry point runs in, with the same overrides and
   /// therefore the same transport trust, the same token coordinator and the
@@ -167,8 +269,9 @@ final class ApplicationRuntime {
   /// the two entry points from drifting into different security postures.
   ProviderContainer container({DeliveryStandDownSignal? standDown}) =>
       ProviderContainer(
+        retry: providerRetry,
         overrides: [
-          ..._overrides,
+          ..._overrides(localStorage.generation),
           if (standDown != null)
             deliveryStandDownProvider.overrideWithValue(standDown),
         ],
@@ -187,5 +290,89 @@ final class ApplicationRuntime {
     // await a future: a Keystore-unwrapped database still closing when the
     // platform freezes the process is a handle left open on encrypted state.
     await localStorage.close();
+  }
+}
+
+/// The authentication command that changes an account outlives the provider
+/// graph it retires. Every feature, subscription and AsyncValue belongs to
+/// a fresh root container, including providers with no database dependency.
+final class SessionProviderHost extends StatefulWidget {
+  const SessionProviderHost({
+    required this.storage,
+    required this.useCases,
+    required this.overrides,
+    required this.child,
+    this.retry,
+    super.key,
+  });
+  final SecureLocalStorageRuntime storage;
+  final AuthenticationUseCases? useCases;
+  final List<Override> Function(int, ProviderContainer?) overrides;
+  final Duration? Function(int retryCount, Object error)? retry;
+  final Widget child;
+
+  @override
+  State<SessionProviderHost> createState() => _SessionProviderHostState();
+}
+
+final class _SessionProviderHostState extends State<SessionProviderHost> {
+  late final ProviderContainer? authority;
+  late final StreamSubscription<StorageLifecycleEvent> events;
+  ProviderSubscription<AuthenticationViewState>? authChanges;
+  AuthenticationViewState? retiringView;
+  late int generation;
+
+  @override
+  void initState() {
+    super.initState();
+    generation = widget.storage.generation;
+    final useCases = widget.useCases;
+    authority = useCases == null
+        ? null
+        : ProviderContainer(
+            overrides: [
+              authenticationUseCasesProvider.overrideWithValue(useCases),
+            ],
+          );
+    authChanges = authority?.listen(authenticationControllerProvider, (
+      _,
+      next,
+    ) {
+      if (mounted &&
+          retiringView != null &&
+          !identical(retiringView, next) &&
+          next.userId != retiringView?.userId) {
+        setState(() => retiringView = null);
+      }
+    });
+    events = widget.storage.lifecycleEvents.listen((event) {
+      if (mounted && event is StorageGenerationRevoked) {
+        final view = authChanges?.read();
+        setState(() {
+          generation = event.generation;
+          retiringView = view?.userId == null ? null : view;
+        });
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (retiringView != null) return const SizedBox.expand();
+    return ProviderScope(
+      key: ValueKey(generation),
+      overrides: widget.overrides(generation, authority),
+      retry: widget.retry,
+      child: widget.child,
+    );
+  }
+
+  @override
+  void dispose() {
+    unawaited(events.cancel());
+    authChanges?.close();
+    authority?.dispose();
+    unawaited(widget.storage.close());
+    super.dispose();
   }
 }
