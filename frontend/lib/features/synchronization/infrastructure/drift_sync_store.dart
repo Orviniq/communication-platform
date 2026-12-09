@@ -769,7 +769,10 @@ WHERE c.singleton_id = 1
         contactControlPlan: pairwise.contactControlPlan,
         profilePublishPlan: pairwise.profilePublishPlan,
         discardOpenedPayload: pairwise.discardOpenedPayload,
+        deferredApplicationProjection: pairwise.deferredApplicationProjection,
         historyApplicationEvents: pairwise.historyApplicationEvents,
+        deferredHistoryApplicationEvents:
+            pairwise.deferredHistoryApplicationEvents,
       );
       final pairwiseStore = DriftPairwiseTransportStore(
         database,

@@ -296,14 +296,20 @@ final class PairwiseReceiveCommit {
     this.contactControlPlan,
     this.profilePublishPlan,
     this.discardOpenedPayload = false,
+    this.deferredApplicationProjection = false,
     List<ApplicationEventCommit> historyApplicationEvents = const [],
+    List<DeferredHistoryApplicationEvent> deferredHistoryApplicationEvents =
+        const [],
   }) : replayMarker = Uint8List.fromList(replayMarker),
        openedOpaquePayload = Uint8List.fromList(openedOpaquePayload),
        replacedSessionId = replacedSessionId == null
            ? null
            : Uint8List.fromList(replacedSessionId),
        consumedOneTimePrekeys = List.unmodifiable(consumedOneTimePrekeys),
-       historyApplicationEvents = List.unmodifiable(historyApplicationEvents);
+       historyApplicationEvents = List.unmodifiable(historyApplicationEvents),
+       deferredHistoryApplicationEvents = List.unmodifiable(
+         deferredHistoryApplicationEvents,
+       );
 
   final String envelopeId;
   final String opaqueEventId;
@@ -327,7 +333,9 @@ final class PairwiseReceiveCommit {
   final ContactControlCommitPlan? contactControlPlan;
   final ProfilePublishCommitPlan? profilePublishPlan;
   final bool discardOpenedPayload;
+  final bool deferredApplicationProjection;
   final List<ApplicationEventCommit> historyApplicationEvents;
+  final List<DeferredHistoryApplicationEvent> deferredHistoryApplicationEvents;
 }
 
 final class DurablePairwiseOperation {

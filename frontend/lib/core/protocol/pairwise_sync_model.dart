@@ -85,14 +85,20 @@ final class PairwiseSyncReceiveCommit {
     this.contactControlPlan,
     this.profilePublishPlan,
     this.discardOpenedPayload = false,
+    this.deferredApplicationProjection = false,
     List<ApplicationEventCommit> historyApplicationEvents = const [],
+    List<DeferredHistoryApplicationEvent> deferredHistoryApplicationEvents =
+        const [],
   }) : replayMarker = Uint8List.fromList(replayMarker),
        openedOpaquePayload = Uint8List.fromList(openedOpaquePayload),
        replacedSessionId = replacedSessionId == null
            ? null
            : Uint8List.fromList(replacedSessionId),
        consumedOneTimePrekeys = List.unmodifiable(consumedOneTimePrekeys),
-       historyApplicationEvents = List.unmodifiable(historyApplicationEvents);
+       historyApplicationEvents = List.unmodifiable(historyApplicationEvents),
+       deferredHistoryApplicationEvents = List.unmodifiable(
+         deferredHistoryApplicationEvents,
+       );
 
   final String envelopeId;
   final String opaqueEventId;
@@ -114,7 +120,26 @@ final class PairwiseSyncReceiveCommit {
   final ContactControlCommitPlan? contactControlPlan;
   final ProfilePublishCommitPlan? profilePublishPlan;
   final bool discardOpenedPayload;
+  final bool deferredApplicationProjection;
   final List<ApplicationEventCommit> historyApplicationEvents;
+  final List<DeferredHistoryApplicationEvent> deferredHistoryApplicationEvents;
+}
+
+/// Authenticated own-device transferred application event retained with
+/// `applicationApplied = false` until direct peer trust or group state arrives.
+final class DeferredHistoryApplicationEvent {
+  DeferredHistoryApplicationEvent({
+    required this.opaqueEventId,
+    required this.senderUserId,
+    required Uint8List eventId,
+    required Uint8List canonicalBytes,
+  }) : eventId = Uint8List.fromList(eventId),
+       canonicalBytes = Uint8List.fromList(canonicalBytes);
+
+  final String opaqueEventId;
+  final String senderUserId;
+  final Uint8List eventId;
+  final Uint8List canonicalBytes;
 }
 
 /// Verified transactional commit plan for `CPCTV001` kinds 3, 4, and 6.

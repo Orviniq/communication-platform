@@ -40,6 +40,7 @@ import 'package:communication_platform/features/synchronization/infrastructure/d
 import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/history_transfer_coordinator.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/pairwise_opaque_envelope_inspector.dart';
+import 'package:communication_platform/features/synchronization/infrastructure/pending_own_device_application_reprocessor.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/profile_post_inbox_work.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/stale_device_refresh_adapter.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/sync_platform_adapters.dart';
@@ -187,6 +188,13 @@ final durableSyncEngineProvider =
         currentDeviceId: scope.deviceId,
         ownershipGuard: ownershipGuard,
       );
+      final conversationResolver = DriftApplicationConversationResolver(
+        database: database,
+        protocol: ref.watch(applicationProtocolProvider),
+        groupMembership: DriftGroupConversationMembership(groups),
+        identityCrypto: ref.watch(identityCryptoProvider),
+        ownershipGuard: ownershipGuard,
+      );
       final inspector = PairwiseOpaqueEnvelopeInspector(
         localDeviceId: scope.deviceId,
         store: DriftPairwiseTransportStore(
@@ -226,11 +234,7 @@ final durableSyncEngineProvider =
               );
               return authorized is Success<void>;
             },
-        conversationResolver: DriftApplicationConversationResolver(
-          database: database,
-          protocol: ref.watch(applicationProtocolProvider),
-          groupMembership: DriftGroupConversationMembership(groups),
-        ),
+        conversationResolver: conversationResolver,
         currentUserId: scope.userId,
         clock: ref.watch(timeSourceProvider),
         groupInbound: await ref.watch(
@@ -306,6 +310,20 @@ final durableSyncEngineProvider =
           onPreparedForPeer: owedGossip.owe,
         ),
         postInboxCommitWork: _CompositePostInboxWork([
+          _LegacyDirectoryMigrationWork(migration),
+          _MutualTrustMigrationWork(mutualMigration),
+          _ContactNoticePostInboxWork(authentication, store),
+          HistoryTransferPostInboxWork(historyTransfer),
+          PendingOwnDeviceApplicationPostInboxWork(
+            PendingOwnDeviceApplicationReprocessor(
+              database: database,
+              applicationProtocol: ref.watch(applicationProtocolProvider),
+              conversationResolver: conversationResolver,
+              currentUserId: scope.userId,
+              currentDeviceId: scope.deviceId,
+              clock: ref.watch(timeSourceProvider),
+            ),
+          ),
           _GroupStateRecoveryPostInboxWork(
             await ref.watch(
               groupStateRecoveryServiceProvider(groupScope).future,
@@ -340,10 +358,6 @@ final durableSyncEngineProvider =
               currentUserId: scope.userId,
             ),
           ),
-          _LegacyDirectoryMigrationWork(migration),
-          _MutualTrustMigrationWork(mutualMigration),
-          _ContactNoticePostInboxWork(authentication, store),
-          HistoryTransferPostInboxWork(historyTransfer),
           ProfilePostInboxWork(
             store: store,
             profileService: profileService,
