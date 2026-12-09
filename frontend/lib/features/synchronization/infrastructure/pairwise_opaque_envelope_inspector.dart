@@ -26,6 +26,7 @@ import 'package:communication_platform/features/groups/domain/group_model.dart';
 import 'package:communication_platform/features/groups/domain/group_sync_payload.dart';
 import 'package:communication_platform/features/messaging/application/ports/conversation_ports.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
+import 'package:communication_platform/features/messaging/infrastructure/drift_application_conversation_resolver.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_orchestration_ports.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_transport_store.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
@@ -257,7 +258,10 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       contactControlPlan: prepared.contactControlPlan,
       profilePublishPlan: prepared.profilePublishPlan,
       discardOpenedPayload: prepared.discardOpenedPayload,
+      deferredApplicationProjection: prepared.deferredApplicationProjection,
       historyApplicationEvents: prepared.historyApplicationEvents,
+      deferredHistoryApplicationEvents:
+          prepared.deferredHistoryApplicationEvents,
     );
     if (prepared.droppedByAdmissionPolicy) {
       return Result.success(
@@ -554,7 +558,10 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       contactControlPlan: prepared.contactControlPlan,
       profilePublishPlan: prepared.profilePublishPlan,
       discardOpenedPayload: prepared.discardOpenedPayload,
+      deferredApplicationProjection: prepared.deferredApplicationProjection,
       historyApplicationEvents: prepared.historyApplicationEvents,
+      deferredHistoryApplicationEvents:
+          prepared.deferredHistoryApplicationEvents,
     );
     if (prepared.droppedByAdmissionPolicy) {
       return Result.success(
@@ -1453,15 +1460,20 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         }
       }
       final historyEvents = <ApplicationEventCommit>[];
+      final deferredHistoryEvents = <DeferredHistoryApplicationEvent>[];
       if (control is HistoryTransferBatchEvent) {
         for (final canonical in control.canonicalEvents) {
           final prepared = await _prepareTransferredApplication(canonical);
           if (prepared case FailureResult(failure: final failure)) {
             return Result.failure(failure);
           }
-          historyEvents.add(
-            (prepared as Success<ApplicationEventCommit>).value,
-          );
+          switch ((prepared as Success<_PreparedTransferredApplication>)
+              .value) {
+            case _ResolvedTransferredApplication(:final commit):
+              historyEvents.add(commit);
+            case _DeferredTransferredApplication(:final deferred):
+              deferredHistoryEvents.add(deferred);
+          }
         }
       }
       return Result.success(
@@ -1470,6 +1482,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
               'device-control:${protocolBytesToHex(control.eventId)}',
           deviceControlEvent: control,
           historyApplicationEvents: historyEvents,
+          deferredHistoryApplicationEvents: deferredHistoryEvents,
         ),
       );
     }
@@ -1537,15 +1550,24 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         SecurityFailure(SecurityFailureKind.unauthenticatedInput),
       );
     }
-    final conversationResult = await conversationResolver.resolve(
+    final resolved = await _resolveWithOwnDeviceDeferral(
       event: event,
-      currentUserId: currentUserId,
+      peerSender: peerSender,
     );
-    if (conversationResult case FailureResult(failure: final failure)) {
+    if (resolved.result case FailureResult(failure: final failure)) {
+      if (resolved.unresolvedOwnDevice) {
+        final eventId = protocolBytesToHex(event.eventId);
+        return Result.success(
+          _PreparedApplication(
+            opaqueEventId: 'application:$eventId',
+            deferredApplicationProjection: true,
+          ),
+        );
+      }
       return Result.failure(failure);
     }
     final conversation =
-        (conversationResult as Success<ResolvedApplicationConversation>).value;
+        (resolved.result as Success<ResolvedApplicationConversation>).value;
     if (peerSender &&
         conversation.kind == ConversationKind.direct &&
         !await _isDirectPeerMutual(senderUserId, blocked: blocked)) {
@@ -1569,9 +1591,30 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     );
   }
 
-  Future<Result<ApplicationEventCommit>> _prepareTransferredApplication(
-    Uint8List canonical,
-  ) async {
+  Future<
+    ({Result<ResolvedApplicationConversation> result, bool unresolvedOwnDevice})
+  >
+  _resolveWithOwnDeviceDeferral({
+    required ApplicationEventRecord event,
+    required bool peerSender,
+  }) async {
+    final resolver = conversationResolver;
+    if (!peerSender && resolver is DriftApplicationConversationResolver) {
+      return resolver.resolveOrDeferOwnDevice(
+        event: event,
+        currentUserId: currentUserId,
+        openGroupStateRequest: true,
+      );
+    }
+    final result = await resolver.resolve(
+      event: event,
+      currentUserId: currentUserId,
+    );
+    return (result: result, unresolvedOwnDevice: false);
+  }
+
+  Future<Result<_PreparedTransferredApplication>>
+  _prepareTransferredApplication(Uint8List canonical) async {
     final decodedResult = await applicationProtocol.decode(canonical);
     if (decodedResult case FailureResult(failure: final failure)) {
       return Result.failure(failure);
@@ -1584,25 +1627,43 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         SecurityFailure(SecurityFailureKind.unauthenticatedInput),
       );
     }
-    final conversationResult = await conversationResolver.resolve(
+    final peerSender =
+        protocolUuidString(decoded.event.senderUserId) !=
+        currentUserId.toLowerCase();
+    final resolved = await _resolveWithOwnDeviceDeferral(
       event: decoded.event,
-      currentUserId: currentUserId,
+      peerSender: peerSender,
     );
-    if (conversationResult case FailureResult(failure: final failure)) {
+    if (resolved.result case FailureResult(failure: final failure)) {
+      if (resolved.unresolvedOwnDevice) {
+        final eventId = protocolBytesToHex(decoded.event.eventId);
+        return Result.success(
+          _DeferredTransferredApplication(
+            DeferredHistoryApplicationEvent(
+              opaqueEventId: 'application:$eventId',
+              senderUserId: currentUserId.toLowerCase(),
+              eventId: decoded.event.eventId,
+              canonicalBytes: decoded.canonicalBytes,
+            ),
+          ),
+        );
+      }
       return Result.failure(failure);
     }
     final conversation =
-        (conversationResult as Success<ResolvedApplicationConversation>).value;
+        (resolved.result as Success<ResolvedApplicationConversation>).value;
     return Result.success(
-      ApplicationEventCommit(
-        event: decoded.event,
-        canonicalBytes: decoded.canonicalBytes,
-        currentUserId: currentUserId.toLowerCase(),
-        currentDeviceId: localDeviceId.toLowerCase(),
-        conversationKind: conversation.kind.index,
-        peerUserId: conversation.peerUserId,
-        localOrigin: false,
-        authenticatedAt: clock.now().toUtc(),
+      _ResolvedTransferredApplication(
+        ApplicationEventCommit(
+          event: decoded.event,
+          canonicalBytes: decoded.canonicalBytes,
+          currentUserId: currentUserId.toLowerCase(),
+          currentDeviceId: localDeviceId.toLowerCase(),
+          conversationKind: conversation.kind.index,
+          peerUserId: conversation.peerUserId,
+          localOrigin: false,
+          authenticatedAt: clock.now().toUtc(),
+        ),
       ),
     );
   }
@@ -1783,8 +1844,10 @@ final class _PreparedApplication {
     this.contactControlPlan,
     this.profilePublishPlan,
     this.discardOpenedPayload = false,
+    this.deferredApplicationProjection = false,
     this.droppedByAdmissionPolicy = false,
     this.historyApplicationEvents = const [],
+    this.deferredHistoryApplicationEvents = const [],
   });
 
   final String opaqueEventId;
@@ -1798,8 +1861,28 @@ final class _PreparedApplication {
   final ContactControlCommitPlan? contactControlPlan;
   final ProfilePublishCommitPlan? profilePublishPlan;
   final bool discardOpenedPayload;
+  final bool deferredApplicationProjection;
   final bool droppedByAdmissionPolicy;
   final List<ApplicationEventCommit> historyApplicationEvents;
+  final List<DeferredHistoryApplicationEvent> deferredHistoryApplicationEvents;
+}
+
+sealed class _PreparedTransferredApplication {
+  const _PreparedTransferredApplication();
+}
+
+final class _ResolvedTransferredApplication
+    extends _PreparedTransferredApplication {
+  const _ResolvedTransferredApplication(this.commit);
+
+  final ApplicationEventCommit commit;
+}
+
+final class _DeferredTransferredApplication
+    extends _PreparedTransferredApplication {
+  const _DeferredTransferredApplication(this.deferred);
+
+  final DeferredHistoryApplicationEvent deferred;
 }
 
 bool _isDeviceControl(List<int> bytes) =>

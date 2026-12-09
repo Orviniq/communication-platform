@@ -1526,6 +1526,176 @@ ORDER BY peer_user_id
     return List<ContactTrustRecord>.unmodifiable(records);
   }
 
+  /// Distinct canonical peer UUIDs from this account's local contact,
+  /// direct conversation, block, and authoritative trust/identity tables,
+  /// excluding [currentUserId] and failing closed on owner mismatch.
+  Future<List<String>> readEligibleDirectPeerCandidates({
+    required String currentUserId,
+  }) async {
+    final current = normalizeCanonicalContactUuid(currentUserId);
+    if (current == null) {
+      return const [];
+    }
+    final owner = await _readOwnerConsistency();
+    if (owner.conflicting ||
+        (owner.sessionUserId != null && owner.sessionUserId != current) ||
+        (owner.storedOwner != null && owner.storedOwner != current)) {
+      return const [];
+    }
+    final identitySecret = await _readConsistentIdentityPackage(current);
+    if (identitySecret.rejected) {
+      return const [];
+    }
+    final localIdentity = await _readLocalIdentityOrNull();
+    if (localIdentity != null &&
+        normalizeCanonicalContactUuid(localIdentity.userId) != current) {
+      return const [];
+    }
+    final effectiveIdentity =
+        localIdentity ??
+        (identitySecret.package == null
+            ? null
+            : LocalAccountIdentity(
+                userId: current,
+                deviceId: '',
+                username: '',
+                identityPackage: identitySecret.package!,
+              ));
+    final candidates = <String>{};
+    void addCandidate(String? rawUserId) {
+      final normalized = normalizeCanonicalContactUuid(rawUserId);
+      if (normalized != null &&
+          normalized == rawUserId &&
+          normalized != current) {
+        candidates.add(normalized);
+      }
+    }
+
+    final contactRows = await database
+        .customSelect(
+          'SELECT user_id FROM contact_entries WHERE user_id <> ?',
+          variables: [Variable<String>(current)],
+          readsFrom: {database.contactEntries},
+        )
+        .get();
+    for (final row in contactRows) {
+      addCandidate(row.read<String>('user_id'));
+    }
+
+    final conversationRows = await database
+        .customSelect(
+          '''
+SELECT peer_user_id AS user_id
+FROM conversations
+WHERE kind = ? AND peer_user_id IS NOT NULL AND peer_user_id <> ?
+''',
+          variables: [
+            Variable<int>(ConversationKind.direct.index),
+            Variable<String>(current),
+          ],
+          readsFrom: {database.conversations},
+        )
+        .get();
+    for (final row in conversationRows) {
+      addCandidate(row.read<String>('user_id'));
+    }
+
+    final trustByUserId = <String, ContactTrustRecord>{};
+    for (final trust in await readAllTrustRecords()) {
+      final normalized = normalizeCanonicalContactUuid(trust.userId);
+      if (normalized == null ||
+          normalized != trust.userId ||
+          normalized == current) {
+        continue;
+      }
+      trustByUserId[normalized] = trust;
+      if (await _isEligibleTrustCandidate(effectiveIdentity, trust)) {
+        candidates.add(normalized);
+      }
+    }
+
+    final activeSubject = await _resolveActiveSubjectContext();
+    if (activeSubject != null && activeSubject.userId == current) {
+      for (final claim in await readAllVerificationClaims()) {
+        final normalized = normalizeCanonicalContactUuid(claim.peerUserId);
+        if (normalized == null ||
+            normalized != claim.peerUserId ||
+            normalized == current) {
+          continue;
+        }
+        if (await _isStoredClaimAuthentic(
+          activeSubject.identity,
+          claim,
+          trustByUserId[normalized],
+        )) {
+          candidates.add(normalized);
+        }
+      }
+    }
+
+    final ownMasterPublic =
+        activeSubject?.masterPublic ?? identitySecret.package?.masterPub;
+    if (ownMasterPublic != null) {
+      for (final carried in await readAllCarriedOverConfirmations()) {
+        if (_same(carried.ownMasterPublic, ownMasterPublic)) {
+          addCandidate(carried.peerUserId);
+        }
+      }
+    }
+
+    for (final blocked in await database.select(database.blockedPeers).get()) {
+      if (blocked.blocked) {
+        addCandidate(blocked.userId);
+      }
+    }
+
+    final sorted = candidates.toList(growable: false)..sort();
+    return List<String>.unmodifiable(sorted);
+  }
+
+  Future<({bool rejected, IdentityKeyPackage? package})>
+  _readConsistentIdentityPackage(String currentUserId) async {
+    final row =
+        await (database.select(database.secureSecrets)
+              ..where((entry) => entry.secretId.equals(_identitySecretId)))
+            .getSingleOrNull();
+    if (row == null) {
+      return (rejected: false, package: null);
+    }
+    try {
+      final pkg = IdentityKeyPackage.fromNative(
+        row.wrappedCiphertextOrOpaqueHandle,
+      );
+      if (tryFormatContactUuidBytes(pkg.userId) != currentUserId ||
+          pkg.masterPub.length != 32) {
+        return (rejected: true, package: null);
+      }
+      return (rejected: false, package: pkg);
+    } on EnrollmentCryptoFormatException {
+      return (rejected: true, package: null);
+    }
+  }
+
+  Future<bool> _isEligibleTrustCandidate(
+    LocalAccountIdentity? localIdentity,
+    ContactTrustRecord trust,
+  ) async {
+    switch (trust.state) {
+      case ContactTrustState.verified:
+        return _verifyOwnAttestation(localIdentity, trust);
+      case ContactTrustState.masterKeyChanged:
+      case ContactTrustState.invalidDevice:
+      case ContactTrustState.deviceLogFork:
+        if (trust.attestation != null && trust.confirmedMasterPublic != null) {
+          return _verifyOwnAttestation(localIdentity, trust);
+        }
+        return trust.identity != null;
+      case ContactTrustState.unverified:
+      case ContactTrustState.identityUnavailable:
+        return false;
+    }
+  }
+
   @override
   Future<void> applyOwnDeviceVerificationInsideTransaction({
     required ContactTrustRecord trust,

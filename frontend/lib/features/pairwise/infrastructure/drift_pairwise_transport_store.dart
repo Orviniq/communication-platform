@@ -855,6 +855,7 @@ final class DriftPairwiseTransportStore
                       commit.senderUserId,
                     ))?.blocked ==
                     true);
+        final committedAt = clock?.now().toUtc() ?? DateTime.now().toUtc();
         if (!discard) {
           await database
               .into(database.pairwiseOpenedPayloads)
@@ -867,7 +868,10 @@ final class DriftPairwiseTransportStore
                   sessionId: commit.sessionTransition.sessionId,
                   replayMarker: commit.replayMarker,
                   openedOpaquePayload: commit.openedOpaquePayload,
-                  applicationApplied: const Value(true),
+                  applicationApplied: Value(
+                    !commit.deferredApplicationProjection,
+                  ),
+                  committedAt: Value(committedAt),
                 ),
               );
         }
@@ -1232,7 +1236,8 @@ final class DriftPairwiseTransportStore
           throw const _PairwiseConflict();
         }
       case HistoryTransferBatchEvent():
-        if (commit.historyApplicationEvents.length !=
+        if (commit.historyApplicationEvents.length +
+                commit.deferredHistoryApplicationEvents.length !=
             control.canonicalEvents.length) {
           throw const _PairwiseIntegrity();
         }
@@ -1267,6 +1272,35 @@ final class DriftPairwiseTransportStore
           await DriftApplicationEventProjector(
             database,
           ).applyInsideTransaction(application);
+        }
+        if (commit.deferredHistoryApplicationEvents.isNotEmpty) {
+          final currentCount = await _tableCount(
+            database.pairwiseOpenedPayloads,
+          );
+          if (currentCount + commit.deferredHistoryApplicationEvents.length >
+              maximumOpenedPayloads) {
+            throw const _PairwiseCapacity();
+          }
+          final committedAt = clock?.now().toUtc() ?? DateTime.now().toUtc();
+          for (final deferred in commit.deferredHistoryApplicationEvents) {
+            await database
+                .into(database.pairwiseOpenedPayloads)
+                .insert(
+                  PairwiseOpenedPayloadsCompanion.insert(
+                    envelopeId:
+                        'history:${protocolBytesToHex(deferred.eventId)}',
+                    opaqueEventId: deferred.opaqueEventId,
+                    senderUserId: deferred.senderUserId.toLowerCase(),
+                    senderDeviceId: commit.senderDeviceId.toLowerCase(),
+                    sessionId: commit.sessionTransition.sessionId,
+                    replayMarker: commit.replayMarker,
+                    openedOpaquePayload: deferred.canonicalBytes,
+                    applicationApplied: const Value(false),
+                    committedAt: Value(committedAt),
+                  ),
+                  mode: InsertMode.insertOrIgnore,
+                );
+          }
         }
         await database
             .into(database.historyTransferBatches)
@@ -2441,6 +2475,16 @@ SELECT
         commit.openedOpaquePayload.isNotEmpty &&
         commit.openedOpaquePayload.length <= 262144 &&
         !(application != null && unsupported != null) &&
+        (!commit.deferredApplicationProjection ||
+            (application == null &&
+                unsupported == null &&
+                commit.deviceControlEvent == null &&
+                commit.contactControl == null &&
+                commit.contactControlPlan == null &&
+                commit.profilePublishPlan == null &&
+                !commit.discardOpenedPayload &&
+                commit.historyApplicationEvents.isEmpty &&
+                commit.deferredHistoryApplicationEvents.isEmpty)) &&
         (commit.deviceControlEvent == null ||
             (application == null && unsupported == null)) &&
         (commit.profilePublishPlan == null ||
@@ -2457,9 +2501,11 @@ SELECT
                       entry.keyBytes.length == 32 &&
                       entry.audienceUserIds.every(_isUuid),
                 ))) &&
-        (commit.historyApplicationEvents.isEmpty ||
+        ((commit.historyApplicationEvents.isEmpty &&
+                commit.deferredHistoryApplicationEvents.isEmpty) ||
             (commit.deviceControlEvent is HistoryTransferBatchEvent &&
-                commit.historyApplicationEvents.length ==
+                commit.historyApplicationEvents.length +
+                        commit.deferredHistoryApplicationEvents.length ==
                     (commit.deviceControlEvent as HistoryTransferBatchEvent)
                         .canonicalEvents
                         .length)) &&
