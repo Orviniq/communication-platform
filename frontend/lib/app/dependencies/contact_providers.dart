@@ -252,9 +252,19 @@ final contactManagementProvider =
       ref,
       scope,
     ) async {
-      final local = await ref.watch(contactLocalProvider.future);
       final runtime = ref.watch(localStorageRuntimeProvider);
       final generation = ref.watch(storageGenerationProvider);
+      final local = await ref.watch(contactLocalProvider.future);
+      bool isSessionActive() {
+        if (!ref.mounted || generation != runtime.generation) return false;
+        final auth = ref.read(authenticationControllerProvider);
+        final owner = scope.userId.toLowerCase();
+        final storageOwner = runtime.currentOwner?.userId.toLowerCase();
+        return !auth.isTearingDown &&
+            auth.userId?.toLowerCase() == owner &&
+            (storageOwner == null || storageOwner == owner);
+      }
+
       void requireSession() {
         if (!ref.mounted || generation != runtime.generation) {
           throw StateError('Contact session ended.');
@@ -266,6 +276,7 @@ final contactManagementProvider =
         sync: await ref.watch(contactSyncProvider(scope).future),
         userId: scope.userId,
         deviceId: scope.deviceId,
+        isSessionActive: isSessionActive,
         onAudienceRevoked: () async {
           requireSession();
           final service = await ref.read(

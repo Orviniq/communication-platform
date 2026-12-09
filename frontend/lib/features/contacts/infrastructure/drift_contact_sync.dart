@@ -34,8 +34,22 @@ final class DriftContactSync implements ContactSyncWritePort {
 
   @override
   Future<Result<void>> write(
-    Future<Result<ContactControlPayload>> Function() mutation,
-  ) => _atomic(() async => _stage(_value(await mutation())));
+    Future<Result<ContactControlPayload?>> Function() mutation, {
+    bool Function()? isSessionActive,
+  }) => _atomic(() async {
+    _requireActiveSession(isSessionActive);
+    final payload = _value(await mutation());
+    if (payload != null) await _stage(payload);
+    _requireActiveSession(isSessionActive);
+  });
+
+  void _requireActiveSession(bool Function()? isSessionActive) {
+    if (isSessionActive != null && !isSessionActive()) {
+      throw const _ContactSyncFailure(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
+    }
+  }
 
   Future<Result<void>> stageBatch(
     Future<Iterable<ContactControlPayload>> Function() read,

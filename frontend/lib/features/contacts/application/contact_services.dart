@@ -12,8 +12,9 @@ import 'package:communication_platform/features/contacts/domain/contact_search.d
 /// Stages the control record in the same transaction as its local mutation.
 abstract interface class ContactSyncWritePort {
   Future<Result<void>> write(
-    Future<Result<ContactControlPayload>> Function() mutation,
-  );
+    Future<Result<ContactControlPayload?>> Function() mutation, {
+    bool Function()? isSessionActive,
+  });
 }
 
 final class ContactManagementService {
@@ -24,6 +25,7 @@ final class ContactManagementService {
     required this.deviceId,
     this.onAudienceRevoked,
     this.onPeerEligible,
+    this.isSessionActive,
   });
 
   final ContactLocalPort local;
@@ -32,6 +34,93 @@ final class ContactManagementService {
   final String deviceId;
   final Future<Result<void>> Function()? onAudienceRevoked;
   final Future<Result<void>> Function(String userId)? onPeerEligible;
+  final bool Function()? isSessionActive;
+
+  static const _ineligible = SecurityFailure(SecurityFailureKind.policyBlocked);
+
+  /// Confirms a locally known identity, then saves it using the same register
+  /// and own-device sync as an exact lookup result.
+  Future<Result<void>> addMutualContact({
+    required String userId,
+    required Future<bool> Function() confirm,
+  }) async {
+    final peer = userId.toLowerCase();
+    final sessionActive = isSessionActive;
+    if (sessionActive == null || !sessionActive()) {
+      return const Result.failure(_ineligible);
+    }
+    final intended = await _mutualIdentity(peer);
+    if (intended == null || !sessionActive()) {
+      return const Result.failure(_ineligible);
+    }
+    if (!await confirm()) return const Result.success(null);
+
+    var added = false;
+    final saved = await sync.write(() async {
+      final current = await _mutualIdentity(peer);
+      if (current == null ||
+          !_sameKey(current.ownerMaster, intended.ownerMaster) ||
+          !_sameKey(current.peerMaster, intended.peerMaster)) {
+        return const Result.failure(_ineligible);
+      }
+      if ((await local.readContactEntry(peer))?.present ?? false) {
+        return const Result.success(null);
+      }
+      final username = await local.readKnownContactUsername(peer);
+      final result = await local.saveLocalContact(
+        userId: peer,
+        username: username,
+        ownUserId: this.userId,
+        localDeviceId: deviceId,
+      );
+      return result.fold(
+        onSuccess: (record) {
+          added = true;
+          return Result.success(ContactEntries([record]));
+        },
+        onFailure: Result.failure,
+      );
+    }, isSessionActive: sessionActive);
+    if (saved is Success<void> && added && sessionActive()) {
+      await _bestEffortGrantPeer(peer);
+    }
+    return saved;
+  }
+
+  Future<({Uint8List ownerMaster, Uint8List peerMaster})?> _mutualIdentity(
+    String peer,
+  ) async {
+    if (peer == userId.toLowerCase()) return null;
+    final owner = await local.readLocalIdentity();
+    if (owner is! Success<LocalAccountIdentity> ||
+        owner.value.userId.toLowerCase() != userId.toLowerCase() ||
+        owner.value.deviceId.toLowerCase() != deviceId.toLowerCase()) {
+      return null;
+    }
+    final trust = await local.readTrust(peer);
+    final peerMaster = trust is Success<ContactTrustRecord?>
+        ? trust.value?.identity?.masterPublic
+        : null;
+    // The derived state reads the current block record, verified identity,
+    // own attestation and authenticated claim (or carried-over confirmation).
+    if (peerMaster == null ||
+        await local.readDirectConversationTrustState(peer) !=
+            DirectConversationTrustState.mutual) {
+      return null;
+    }
+    return (
+      ownerMaster: Uint8List.fromList(owner.value.identityPackage.masterPub),
+      peerMaster: Uint8List.fromList(peerMaster),
+    );
+  }
+
+  static bool _sameKey(Uint8List left, Uint8List right) {
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index++) {
+      if (left[index] != right[index]) return false;
+    }
+    return true;
+  }
 
   Future<Result<void>> addContact({
     required String userId,

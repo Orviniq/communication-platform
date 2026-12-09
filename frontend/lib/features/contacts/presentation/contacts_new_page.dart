@@ -99,34 +99,24 @@ class _ContactsNewPageState extends ConsumerState<ContactsNewPage> {
     });
   }
 
-  Future<void> _useLookup(
-    DirectoryUser user, {
-    required bool openChat,
-    required bool saved,
-  }) async {
+  Future<void> _saveLookup(DirectoryUser user) async {
     if (_saving) return;
     setState(() => _saving = true);
     final scoped = widget.ownUserId != null && widget.localDeviceId != null;
-    final success =
-        saved ||
-        await runContactAction(
-          context,
-          () => scoped
-              ? ref.read(
-                  contactManagementProvider((
-                    userId: widget.ownUserId!,
-                    deviceId: widget.localDeviceId!,
-                  )).future,
-                )
-              : ref.read(sessionContactManagementProvider.future),
-          (service) =>
-              service.addContact(userId: user.userId, username: user.username),
-        );
-    if (!mounted) return;
-    setState(() => _saving = false);
-    if (success && openChat) {
-      unawaited(context.push('/chats/direct/${user.userId}'));
-    }
+    await runContactAction(
+      context,
+      () => scoped
+          ? ref.read(
+              contactManagementProvider((
+                userId: widget.ownUserId!,
+                deviceId: widget.localDeviceId!,
+              )).future,
+            )
+          : ref.read(sessionContactManagementProvider.future),
+      (service) =>
+          service.addContact(userId: user.userId, username: user.username),
+    );
+    if (mounted) setState(() => _saving = false);
   }
 
   @override
@@ -267,16 +257,10 @@ class _ContactsNewPageState extends ConsumerState<ContactsNewPage> {
                   user.userId.toLowerCase() == ownUserId?.toLowerCase(),
               isSaved: matchSaved,
               isBlocked: matchContact?.isBlocked ?? false,
-              onAdd: _saving
-                  ? null
-                  : () => unawaited(
-                      _useLookup(user, openChat: false, saved: matchSaved),
-                    ),
+              onAdd: _saving ? null : () => unawaited(_saveLookup(user)),
               onOpen: _saving
                   ? null
-                  : () => unawaited(
-                      _useLookup(user, openChat: true, saved: matchSaved),
-                    ),
+                  : () => context.push('/chats/direct/${user.userId}'),
             ),
           ],
           const SizedBox(height: AppSpacing.x4),

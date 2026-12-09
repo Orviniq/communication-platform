@@ -39,14 +39,21 @@ final class PairwiseProfileKeyDistributionAdapter
   @override
   bool get isProductionReady => true;
 
-  Future<Map<String, String?>> computeAudience(String owner) async {
+  Future<Map<String, String?>> computeAudience(
+    String owner, {
+    Map<String, String?> existingGrants = const {},
+  }) async {
     if (owner != ownUserId) {
       throw const _ProfileFailure(
         SecurityFailure(SecurityFailureKind.policyBlocked),
       );
     }
     return _value(
-      await transport.computeEligibleAudience(owner, contacts: contacts),
+      await transport.computeEligibleAudience(
+        owner,
+        contacts: contacts,
+        existingGrants: existingGrants,
+      ),
     );
   }
 
@@ -238,7 +245,7 @@ final class PairwiseProfileKeyDistributionAdapter
     final previous = Map<String, String?>.from(
       jsonDecode(key.grantedRoutes) as Map,
     );
-    final routes = await computeAudience(ownUserId);
+    final routes = await computeAudience(ownUserId, existingGrants: previous);
     final updated = Map.of(previous);
     final peers = onlyPeer == null
         ? {...previous.keys, ...routes.keys}
@@ -336,7 +343,13 @@ final class PairwiseProfileKeyDistributionAdapter
     if (peer == ownUserId) {
       if (record.scope != ProfileKeyScope.own) return false;
     } else {
-      final routes = await computeAudience(ownUserId);
+      final existingRoster = record.groupOrRoomId;
+      final routes = await computeAudience(
+        ownUserId,
+        existingGrants: {
+          if (existingRoster != null) peer: protocolBytesToHex(existingRoster),
+        },
+      );
       final roster = routes[peer];
       if (!routes.containsKey(peer) ||
           record.scope !=

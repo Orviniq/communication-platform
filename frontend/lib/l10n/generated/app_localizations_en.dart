@@ -663,6 +663,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get contactProfileTitle => 'Contact profile';
 
   @override
+  String get contactFindByUsername => 'Find by username';
+
+  @override
+  String get contactFindByUsernameHint =>
+      'Enter their exact username to find them.';
+
+  @override
+  String get contactAddConfirmAction => 'Save';
+
+  @override
+  String contactAddMutualConfirmation(String name) {
+    return 'Save $name to your contacts?\n\nThey can receive your current published profile and future updates while you stay mutually verified and they remain saved and unblocked, even after a shared group or voice room ends.\n\nOnce the My contacts setting is available, saving makes them eligible to see your online status under that setting if you are also in their audience. For now, both phones must allow online status.';
+  }
+
+  @override
   String get contactMessageAction => 'Message';
 
   @override

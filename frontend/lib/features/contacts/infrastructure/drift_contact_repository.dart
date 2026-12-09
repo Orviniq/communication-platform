@@ -430,6 +430,24 @@ ORDER BY username, peer.user_id
   }
 
   @override
+  Future<String?> readKnownContactUsername(String userId) async {
+    bool reliable(String username) =>
+        username == ContactUsernamePolicy.normalize(username) &&
+        ContactUsernamePolicy.isValid(username);
+
+    final entry = await readContactEntry(userId);
+    if (entry != null && reliable(entry.username)) return entry.username;
+    // This cache contains usernames carried over from the legacy directory.
+    // It is separate from roster labels and authenticated display names.
+    final retained =
+        await (database.select(database.coMemberNames)
+              ..where((row) => row.userId.equals(userId.toLowerCase())))
+            .getSingleOrNull();
+    final username = retained?.username;
+    return username != null && reliable(username) ? username : null;
+  }
+
+  @override
   Future<BlockedPeerRecord?> readBlockedPeer(String userId) async {
     final row =
         await (database.select(database.blockedPeers)

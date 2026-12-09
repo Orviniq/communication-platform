@@ -1190,6 +1190,30 @@ abstract class AppLocalizations {
   /// **'Contact profile'**
   String get contactProfileTitle;
 
+  /// No description provided for @contactFindByUsername.
+  ///
+  /// In en, this message translates to:
+  /// **'Find by username'**
+  String get contactFindByUsername;
+
+  /// No description provided for @contactFindByUsernameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter their exact username to find them.'**
+  String get contactFindByUsernameHint;
+
+  /// No description provided for @contactAddConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get contactAddConfirmAction;
+
+  /// No description provided for @contactAddMutualConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Save {name} to your contacts?\n\nThey can receive your current published profile and future updates while you stay mutually verified and they remain saved and unblocked, even after a shared group or voice room ends.\n\nOnce the My contacts setting is available, saving makes them eligible to see your online status under that setting if you are also in their audience. For now, both phones must allow online status.'**
+  String contactAddMutualConfirmation(String name);
+
   /// No description provided for @contactMessageAction.
   ///
   /// In en, this message translates to:

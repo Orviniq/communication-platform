@@ -1570,6 +1570,7 @@ final class DriftPairwiseTransportStore
     String ownUserId, {
     ContactLocalPort? contacts,
     Set<String>? blockedUserIds,
+    Map<String, String?> existingGrants = const {},
   }) async {
     try {
       final owner = ownUserId.toLowerCase();
@@ -1600,14 +1601,24 @@ final class DriftPairwiseTransportStore
           routes[peer] = null;
         }
       }
+      final directPeers = routes.keys.toSet();
       void addRoster(String id, Iterable<String> members) {
         if (!members.contains(owner)) return;
         for (final rawPeer in members) {
           final peer = rawPeer.toLowerCase();
           if (peer == owner || blocked.contains(peer)) continue;
           final previous = routes[peer];
-          if (!routes.containsKey(peer) ||
-              (previous != null && id.compareTo(previous) < 0)) {
+          final granted = directPeers.contains(peer)
+              ? existingGrants[peer]
+              : null;
+          // A current grant can keep its existing route while it is eligible.
+          // Switching from a shared roster to direct on save would resend the
+          // same version and could discard an in-flight roster grant.
+          if (id == granted ||
+              !routes.containsKey(peer) ||
+              (previous != null &&
+                  previous != granted &&
+                  id.compareTo(previous) < 0)) {
             routes[peer] = id;
           }
         }

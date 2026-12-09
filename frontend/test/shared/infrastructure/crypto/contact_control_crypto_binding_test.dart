@@ -232,7 +232,7 @@ void main() {
     }
   });
 
-  test('initial notice inspection preserves both one-time prekeys', () async {
+  test('initial notices and nameless own-device sync round-trip', () async {
     final sessions = NativePairwiseSessionCrypto(runtime);
     final recipientId = _hex(inputs['alice_user']!);
     final bob = _hex(inputs['bob_user']!);
@@ -273,11 +273,13 @@ void main() {
       pqOneTimePrekeyPublic: peer.pqOtpks.first.publicKey,
     );
     final senders = <String, (DeviceKeyPackage, PeerPublicDevice)>{};
-    for (final id in [bob, _hex(inputs['removed']!)]) {
+    for (final id in [bob, _hex(inputs['removed']!), recipientId]) {
       final package = DeviceKeyPackage.fromNative(
         enrollment.prepareDevice(id).bytes!,
       );
-      final signerIdentity = enrollment.prepareFirstIdentity(id).bytes!;
+      final signerIdentity = id == recipientId
+          ? identity.opaqueBytes
+          : enrollment.prepareFirstIdentity(id).bytes!;
       final crossSignature = enrollment
           .crossSignDevice(package.opaqueBytes, signerIdentity, senderDevice, 1)
           .bytes!;
@@ -293,7 +295,20 @@ void main() {
       );
     }
     final notice = _hex(frames['bob_notice']!);
+    final nameless = _success(
+      await runtime.encodeContactControl(
+        ContactEntries([
+          ContactEntryRecord(
+            targetUserId: bob,
+            revision: 1,
+            authorDeviceId: senderDevice,
+            present: true,
+          ),
+        ]),
+      ),
+    );
     for (final (wire, senderId, present) in [
+      (nameless, recipientId, false),
       (notice, bob, true),
       (notice, _hex(inputs['removed']!), false),
       (Uint8List.fromList(notice)..[75] ^= 1, bob, false),
@@ -365,6 +380,15 @@ void main() {
         isTrue,
       );
       expect(_matches(accepted.openedPayload, wire), isTrue);
+      if (senderId == recipientId) {
+        final decoded =
+            _success(await runtime.decodeContactControl(accepted.openedPayload))
+                as ContactEntries;
+        final entry = decoded.records.single;
+        expect(entry.present, isTrue);
+        expect(entry.username, isEmpty);
+        expect(_matches(entry.targetUserId, bob), isTrue);
+      }
     }
   });
 }

@@ -325,6 +325,34 @@ void registerProfileAdapterTests(
         ),
         isTrue,
       );
+      // Saving an eligible co-member keeps its current grant and route.
+      contacts.mutual.add(shared);
+      await db
+          .into(db.contactEntries)
+          .insert(
+            ContactEntriesCompanion.insert(
+              userId: shared,
+              revision: 1,
+              authorDeviceId: device,
+              state: 1,
+            ),
+          );
+      _ok(await distribution.grantCurrentKeyToPeerIfEligible(shared));
+      _ok(await distribution.reconcileGrants());
+      final sharedGrant = pending.singleWhere(
+        (row) => row.peerUserId == shared,
+      );
+      expect(
+        (await db.select(db.pendingSendPreparations).get())
+            .where((row) => row.peerUserId == shared)
+            .map((row) => row.operationId),
+        [sharedGrant.operationId],
+      );
+      expect(
+        await distribution.mayDeliver(sharedGrant.operationId, shared),
+        isTrue,
+      );
+
       // A sibling can hold the current key before it opens the profile blob.
       await db.delete(db.ownProfileStates).go();
       contacts.mutual.add(unverified);

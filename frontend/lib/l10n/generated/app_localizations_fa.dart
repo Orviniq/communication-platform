@@ -643,6 +643,21 @@ class AppLocalizationsFa extends AppLocalizations {
   String get contactProfileTitle => 'پروفایل مخاطب';
 
   @override
+  String get contactFindByUsername => 'یافتن با نام کاربری';
+
+  @override
+  String get contactFindByUsernameHint =>
+      'برای یافتن این کاربر، نام کاربری دقیق او را وارد کنید.';
+
+  @override
+  String get contactAddConfirmAction => 'ذخیره';
+
+  @override
+  String contactAddMutualConfirmation(String name) {
+    return '«$name» را در مخاطبانتان ذخیره می‌کنید؟\n\nتا وقتی یکدیگر را تأیید کرده‌اید و او در مخاطبانتان است و مسدود نشده، می‌تواند پروفایل منتشرشدهٔ فعلی شما و به‌روزرسانی‌های بعدی آن را دریافت کند، حتی پس از پایان گروه یا اتاق صوتی مشترک.\n\nوقتی گزینهٔ «مخاطبان من» در دسترس باشد، با ذخیره کردن این کاربر، او در این حالت می‌تواند وضعیت آنلاین شما را ببیند، به شرطی که شما هم در فهرست مخاطبانِ مجازِ او باشید. در حال حاضر، نمایش وضعیت آنلاین باید در هر دو گوشی فعال باشد.';
+  }
+
+  @override
   String get contactMessageAction => 'پیام';
 
   @override

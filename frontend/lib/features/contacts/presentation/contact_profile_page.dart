@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
+import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
+import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_actions.dart';
@@ -33,27 +35,64 @@ class ContactProfilePage extends ConsumerStatefulWidget {
 class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
   var _busy = false;
 
-  Future<void> _changeContact(ContactProjection contact, String name) async {
-    final saved = contact.isSavedContact;
+  DirectoryUser? get _matchingLookup {
     final lookup = widget.lookup;
-    if (!saved && lookup?.userId != contact.userId) {
-      await context.push('/chats/new');
-      return;
+    if (lookup == null ||
+        lookup.userId.toLowerCase() != widget.userId.toLowerCase() ||
+        !ContactUsernamePolicy.isValid(lookup.username) ||
+        lookup.username != ContactUsernamePolicy.normalize(lookup.username)) {
+      return null;
     }
-    if (saved && !await confirmRemoveContact(context, name)) return;
-    if (!mounted || _busy) return;
+    return lookup;
+  }
+
+  Future<void> _changeContact(ContactProjection contact, String name) async {
+    if (_busy) return;
+    final peer = contact.userId;
+    final saved = contact.isSavedContact;
+    final lookup = _matchingLookup;
+    final generation = ref.read(storageGenerationProvider);
+    final routed = widget.contact == null;
+    final owner = routed
+        ? ref.read(authenticationControllerProvider).userId
+        : null;
+
+    bool stillSelected() {
+      if (!mounted ||
+          widget.userId.toLowerCase() != peer.toLowerCase() ||
+          ref.read(storageGenerationProvider) != generation) {
+        return false;
+      }
+      if (!routed) return true;
+      final auth = ref.read(authenticationControllerProvider);
+      return owner != null && owner == auth.userId && !auth.isTearingDown;
+    }
+
     setState(() => _busy = true);
-    await runContactAction(
-      context,
-      () => ref.read(sessionContactManagementProvider.future),
-      (service) => saved
-          ? service.removeContact(userId: contact.userId)
-          : service.addContact(
-              userId: contact.userId,
-              username: lookup!.username,
-            ),
-    );
-    if (mounted) setState(() => _busy = false);
+    try {
+      if (saved && !await confirmRemoveContact(context, name)) return;
+      if (!mounted || !stillSelected()) return;
+      await runContactAction(
+        context,
+        () => ref.read(sessionContactManagementProvider.future),
+        (service) async {
+          if (!stillSelected()) return const Result.success(null);
+          if (saved) return service.removeContact(userId: peer);
+          if (lookup != null) {
+            return service.addContact(userId: peer, username: lookup.username);
+          }
+          return service.addMutualContact(
+            userId: peer,
+            confirm: () async =>
+                stillSelected() &&
+                await confirmAddMutualContact(context, name) &&
+                stillSelected(),
+          );
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _toggleBlock(ContactProjection contact) async {
@@ -93,6 +132,7 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
     if (widget.contact != null) return _body(context, widget.contact);
     final value = ref.watch(contactProvider(widget.userId));
     return value.when(
+      skipLoadingOnRefresh: false,
       data: (contact) => _body(context, contact),
       loading: () => Scaffold(
         body: AppStatePanel.loading(
@@ -105,13 +145,26 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
 
   Widget _body(BuildContext context, ContactProjection? contact) {
     final strings = AppLocalizations.of(context);
+    final lookup = _matchingLookup;
     final name = contact?.presentationNameOr(
-      widget.lookup?.username ?? strings.userUnknown,
+      lookup?.username ?? strings.userUnknown,
     );
-    final ownUserId = widget.contact == null
-        ? ref.watch(authenticationControllerProvider).userId
+    final auth = widget.contact == null
+        ? ref.watch(authenticationControllerProvider)
         : null;
-    final isOwn = ownUserId?.toLowerCase() == widget.userId.toLowerCase();
+    final isOwn = auth?.userId?.toLowerCase() == widget.userId.toLowerCase();
+    final canManage =
+        !isOwn &&
+        (widget.contact != null ||
+            (auth?.userId != null && !auth!.isTearingDown)) &&
+        contact?.userId.toLowerCase() == widget.userId.toLowerCase();
+    final canAddOrFind =
+        contact != null &&
+        !contact.isBlocked &&
+        contact.directTrustState != DirectConversationTrustState.blocked &&
+        contact.directTrustState != DirectConversationTrustState.keyChanged &&
+        contact.directTrustState != DirectConversationTrustState.deviceProblem;
+    final canAdd = contact?.isMutual == true || lookup != null;
     return Scaffold(
       appBar: AppBar(
         leading: AppIconButton(
@@ -204,25 +257,34 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
                   icon: AppIcons.warning,
                   onTap: null,
                 ),
-                if (!isOwn) ...[
-                  ActionRow(
-                    label: contact.isSavedContact
-                        ? strings.contactRemoveAction
-                        : strings.contactAddAction,
-                    icon: contact.isSavedContact
-                        ? AppIcons.delete
-                        : AppIcons.add,
-                    onTap: _busy
-                        ? null
-                        : () => unawaited(
-                            _changeContact(
-                              contact,
-                              contact.username.isEmpty
-                                  ? name
-                                  : '@${contact.username}',
+                if (canManage) ...[
+                  if (contact.isSavedContact || (canAddOrFind && canAdd))
+                    ActionRow(
+                      label: contact.isSavedContact
+                          ? strings.contactRemoveAction
+                          : strings.contactAddAction,
+                      icon: contact.isSavedContact
+                          ? AppIcons.delete
+                          : AppIcons.add,
+                      onTap: _busy
+                          ? null
+                          : () => unawaited(
+                              _changeContact(
+                                contact,
+                                contact.isSavedContact &&
+                                        contact.username.isNotEmpty
+                                    ? '@${contact.username}'
+                                    : name,
+                              ),
                             ),
-                          ),
-                  ),
+                    )
+                  else if (canAddOrFind)
+                    ActionRow(
+                      label: strings.contactFindByUsername,
+                      subtitle: strings.contactFindByUsernameHint,
+                      icon: AppIcons.search,
+                      onTap: _busy ? null : () => context.push('/chats/new'),
+                    ),
                   ActionRow(
                     label: contact.isBlocked
                         ? strings.contactUnblockAction

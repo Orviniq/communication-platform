@@ -22,6 +22,41 @@ Future<bool> runContactAction(
   return false;
 }
 
+Future<bool> confirmAddMutualContact(BuildContext context, String name) async {
+  final strings = AppLocalizations.of(context);
+  var dismissed = false;
+  void close(BuildContext dialogContext, {required bool save}) {
+    if (dismissed || ModalRoute.of(dialogContext)?.isCurrent != true) return;
+    dismissed = true;
+    popAppModal<bool>(dialogContext, save);
+  }
+
+  return await showAppContentDialog<bool>(
+        context: context,
+        title: strings.contactAddAction,
+        content: Text(
+          strings.contactAddMutualConfirmation('\u2068$name\u2069'),
+        ),
+        actions: [
+          Builder(
+            builder: (dialogContext) => AppButton(
+              label: strings.chatCancelAction,
+              kind: AppButtonKind.ghost,
+              onPressed: () => close(dialogContext, save: false),
+            ),
+          ),
+          Builder(
+            builder: (dialogContext) => AppButton(
+              key: const ValueKey('contact-action-confirm'),
+              label: strings.contactAddConfirmAction,
+              onPressed: () => close(dialogContext, save: true),
+            ),
+          ),
+        ],
+      ) ??
+      false;
+}
+
 Future<bool> confirmRemoveContact(BuildContext context, String name) {
   final strings = AppLocalizations.of(context);
   return _confirm(

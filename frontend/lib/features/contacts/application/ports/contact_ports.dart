@@ -84,6 +84,9 @@ abstract interface class ContactLocalPort implements Port {
 
   Future<ContactEntryRecord?> readContactEntry(String userId);
 
+  /// Returns a locally retained username bound to this account ID.
+  Future<String?> readKnownContactUsername(String userId);
+
   Future<BlockedPeerRecord?> readBlockedPeer(String userId);
 
   Future<Result<ContactEntryRecord>> saveLocalContact({

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -34,6 +35,8 @@ import 'package:communication_platform/features/messaging/application/ports/conv
 import 'package:communication_platform/features/messaging/infrastructure/pairwise_send_preparation_adapter.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_orchestration_ports.dart';
+import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart'
+    show DurablePairwiseOperation;
 import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/native_pairwise_outbound_preparation.dart';
 import 'package:communication_platform/features/synchronization/application/durable_sync_engine.dart';
@@ -1133,6 +1136,7 @@ void main() {
           deviceId: aliceDev1,
           onAudienceRevoked: profileService.rotateOwn,
           onPeerEligible: keyDistribution.grantCurrentKeyToPeerIfEligible,
+          isSessionActive: () => true,
         );
         final liveResolver = _FanoutResolver(auth);
         final fanout = PairwiseFanoutCoordinator(
@@ -1217,14 +1221,20 @@ void main() {
 
       tearDown(() => db.close());
 
-      Future<void> makeMutual(String peerId, int devByte) async {
+      Future<void> makeMutual(
+        String peerId,
+        int devByte, {
+        bool save = true,
+      }) async {
         await auth.verifyUser(peerId, _fill(devByte, 32));
-        await contacts.saveLocalContact(
-          userId: peerId,
-          username: 'peer_$devByte',
-          ownUserId: alice,
-          localDeviceId: aliceDev1,
-        );
+        if (save) {
+          await contacts.saveLocalContact(
+            userId: peerId,
+            username: 'peer_$devByte',
+            ownUserId: alice,
+            localDeviceId: aliceDev1,
+          );
+        }
         final peerSig = _fill(0x88, 64);
         await contacts.storeVerificationClaimInsideTransaction(
           PeerVerificationClaim(
@@ -1248,6 +1258,144 @@ void main() {
           ),
         );
       }
+
+      for (final change in [
+        'block',
+        'trust revocation',
+        'key change',
+        'owner switch',
+      ]) {
+        test(
+          'confirmed mutual add refuses a $change during confirmation',
+          () async {
+            await makeMutual(bob, 0x42, save: false);
+            final showing = Completer<void>();
+            final pressed = Completer<bool>();
+            final pending = contactManagement.addMutualContact(
+              userId: bob,
+              confirm: () {
+                showing.complete();
+                return pressed.future;
+              },
+            );
+            await showing.future;
+
+            switch (change) {
+              case 'block':
+                expect(
+                  await contacts.setLocalBlock(
+                    userId: bob,
+                    blocked: true,
+                    ownUserId: alice,
+                    localDeviceId: aliceDev1,
+                  ),
+                  isA<Success<BlockedPeerRecord>>(),
+                );
+              case 'trust revocation':
+                await contacts.deleteVerificationClaim(bob);
+              case 'key change':
+                await makeMutual(bob, 0x61, save: false);
+                expect(
+                  await contacts.readDirectConversationTrustState(bob),
+                  DirectConversationTrustState.mutual,
+                );
+              case 'owner switch':
+                await _seedIdentityAndDeviceState(
+                  db,
+                  userId: carol,
+                  deviceId: carolDev,
+                  username: 'carol',
+                  signingPublic: _fill(0x43, 32),
+                );
+            }
+
+            pressed.complete(true);
+            expect(await pending, isA<FailureResult<void>>());
+            expect(await contacts.readContactEntry(bob), isNull);
+            expect(await db.select(db.pendingSendPreparations).get(), isEmpty);
+            if (change == 'block') {
+              expect((await contacts.readBlockedPeer(bob))?.blocked, isTrue);
+            }
+          },
+        );
+      }
+
+      test(
+        'mutual add syncs a nameless entry only to own devices and queues one grant',
+        () async {
+          await makeMutual(bob, 0x42, save: false);
+          expect(
+            await profileService.publishOwn(
+              const ProfileDraft(displayName: 'Alice', avatarSeed: 1),
+            ),
+            isA<Success<AuthenticatedProfile>>(),
+          );
+          await engine.synchronize();
+          syncRemote.sentBatches.clear();
+
+          Future<Result<void>> add() => contactManagement.addMutualContact(
+            userId: bob,
+            confirm: () async => true,
+          );
+
+          final saves = await Future.wait([add(), add()]);
+          expect(saves, everyElement(isA<Success<void>>()));
+          final saved = await db.select(db.contactEntries).getSingle();
+          expect(saved.revision, 1);
+
+          final pending = await db.select(db.pendingSendPreparations).get();
+          final grant = pending.singleWhere(
+            (row) => row.operationId.startsWith('profile-key:'),
+          );
+          expect(grant.peerUserId, bob);
+          final contact = pending.singleWhere(
+            (row) => row.operationId.startsWith('contact-control:'),
+          );
+          expect(contact.peerUserId, alice);
+          final prepared =
+              await store.readPreparedOperation(contact.operationId)
+                  as Success<DurablePairwiseOperation?>;
+          final decoded =
+              await contactCrypto.decodeContactControl(
+                    prepared.value!.openedLocalPayload,
+                  )
+                  as Success<ContactControlPayload>;
+          final syncedEntry = (decoded.value as ContactEntries).records.single;
+          final otherDevice = LocalDatabase(NativeDatabase.memory());
+          addTearDown(otherDevice.close);
+          await DriftContactRepository(
+            otherDevice,
+          ).applyContactEntryRecordsInsideTransaction([
+            syncedEntry,
+          ], ownUserId: alice);
+          expect(
+            (await otherDevice.select(otherDevice.contactEntries).getSingle())
+                .username,
+            isNull,
+            reason: 'The receiving device must persist a null username.',
+          );
+          expect(saved.username, isNull);
+          expect(syncedEntry.username, isEmpty);
+
+          await engine.synchronize();
+          expect(
+            syncRemote.sentBatches
+                .expand((batch) => batch.targets)
+                .map((target) => target.recipientDeviceId),
+            unorderedEquals([aliceDev2, bobDev]),
+          );
+
+          expect(
+            await contactManagement.removeContact(userId: bob),
+            isA<Success<void>>(),
+          );
+          expect((await contacts.readContactEntry(bob))?.present, isFalse);
+          expect(await add(), isA<Success<void>>());
+          final readded = await db.select(db.contactEntries).getSingle();
+          expect(readded.revision, 3);
+          expect(readded.username, isNull);
+        },
+      );
 
       test(
         'setBlocked(true) and removeContact rotate profile preserving content/hash, distribute own first, handle 404 and 3x 409',
