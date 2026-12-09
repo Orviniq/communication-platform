@@ -436,21 +436,29 @@ The binding text is [`CLIENT_CONTACTS_AND_TRUST.md`](CLIENT_CONTACTS_AND_TRUST.m
 This section names what it binds; where the two could differ, that document is
 authoritative.
 
-- **The contact list** is the client's alone. People are added by the exact lookup of §P
-  or by a contact code, the pickers read the contact list only, and it travels between
-  the user's own devices only as end-to-end encrypted `CPCTV001` records and in the
-  history-transfer snapshot (§3 there).
+- **The contact list** is the client's alone. The pickers read only that list, which
+  syncs to the user's own devices as end-to-end encrypted `CPCTV001` records, including
+  the history-transfer snapshot. An entry uses the stable peer `user_id` and a nullable
+  reliable username label (§3 there).
+- **Contact addition** uses the exact lookup of §P or the two contact-code paths.
+  [Proposed ADR-108](../../frontend/docs/architecture/decisions/108-explicit-mutual-contact-addition.md)
+  adds explicit confirmation for saving a selected unblocked `MUTUAL` peer, with fresh
+  local owner, trust and block checks at the write. This requires no lookup. The exact
+  lookup remains available on explicit username entry and saves only by explicit choice.
+  There is no reverse lookup, roster import or automatic addition (§3.2 there).
 - **The contact code** carries a version, the `user_id`, the username and a master-key
-  fingerprint, and no secret. Scanned live it adds and verifies; read from an image it adds
-  only; a mismatch with the served key fails hard (§4 there, with golden vectors).
+  fingerprint, and no secret. Scanned live it adds and verifies. Read from an image it adds
+  only. A mismatch with the served key fails hard. Both client paths are pending (§4 there,
+  with golden vectors).
 - **A direct conversation needs both people verified.** Nothing passes before that but
   session establishment, the verification notice, `session.repair` and `protocol.notice`;
   sending is blocked, and anything else is acknowledged and dropped. A peer's "I verified
   you" is trusted only once you have verified that peer's master key (§5 and §6 there).
 - **Groups are unchanged** (§5.9 there).
 - **The profile key** is fresh for every profile version and goes only to the audience of
-  that moment, and blocking someone or removing a contact publishes a new version at once
-  (§7 there).
+  that moment. Saving an eligible peer can give them the current version and later ones
+  through the contact grant, independent of shared membership. Blocking someone or removing
+  a contact publishes a new version at once (§7 there).
 - **A file's metadata** is removed where the format lets it go safely, and a warning shows
   before a file that keeps its metadata is sent (§8 there).
 

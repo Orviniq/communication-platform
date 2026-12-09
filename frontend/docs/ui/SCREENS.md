@@ -84,7 +84,8 @@ These recur across screens. They are stated here so the individual screens can s
 - **Verification precedes messaging.** The implemented Safety Number flow verifies
   a contact's master key out of band on one side. The
   [contacts and trust contract](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md)
-  requires the contact code and `MUTUAL` before direct content. Unsigned devices,
+  requires `MUTUAL` before direct content. The contact code is an additional verification
+  path specified for §4. Unsigned devices,
   master-key changes, and device-log forks are blocking security states.
 
 ---
@@ -538,8 +539,8 @@ second copy of every message body ([ADR-057](../architecture/decisions/057-measu
 - **Action rows at top:** **New Group** → Create Group ([Create Group flow](#create-group-flow)); **New Voice Room** →
   Create Voice Room ([Create Voice Room flow](#create-voice-room-flow)).
 - **Contacts list:** the user's local contacts. Each row shows the authenticated
-  profile avatar/display name when available, or the backend username and deterministic
-  local avatar before a profile key arrives, plus its §5.11 trust status badge
+  profile avatar/display name when available, or the reliable local username (localized
+  "Unknown user" if absent) and deterministic local avatar, plus its §5.11 trust status badge
   (*"Verified each other"*, *"You verified"*, *"Says they verified you"*, *"Not verified"*,
   *"Safety number changed"*, or *"Blocked"*); unverified cached profile content never replaces
   the fallback.
@@ -556,10 +557,11 @@ on submit (never on screen open or typing), validates `^[a-z0-9_]{3,32}$`
 locally first, shows one uniform no-match message for missing, inactive, and
 hidden accounts, rounds `429 Retry-After` waits up, surfaces transient errors
 with retry, and notes that a matched account still requires out-of-band safety
-number verification. **Add to contacts** saves it, and **Open chat** saves it before
-opening the conversation. The result shows saved and blocked status. Saved blocked
-contacts carry a **Blocked** badge. The §4 QR
-contact-code flow remains outstanding; see
+number verification. **Add to contacts** saves the returned account. The result shows
+saved and blocked status. Saved blocked contacts carry a **Blocked** badge.
+[Proposed ADR-108](../architecture/decisions/108-explicit-mutual-contact-addition.md)
+makes **Open chat** navigation only and keeps saving behind **Add to contacts**.
+Both §4 contact-code paths remain pending. See
 [discovery and contact status](../STATUS.md#platform-identity-and-content).
 
 ### Compose behavior recap
@@ -1041,7 +1043,7 @@ stopping the service, and the user lands where the session's end sends them.
 
 ## Contact Profile (+ Safety-Number Verification)
 
-**Purpose.** View a contact, control per-contact settings, and verify their identity key.
+**Purpose.** View a peer, manage the contact entry and block state, and verify their identity key.
 
 **Layout (top → bottom).**
 1. **Top bar:** back; overflow if needed.
@@ -1053,8 +1055,20 @@ stopping the service, and the user lands where the session's end sends them.
    - **Shared media/files** → a media grid from this DM, decrypted locally ([Shared media screen](#shared-media-screen)). Not
      built: the row is drawn disabled.
    - **Clear history** → confirm, honest wording.
-   - **Add to contacts** saves an exact lookup result or opens the lookup flow.
-     **Remove from contacts** asks for confirmation and explains that chat history
+   - **Add to contacts** is proposed in
+     [ADR-108](../architecture/decisions/108-explicit-mutual-contact-addition.md) for a
+     selected unsaved, unblocked peer with locally derived `MUTUAL` trust. Use the stable
+     peer ID and show the reliable local username when known or localized "Unknown user"
+     when the peer otherwise has no name. Ask for explicit confirmation before saving.
+     Explain that the peer can receive the user's current published profile and updates
+     while eligible, even after a shared group or room ends. Under the specified
+     **My contacts** setting, this also makes the peer eligible for reciprocal presence
+     if their settings allow it. The account-wide presence choices remain pending.
+     Recheck the active owner, selected peer, trust and block state at the write.
+   - **Find by username** is the fallback when direct addition is unavailable.
+     Open the empty [lookup form](#contacts--new-chat) and require exact user input.
+     Saving the returned match is a separate action.
+   - **Remove from contacts** asks for confirmation and explains that chat history
      and verification stay on this phone.
    - **Block/Unblock** updates private state across the user's own devices.
      The block confirmation explains that direct messages, receipts, alerts, and
