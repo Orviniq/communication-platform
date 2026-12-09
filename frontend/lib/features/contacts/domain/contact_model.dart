@@ -1,5 +1,9 @@
 import 'dart:typed_data';
 
+import 'package:communication_platform/core/protocol/application_message_model.dart'
+    show protocolUuidString;
+import 'package:communication_platform/core/protocol/contact_control_model.dart'
+    show tryParseKind3VerificationNoticeBytes;
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
@@ -93,6 +97,7 @@ final class PeerVerificationClaim {
   PeerVerificationClaim({
     required this.peerUserId,
     required this.signerUserId,
+    required this.subjectUserId,
     required Uint8List subjectMasterPublic,
     required Uint8List signature,
     required Uint8List rawNoticeBytes,
@@ -107,6 +112,7 @@ final class PeerVerificationClaim {
 
   final String peerUserId;
   final String signerUserId;
+  final String subjectUserId;
   final Uint8List subjectMasterPublic;
   final Uint8List signature;
   final Uint8List rawNoticeBytes;
@@ -125,6 +131,7 @@ final class PeerVerificationClaim {
   }) => PeerVerificationClaim(
     peerUserId: peerUserId,
     signerUserId: signerUserId,
+    subjectUserId: subjectUserId,
     subjectMasterPublic: subjectMasterPublic,
     signature: signature,
     rawNoticeBytes: rawNoticeBytes,
@@ -139,6 +146,7 @@ final class PeerVerificationClaim {
       other is PeerVerificationClaim &&
           peerUserId == other.peerUserId &&
           signerUserId == other.signerUserId &&
+          subjectUserId == other.subjectUserId &&
           replyRequested == other.replyRequested &&
           receivedAtMs == other.receivedAtMs &&
           fromSnapshot == other.fromSnapshot &&
@@ -150,6 +158,7 @@ final class PeerVerificationClaim {
   int get hashCode => Object.hash(
     peerUserId,
     signerUserId,
+    subjectUserId,
     replyRequested,
     receivedAtMs,
     fromSnapshot,
@@ -226,10 +235,31 @@ final class PeerNoticeState {
   String toString() => 'PeerNoticeState(<redacted>)';
 }
 
+bool isValidPeerVerificationClaimEvidence(PeerVerificationClaim claim) {
+  final parsed = tryParseKind3VerificationNoticeBytes(claim.rawNoticeBytes);
+  if (parsed == null) {
+    return false;
+  }
+  final wireSigner = protocolUuidString(parsed.signerUserId);
+  final wireSubject = protocolUuidString(parsed.subjectUserId);
+  return wireSigner == claim.peerUserId.toLowerCase() &&
+      wireSigner == claim.signerUserId.toLowerCase() &&
+      wireSubject == claim.subjectUserId.toLowerCase() &&
+      wireSubject != wireSigner &&
+      _sameContactBytes(
+        parsed.subjectMasterPublic,
+        claim.subjectMasterPublic,
+      ) &&
+      _sameContactBytes(parsed.signature, claim.signature) &&
+      (parsed.replyRequested == claim.replyRequested ||
+          (parsed.replyRequested && !claim.replyRequested));
+}
+
 bool isPeerVerificationClaimAuthentic({
   required ContactTrustRecord? trust,
   required PeerVerificationClaim? claim,
   required Uint8List? ownMasterPublic,
+  String? ownUserId,
   required bool claimSignatureValid,
   bool ownAttestationValid = true,
 }) {
@@ -249,7 +279,12 @@ bool isPeerVerificationClaimAuthentic({
     return false;
   }
   if (claim.signerUserId.toLowerCase() != trust.userId.toLowerCase() ||
-      claim.peerUserId.toLowerCase() != trust.userId.toLowerCase()) {
+      claim.peerUserId.toLowerCase() != trust.userId.toLowerCase() ||
+      claim.subjectUserId.toLowerCase() == trust.userId.toLowerCase()) {
+    return false;
+  }
+  if (ownUserId != null &&
+      claim.subjectUserId.toLowerCase() != ownUserId.toLowerCase()) {
     return false;
   }
   return _sameContactBytes(claim.subjectMasterPublic, ownMasterPublic);
@@ -285,16 +320,21 @@ bool isCarriedOverConfirmationValid({
 bool hasActiveUnauthenticatedClaim({
   required PeerVerificationClaim? claim,
   required Uint8List? ownMasterPublic,
+  String? ownUserId,
   required int nowMs,
 }) {
-  if (claim == null || claim.isExpiredAt(nowMs)) {
+  if (claim == null || claim.isExpiredAt(nowMs) || ownMasterPublic == null) {
     return false;
   }
-  if (ownMasterPublic != null &&
-      !_sameContactBytes(claim.subjectMasterPublic, ownMasterPublic)) {
+  if (ownUserId != null &&
+      claim.subjectUserId.toLowerCase() != ownUserId.toLowerCase()) {
     return false;
   }
-  return true;
+  if (claim.signerUserId.toLowerCase() != claim.peerUserId.toLowerCase() ||
+      claim.subjectUserId.toLowerCase() == claim.signerUserId.toLowerCase()) {
+    return false;
+  }
+  return _sameContactBytes(claim.subjectMasterPublic, ownMasterPublic);
 }
 
 /// Evaluates the direct-conversation trust state using the exact §5.4 and §5.5
@@ -306,6 +346,7 @@ DirectConversationTrustState evaluateDirectConversationTrustState({
   PeerVerificationClaim? claim,
   CarriedOverConfirmation? carriedOverConfirmation,
   Uint8List? ownMasterPublic,
+  String? ownUserId,
   bool ownAttestationValid = true,
   bool claimSignatureValid = false,
   required int nowMs,
@@ -332,6 +373,7 @@ DirectConversationTrustState evaluateDirectConversationTrustState({
       trust: trust,
       claim: claim,
       ownMasterPublic: ownMasterPublic,
+      ownUserId: ownUserId,
       claimSignatureValid: claimSignatureValid,
       ownAttestationValid: ownAttestationValid,
     );
@@ -348,6 +390,7 @@ DirectConversationTrustState evaluateDirectConversationTrustState({
   return hasActiveUnauthenticatedClaim(
         claim: claim,
         ownMasterPublic: ownMasterPublic,
+        ownUserId: ownUserId,
         nowMs: nowMs,
       )
       ? DirectConversationTrustState.peerSaysVerified

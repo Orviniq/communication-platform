@@ -109,10 +109,12 @@ List<ChatHeldSenderViewModel> chatHeldSenderItems(
   List<HeldSender> held, {
   required List<ContactProjection> contacts,
   required String unknownUser,
+  String? ownUserId,
   List<PeerVerificationClaim> claims = const [],
   Set<String> blocked = const {},
   DateTime? now,
 }) {
+  final normalizedOwn = ownUserId?.toLowerCase();
   final blockedIds = {
     for (final id in blocked) id.toLowerCase(),
     for (final contact in contacts)
@@ -132,6 +134,10 @@ List<ChatHeldSenderViewModel> chatHeldSenderItems(
   final nowMs = now?.toUtc().millisecondsSinceEpoch;
   for (final claim in claims) {
     final peerId = claim.peerUserId.toLowerCase();
+    if (normalizedOwn != null &&
+        claim.subjectUserId.toLowerCase() != normalizedOwn) {
+      continue;
+    }
     if (claim.fromSnapshot || blockedIds.contains(peerId)) {
       continue;
     }

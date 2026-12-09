@@ -51,6 +51,7 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
     this.maximumHeldPerSender = HeldEnvelopePolicy.maximumPerSender,
     this.maximumHeldTotal = HeldEnvelopePolicy.maximumTotal,
     this.projectionWindow = const Duration(milliseconds: 250),
+    this.ownershipGuard,
   }) : assert(maximumInboxEntries > 0),
        assert(maximumOutboxTargets > 0),
        assert(maximumHeldPerSender > 0),
@@ -63,6 +64,7 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
   final ApplicationProtocolPort? applicationProtocol;
   final TimeSource? clock;
   final PeerVerificationObserver? verificationObserver;
+  final ContactStoreOwnershipGuard? ownershipGuard;
   final Future<bool> Function(String operationId, String peer)?
   mayDeliverProfileKey;
 
@@ -776,6 +778,7 @@ WHERE c.singleton_id = 1
         contactControlCrypto: contactControlCrypto,
         applicationProtocol: applicationProtocol,
         clock: clock,
+        ownershipGuard: ownershipGuard,
       );
       if (room != null) {
         final roomRepository = DriftRoomRepository(database);
@@ -1072,8 +1075,10 @@ WHERE c.singleton_id = 1
             database,
             crypto: identityCrypto,
             clock: clock?.now,
+            ownershipGuard: ownershipGuard,
           ).storeVerificationClaimInsideTransaction(
             PeerVerificationClaim(
+              subjectUserId: plan.subjectUserId,
               peerUserId: plan.peerUserId,
               signerUserId: plan.signerUserId,
               subjectMasterPublic: plan.subjectMasterPublic,
@@ -1694,6 +1699,7 @@ WHERE chat.kind = ${ConversationKind.direct.index}
       database,
       crypto: identityCrypto,
       clock: clock?.now,
+      ownershipGuard: ownershipGuard,
     );
     final mutualByPeer = <String, bool>{};
     final disallowed = <QueryRow>[];

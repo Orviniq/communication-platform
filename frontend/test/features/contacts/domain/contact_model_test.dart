@@ -170,8 +170,10 @@ void main() {
 
     PeerVerificationClaim claim({
       Uint8List? subjectMaster,
+      String? subjectUserId,
       int? receivedAtMs,
     }) => PeerVerificationClaim(
+      subjectUserId: subjectUserId ?? '00000000-0000-0000-0000-000000000001',
       peerUserId: peerId,
       signerUserId: peerId,
       subjectMasterPublic: subjectMaster ?? ownMaster,

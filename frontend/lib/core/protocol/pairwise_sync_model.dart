@@ -126,6 +126,7 @@ final class StoreVerificationClaimPlan extends ContactControlCommitPlan {
   StoreVerificationClaimPlan({
     required this.peerUserId,
     required this.signerUserId,
+    required this.subjectUserId,
     required Uint8List subjectMasterPublic,
     required Uint8List signature,
     required Uint8List rawNoticeBytes,
@@ -138,6 +139,7 @@ final class StoreVerificationClaimPlan extends ContactControlCommitPlan {
 
   final String peerUserId;
   final String signerUserId;
+  final String subjectUserId;
   final Uint8List subjectMasterPublic;
   final Uint8List signature;
   final Uint8List rawNoticeBytes;

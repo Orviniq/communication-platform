@@ -814,6 +814,9 @@ final class ClientAuthenticationService
       return false;
     }
     if (claim.signerUserId.toLowerCase() != trust.userId.toLowerCase() ||
+        claim.subjectUserId.toLowerCase() !=
+            localIdentity.userId.toLowerCase() ||
+        !isValidPeerVerificationClaimEvidence(claim) ||
         !_same(
           claim.subjectMasterPublic,
           localIdentity.identityPackage.masterPub,

@@ -156,6 +156,8 @@ abstract interface class ContactLocalPort implements Port {
 
   Stream<PeerVerificationClaim?> watchVerificationClaim(String peerUserId);
 
+  Stream<List<PeerVerificationClaim>> watchAllVerificationClaims();
+
   Future<void> storeVerificationClaim(PeerVerificationClaim claim);
 
   Future<void> storeVerificationClaimInsideTransaction(

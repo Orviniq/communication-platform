@@ -2,6 +2,7 @@ import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
@@ -36,12 +37,146 @@ final contactRemoteProvider = Provider<DioContactRepository>(
   ),
 );
 
+typedef ContactOwnershipContext = ({
+  String? ownerUserId,
+  bool isUnavailable,
+  ContactStoreOwnershipGuard? guard,
+});
+
+ContactOwnershipContext resolveContactOwnershipContext(Ref ref) {
+  final runtime = ref.watch(localStorageRuntimeProvider);
+  final generation = ref.watch(storageGenerationProvider);
+  AuthenticationViewState? auth;
+  try {
+    auth = ref.watch(authenticationControllerProvider);
+  } on Object {
+    auth = null;
+  }
+
+  final authUserId = auth?.userId?.toLowerCase();
+  final authTearingDown = auth?.isTearingDown ?? false;
+  final runtimeOwner = runtime.currentOwner?.userId.toLowerCase();
+  final expectedOwner = authUserId ?? runtimeOwner;
+
+  if (authTearingDown || (auth != null && authUserId == null)) {
+    return (
+      ownerUserId: null,
+      isUnavailable: true,
+      guard: ContactStoreOwnershipGuard(
+        expectedOwnerUserId: '__unavailable__',
+        isActive: () => false,
+      ),
+    );
+  }
+  if (authUserId != null &&
+      runtimeOwner != null &&
+      authUserId != runtimeOwner) {
+    return (
+      ownerUserId: null,
+      isUnavailable: true,
+      guard: ContactStoreOwnershipGuard(
+        expectedOwnerUserId: '__conflicting_owner__',
+        isActive: () => false,
+      ),
+    );
+  }
+  if (expectedOwner != null) {
+    final normalizedOwner = normalizeCanonicalContactUuid(expectedOwner);
+    if (normalizedOwner == null) {
+      return (
+        ownerUserId: null,
+        isUnavailable: true,
+        guard: ContactStoreOwnershipGuard(
+          expectedOwnerUserId: '__invalid_owner__',
+          isActive: () => false,
+        ),
+      );
+    }
+    return (
+      ownerUserId: normalizedOwner,
+      isUnavailable: false,
+      guard: ContactStoreOwnershipGuard(
+        expectedOwnerUserId: normalizedOwner,
+        isActive: () {
+          if (runtime.generation != generation) return false;
+          final currentRuntimeOwner = runtime.currentOwner?.userId
+              .toLowerCase();
+          if (currentRuntimeOwner != null &&
+              currentRuntimeOwner != normalizedOwner) {
+            return false;
+          }
+          if (auth != null) {
+            try {
+              final currentAuth = ref.read(authenticationControllerProvider);
+              if (currentAuth.isTearingDown ||
+                  currentAuth.userId?.toLowerCase() != normalizedOwner) {
+                return false;
+              }
+            } on Object {
+              return false;
+            }
+          }
+          return true;
+        },
+        invalidationStream: runtime.lifecycleEvents,
+      ),
+    );
+  }
+  return (ownerUserId: null, isUnavailable: false, guard: null);
+}
+
+ContactStoreOwnershipGuard resolveContactOwnershipGuardForScope(
+  Ref ref,
+  String scopeUserId,
+) {
+  final normalizedScope = normalizeCanonicalContactUuid(scopeUserId);
+  if (normalizedScope == null) {
+    return ContactStoreOwnershipGuard(
+      expectedOwnerUserId: '__invalid_scope__',
+      isActive: () => false,
+    );
+  }
+  final runtime = ref.watch(localStorageRuntimeProvider);
+  final generation = ref.watch(storageGenerationProvider);
+  AuthenticationViewState? auth;
+  try {
+    auth = ref.watch(authenticationControllerProvider);
+  } on Object {
+    auth = null;
+  }
+  return ContactStoreOwnershipGuard(
+    expectedOwnerUserId: normalizedScope,
+    isActive: () {
+      if (runtime.generation != generation) return false;
+      final runtimeOwner = runtime.currentOwner?.userId.toLowerCase();
+      if (runtimeOwner != null && runtimeOwner != normalizedScope) {
+        return false;
+      }
+      if (auth != null) {
+        try {
+          final currentAuth = ref.read(authenticationControllerProvider);
+          if (currentAuth.isTearingDown ||
+              currentAuth.userId?.toLowerCase() != normalizedScope) {
+            return false;
+          }
+        } on Object {
+          return false;
+        }
+      }
+      return true;
+    },
+    invalidationStream: runtime.lifecycleEvents,
+  );
+}
+
 final contactLocalProvider = FutureProvider<ContactLocalPort>((ref) async {
+  final ownership = resolveContactOwnershipContext(ref);
   final database = await ref.watch(localDatabaseProvider.future);
   return DriftContactRepository(
     database,
     crypto: ref.watch(identityCryptoProvider),
     clock: ref.watch(timeSourceProvider).now,
+    ownershipGuard: ownership.guard,
   );
 });
 
@@ -167,26 +302,42 @@ final sessionContactManagementProvider =
 final blockedPeerIdsProvider = StreamProvider.autoDispose<Set<String>>((
   ref,
 ) async* {
+  final ownership = resolveContactOwnershipContext(ref);
+  if (ownership.isUnavailable) {
+    yield const <String>{};
+    return;
+  }
   final database = await ref.watch(localDatabaseProvider.future);
+  final guard = ownership.guard;
   yield* (database.select(database.blockedPeers)
         ..where((row) => row.blocked.equals(true)))
       .watch()
-      .map((rows) => {for (final row in rows) row.userId})
+      .map(
+        (rows) => guard != null && !guard.isActive()
+            ? const <String>{}
+            : {for (final row in rows) row.userId},
+      )
       .distinct(setEquals);
 });
 
 final peerVerificationClaimsProvider =
     StreamProvider.autoDispose<List<PeerVerificationClaim>>((ref) async* {
-      final database = await ref.watch(localDatabaseProvider.future);
-      yield* DriftContactRepository(
-        database,
-        crypto: ref.watch(identityCryptoProvider),
-        clock: ref.watch(timeSourceProvider).now,
-      ).watchAllVerificationClaims();
+      final ownership = resolveContactOwnershipContext(ref);
+      if (ownership.isUnavailable) {
+        yield const <PeerVerificationClaim>[];
+        return;
+      }
+      final local = await ref.watch(contactLocalProvider.future);
+      yield* local.watchAllVerificationClaims();
     });
 
 final directPeerContactsProvider = StreamProvider.autoDispose
     .family<List<ContactProjection>, String>((ref, sortedCsvIds) async* {
+      final ownership = resolveContactOwnershipContext(ref);
+      if (ownership.isUnavailable) {
+        yield const <ContactProjection>[];
+        return;
+      }
       final ids = sortedCsvIds.split(',').where((id) => id.isNotEmpty).toSet();
       if (ids.isEmpty) {
         yield const <ContactProjection>[];
@@ -307,19 +458,18 @@ final profilePublishingProvider = Provider<ProfilePublishing>((ref) {
 
 final ownAuthenticatedProfileProvider =
     StreamProvider.autoDispose<AuthenticatedProfile?>((ref) async* {
-      String? userId;
-      try {
-        userId = ref.watch(
-          authenticationControllerProvider.select((state) => state.userId),
-        );
-      } on Object {
-        userId = null;
+      final ownership = resolveContactOwnershipContext(ref);
+      if (ownership.isUnavailable) {
+        yield null;
+        return;
       }
+      var userId = ownership.ownerUserId;
       final database = await ref.watch(localDatabaseProvider.future);
       final repository = DriftContactRepository(
         database,
         crypto: ref.watch(identityCryptoProvider),
         clock: ref.watch(timeSourceProvider).now,
+        ownershipGuard: ownership.guard,
       );
       if (userId == null) {
         final identity = await repository.readLocalIdentity();
@@ -430,12 +580,24 @@ final profileServiceProvider = FutureProvider<ProfileService>((ref) async {
 
 final contactListProvider = StreamProvider.autoDispose
     .family<List<ContactProjection>, String>((ref, ownUserId) async* {
+      final ownership = resolveContactOwnershipContext(ref);
+      if (ownership.isUnavailable ||
+          (ownership.ownerUserId != null &&
+              ownership.ownerUserId != ownUserId.toLowerCase())) {
+        yield const <ContactProjection>[];
+        return;
+      }
       final local = await ref.watch(contactLocalProvider.future);
       yield* local.watchContacts(ownUserId: ownUserId);
     });
 
 final contactProvider = StreamProvider.autoDispose
     .family<ContactProjection?, String>((ref, userId) async* {
+      final ownership = resolveContactOwnershipContext(ref);
+      if (ownership.isUnavailable) {
+        yield null;
+        return;
+      }
       final local = await ref.watch(contactLocalProvider.future);
       yield* local.watchContact(userId);
     });

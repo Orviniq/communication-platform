@@ -743,13 +743,23 @@ void main() {
         expect(_sameBytes(sessionRow.sessionId!, initialSid), isTrue);
 
         // Now complete MUTUAL (peer verification claim for own master key).
+        final bobSig = _fill(0x99, 64);
         await contacts.storeVerificationClaimInsideTransaction(
           PeerVerificationClaim(
+            subjectUserId: alice,
             peerUserId: bob,
             signerUserId: bob,
             subjectMasterPublic: _fill(0x11, 32),
-            signature: _fill(0x99, 64),
-            rawNoticeBytes: _fill(1, 140),
+            signature: bobSig,
+            rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+              MasterVerificationNoticeRecord(
+                signerUserId: protocolUuidBytes(bob),
+                subjectUserId: protocolUuidBytes(alice),
+                subjectMasterPublic: _fill(0x11, 32),
+                signature: bobSig,
+                replyRequested: false,
+              ),
+            ),
             replyRequested: false,
             receivedAtMs: clock.now().millisecondsSinceEpoch,
             fromSnapshot: false,
@@ -1215,13 +1225,23 @@ void main() {
           ownUserId: alice,
           localDeviceId: aliceDev1,
         );
+        final peerSig = _fill(0x88, 64);
         await contacts.storeVerificationClaimInsideTransaction(
           PeerVerificationClaim(
+            subjectUserId: alice,
             peerUserId: peerId,
             signerUserId: peerId,
             subjectMasterPublic: _fill(0x11, 32),
-            signature: _fill(0x88, 64),
-            rawNoticeBytes: _fill(1, 140),
+            signature: peerSig,
+            rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+              MasterVerificationNoticeRecord(
+                signerUserId: protocolUuidBytes(peerId),
+                subjectUserId: protocolUuidBytes(alice),
+                subjectMasterPublic: _fill(0x11, 32),
+                signature: peerSig,
+                replyRequested: false,
+              ),
+            ),
             replyRequested: false,
             receivedAtMs: clock.now().millisecondsSinceEpoch,
             fromSnapshot: false,
@@ -1434,13 +1454,23 @@ void main() {
             ownUserId: alice,
             localDeviceId: aliceDev1,
           );
+          final daveSig = _fill(0x88, 64);
           await contacts.storeVerificationClaimInsideTransaction(
             PeerVerificationClaim(
+              subjectUserId: alice,
               peerUserId: dave,
               signerUserId: dave,
               subjectMasterPublic: _fill(0x11, 32),
-              signature: _fill(0x88, 64),
-              rawNoticeBytes: _fill(1, 140),
+              signature: daveSig,
+              rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+                MasterVerificationNoticeRecord(
+                  signerUserId: protocolUuidBytes(dave),
+                  subjectUserId: protocolUuidBytes(alice),
+                  subjectMasterPublic: _fill(0x11, 32),
+                  signature: daveSig,
+                  replyRequested: true,
+                ),
+              ),
               replyRequested: true,
               receivedAtMs: clock.now().millisecondsSinceEpoch,
               fromSnapshot: false,

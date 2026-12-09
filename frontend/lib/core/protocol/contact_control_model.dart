@@ -1,5 +1,8 @@
 import 'dart:typed_data';
 
+import 'package:communication_platform/core/protocol/application_message_model.dart'
+    show protocolUuidString;
+
 abstract final class ContactControlProtocolV1 {
   static const version = 1;
   static const maximumBatchRecords = 256;
@@ -209,4 +212,70 @@ Uint8List _id(Uint8List bytes) {
 Uint8List _fixed(Uint8List bytes, int length) {
   if (bytes.length != length) throw const ContactControlFormatException();
   return Uint8List.fromList(bytes).asUnmodifiableView();
+}
+
+final RegExp _canonicalUuidPattern = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
+
+/// Returns [value] normalized to canonical lowercase UUID form, or null.
+String? normalizeCanonicalContactUuid(String? value) {
+  if (value == null || !_canonicalUuidPattern.hasMatch(value)) {
+    return null;
+  }
+  return value.toLowerCase();
+}
+
+/// Parses a 140-byte `CPCTV001` kind-3 verification notice wire payload, or
+/// returns null when its magic, kind, count, flags, or identifiers are invalid.
+MasterVerificationNoticeRecord? tryParseKind3VerificationNoticeBytes(
+  List<int> rawBytes,
+) {
+  if (rawBytes.length != ContactControlProtocolV1.kind3NoticeLength ||
+      !ContactControlProtocolV1.matches(rawBytes)) {
+    return null;
+  }
+  if (rawBytes[8] != 3 || rawBytes[9] != 0 || rawBytes[10] != 1) {
+    return null;
+  }
+  final flags = rawBytes[139];
+  if ((flags & ~0x01) != 0) {
+    return null;
+  }
+  try {
+    return MasterVerificationNoticeRecord(
+      signerUserId: Uint8List.fromList(rawBytes.sublist(11, 27)),
+      subjectUserId: Uint8List.fromList(rawBytes.sublist(27, 43)),
+      subjectMasterPublic: Uint8List.fromList(rawBytes.sublist(43, 75)),
+      signature: Uint8List.fromList(rawBytes.sublist(75, 139)),
+      replyRequested: (flags & 0x01) != 0,
+    );
+  } on ContactControlFormatException {
+    return null;
+  }
+}
+
+/// Encodes [record] into its canonical 140-byte `CPCTV001` kind-3 payload.
+Uint8List encodeKind3VerificationNoticeBytes(
+  MasterVerificationNoticeRecord record,
+) {
+  final out = Uint8List(ContactControlProtocolV1.kind3NoticeLength);
+  out.setRange(0, 8, ContactControlProtocolV1._magic);
+  out[8] = 3;
+  out[9] = 0;
+  out[10] = 1;
+  out.setRange(11, 27, record.signerUserId);
+  out.setRange(27, 43, record.subjectUserId);
+  out.setRange(43, 75, record.subjectMasterPublic);
+  out.setRange(75, 139, record.signature);
+  out[139] = record.replyRequested ? 1 : 0;
+  return out;
+}
+
+/// Formats [bytes] as a canonical lowercase UUID if valid, or returns null.
+String? tryFormatContactUuidBytes(List<int> bytes) {
+  if (bytes.length != 16 || bytes.every((byte) => byte == 0)) {
+    return null;
+  }
+  return protocolUuidString(bytes);
 }

@@ -21,6 +21,8 @@ import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/core/application/ports/crypto_core_port.dart';
 import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
+import 'package:communication_platform/core/protocol/application_message_model.dart';
+import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/crypto_core_model.dart';
 import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
@@ -129,12 +131,18 @@ void main() {
           // Attach active watchers on A's projections & held data & sync projection.
           final containerA = env.scopeContainer(tester);
           final aContacts = <AsyncValue<List<ContactProjection>>>[];
+          final aClaims = <AsyncValue<List<PeerVerificationClaim>>>[];
           final aChats = <AsyncValue<List<ConversationSummary>>>[];
           final aHeld = <AsyncValue<List<HeldSender>>>[];
           final aSync = <AsyncValue<SyncProjection>>[];
           containerA.listen(
             contactListProvider(_userA),
             (_, next) => aContacts.add(next),
+            fireImmediately: true,
+          );
+          containerA.listen(
+            peerVerificationClaimsProvider,
+            (_, next) => aClaims.add(next),
             fireImmediately: true,
           );
           containerA.listen(
@@ -162,6 +170,12 @@ void main() {
           expect(aContacts.last.asData?.value.map((c) => c.username), [
             'alice-peer',
           ]);
+          expect(
+            aClaims.last.asData?.value.map(
+              (c) => (c.subjectUserId, c.peerUserId),
+            ),
+            [(_userA, _peerA)],
+          );
           expect(aChats.last.asData?.value.map((c) => c.lastMessage), [
             'Secret message from A',
           ]);
@@ -244,6 +258,7 @@ void main() {
           // Attach loading-frame & stream watchers under B's fresh scope before B signs in
           // and verify A's last value never appears during B's loading frame!
           final bContacts = <AsyncValue<List<ContactProjection>>>[];
+          final bClaims = <AsyncValue<List<PeerVerificationClaim>>>[];
           final bChats = <AsyncValue<List<ConversationSummary>>>[];
           final bHeld = <AsyncValue<List<HeldSender>>>[];
 
@@ -276,6 +291,11 @@ void main() {
             fireImmediately: true,
           );
           containerB.listen(
+            peerVerificationClaimsProvider,
+            (_, next) => bClaims.add(next),
+            fireImmediately: true,
+          );
+          containerB.listen(
             conversationSummariesProvider(_userB),
             (_, next) => bChats.add(next),
             fireImmediately: true,
@@ -289,6 +309,12 @@ void main() {
           for (final entry in bContacts) {
             expect(
               entry.value?.any((c) => c.username == 'alice-peer') ?? false,
+              isFalse,
+            );
+          }
+          for (final entry in bClaims) {
+            expect(
+              entry.value?.any((c) => c.subjectUserId == _userA) ?? false,
               isFalse,
             );
           }
@@ -316,7 +342,9 @@ void main() {
           expect(await dbB.select(dbB.conversations).get(), isEmpty);
           expect(await dbB.select(dbB.inboxEnvelopes).get(), isEmpty);
           expect(await dbB.select(dbB.outboxOperations).get(), isEmpty);
+          expect(await dbB.select(dbB.peerVerificationClaims).get(), isEmpty);
           expect(bContacts.last.asData?.value, isEmpty);
+          expect(bClaims.last.asData?.value, isEmpty);
           expect(bChats.last.asData?.value, isEmpty);
           expect(bHeld.last.asData?.value, isEmpty);
           expect(env.alerts.shown.length, alertsBeforeB);
@@ -1124,6 +1152,31 @@ Future<void> _seedAccountData({
             senderDeviceId: Value(deviceId.toLowerCase()),
             unread: const Value(true),
             alerted: const Value(false),
+          ),
+        );
+    final claimSig = Uint8List(64)..[0] = 0x51;
+    final masterPub = Uint8List(32);
+    await localDb
+        .into(localDb.peerVerificationClaims)
+        .insertOnConflictUpdate(
+          PeerVerificationClaimsCompanion.insert(
+            subjectUserId: ownUserId.toLowerCase(),
+            peerUserId: peerUserId.toLowerCase(),
+            signerUserId: peerUserId.toLowerCase(),
+            subjectMasterPublic: masterPub,
+            signature: claimSig,
+            rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+              MasterVerificationNoticeRecord(
+                signerUserId: protocolUuidBytes(peerUserId.toLowerCase()),
+                subjectUserId: protocolUuidBytes(ownUserId.toLowerCase()),
+                subjectMasterPublic: masterPub,
+                signature: claimSig,
+                replyRequested: false,
+              ),
+            ),
+            replyRequested: false,
+            receivedAtMs: DateTime.utc(2026, 12, 1).millisecondsSinceEpoch,
+            fromSnapshot: const Value(false),
           ),
         );
     if (heldSenderId != null) {

@@ -56,7 +56,7 @@ class _ChatsListPageState extends State<ChatsListPage> with ChatListMuteClock {
   Widget _projected(BuildContext context, WidgetRef ref) {
     final auth = ref.watch(authenticationControllerProvider);
     final currentUserId = auth.userId;
-    if (currentUserId == null) {
+    if (currentUserId == null || auth.isTearingDown) {
       return _scaffold(
         context,
         ChatListViewModel(items: [], loading: false, failed: false),
@@ -121,6 +121,7 @@ class _ChatsListPageState extends State<ChatsListPage> with ChatListMuteClock {
                 contacts: allContacts,
                 claims: claims,
                 unknownUser: strings.userUnknown,
+                ownUserId: currentUserId,
                 blocked: blocked,
                 now: mutedAsOf,
               ),

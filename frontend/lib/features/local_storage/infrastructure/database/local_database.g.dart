@@ -28629,6 +28629,17 @@ class $PeerVerificationClaimsTable extends PeerVerificationClaims
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $PeerVerificationClaimsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _subjectUserIdMeta = const VerificationMeta(
+    'subjectUserId',
+  );
+  @override
+  late final GeneratedColumn<String> subjectUserId = GeneratedColumn<String>(
+    'subject_user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
   static const VerificationMeta _peerUserIdMeta = const VerificationMeta(
     'peerUserId',
   );
@@ -28727,6 +28738,7 @@ class $PeerVerificationClaimsTable extends PeerVerificationClaims
   );
   @override
   List<GeneratedColumn> get $columns => [
+    subjectUserId,
     peerUserId,
     signerUserId,
     subjectMasterPublic,
@@ -28748,6 +28760,17 @@ class $PeerVerificationClaimsTable extends PeerVerificationClaims
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('subject_user_id')) {
+      context.handle(
+        _subjectUserIdMeta,
+        subjectUserId.isAcceptableOrUnknown(
+          data['subject_user_id']!,
+          _subjectUserIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_subjectUserIdMeta);
+    }
     if (data.containsKey('peer_user_id')) {
       context.handle(
         _peerUserIdMeta,
@@ -28835,7 +28858,7 @@ class $PeerVerificationClaimsTable extends PeerVerificationClaims
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {peerUserId};
+  Set<GeneratedColumn> get $primaryKey => {subjectUserId, peerUserId};
   @override
   StoredPeerVerificationClaimRow map(
     Map<String, dynamic> data, {
@@ -28843,6 +28866,10 @@ class $PeerVerificationClaimsTable extends PeerVerificationClaims
   }) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return StoredPeerVerificationClaimRow(
+      subjectUserId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}subject_user_id'],
+      )!,
       peerUserId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}peer_user_id'],
@@ -28886,6 +28913,7 @@ class $PeerVerificationClaimsTable extends PeerVerificationClaims
 
 class StoredPeerVerificationClaimRow extends DataClass
     implements Insertable<StoredPeerVerificationClaimRow> {
+  final String subjectUserId;
   final String peerUserId;
   final String signerUserId;
   final Uint8List subjectMasterPublic;
@@ -28895,6 +28923,7 @@ class StoredPeerVerificationClaimRow extends DataClass
   final int receivedAtMs;
   final bool fromSnapshot;
   const StoredPeerVerificationClaimRow({
+    required this.subjectUserId,
     required this.peerUserId,
     required this.signerUserId,
     required this.subjectMasterPublic,
@@ -28907,6 +28936,7 @@ class StoredPeerVerificationClaimRow extends DataClass
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['subject_user_id'] = Variable<String>(subjectUserId);
     map['peer_user_id'] = Variable<String>(peerUserId);
     map['signer_user_id'] = Variable<String>(signerUserId);
     map['subject_master_public'] = Variable<Uint8List>(subjectMasterPublic);
@@ -28920,6 +28950,7 @@ class StoredPeerVerificationClaimRow extends DataClass
 
   PeerVerificationClaimsCompanion toCompanion(bool nullToAbsent) {
     return PeerVerificationClaimsCompanion(
+      subjectUserId: Value(subjectUserId),
       peerUserId: Value(peerUserId),
       signerUserId: Value(signerUserId),
       subjectMasterPublic: Value(subjectMasterPublic),
@@ -28937,6 +28968,7 @@ class StoredPeerVerificationClaimRow extends DataClass
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return StoredPeerVerificationClaimRow(
+      subjectUserId: serializer.fromJson<String>(json['subjectUserId']),
       peerUserId: serializer.fromJson<String>(json['peerUserId']),
       signerUserId: serializer.fromJson<String>(json['signerUserId']),
       subjectMasterPublic: serializer.fromJson<Uint8List>(
@@ -28953,6 +28985,7 @@ class StoredPeerVerificationClaimRow extends DataClass
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'subjectUserId': serializer.toJson<String>(subjectUserId),
       'peerUserId': serializer.toJson<String>(peerUserId),
       'signerUserId': serializer.toJson<String>(signerUserId),
       'subjectMasterPublic': serializer.toJson<Uint8List>(subjectMasterPublic),
@@ -28965,6 +28998,7 @@ class StoredPeerVerificationClaimRow extends DataClass
   }
 
   StoredPeerVerificationClaimRow copyWith({
+    String? subjectUserId,
     String? peerUserId,
     String? signerUserId,
     Uint8List? subjectMasterPublic,
@@ -28974,6 +29008,7 @@ class StoredPeerVerificationClaimRow extends DataClass
     int? receivedAtMs,
     bool? fromSnapshot,
   }) => StoredPeerVerificationClaimRow(
+    subjectUserId: subjectUserId ?? this.subjectUserId,
     peerUserId: peerUserId ?? this.peerUserId,
     signerUserId: signerUserId ?? this.signerUserId,
     subjectMasterPublic: subjectMasterPublic ?? this.subjectMasterPublic,
@@ -28987,6 +29022,9 @@ class StoredPeerVerificationClaimRow extends DataClass
     PeerVerificationClaimsCompanion data,
   ) {
     return StoredPeerVerificationClaimRow(
+      subjectUserId: data.subjectUserId.present
+          ? data.subjectUserId.value
+          : this.subjectUserId,
       peerUserId: data.peerUserId.present
           ? data.peerUserId.value
           : this.peerUserId,
@@ -29015,6 +29053,7 @@ class StoredPeerVerificationClaimRow extends DataClass
   @override
   String toString() {
     return (StringBuffer('StoredPeerVerificationClaimRow(')
+          ..write('subjectUserId: $subjectUserId, ')
           ..write('peerUserId: $peerUserId, ')
           ..write('signerUserId: $signerUserId, ')
           ..write('subjectMasterPublic: $subjectMasterPublic, ')
@@ -29029,6 +29068,7 @@ class StoredPeerVerificationClaimRow extends DataClass
 
   @override
   int get hashCode => Object.hash(
+    subjectUserId,
     peerUserId,
     signerUserId,
     $driftBlobEquality.hash(subjectMasterPublic),
@@ -29042,6 +29082,7 @@ class StoredPeerVerificationClaimRow extends DataClass
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is StoredPeerVerificationClaimRow &&
+          other.subjectUserId == this.subjectUserId &&
           other.peerUserId == this.peerUserId &&
           other.signerUserId == this.signerUserId &&
           $driftBlobEquality.equals(
@@ -29060,6 +29101,7 @@ class StoredPeerVerificationClaimRow extends DataClass
 
 class PeerVerificationClaimsCompanion
     extends UpdateCompanion<StoredPeerVerificationClaimRow> {
+  final Value<String> subjectUserId;
   final Value<String> peerUserId;
   final Value<String> signerUserId;
   final Value<Uint8List> subjectMasterPublic;
@@ -29070,6 +29112,7 @@ class PeerVerificationClaimsCompanion
   final Value<bool> fromSnapshot;
   final Value<int> rowid;
   const PeerVerificationClaimsCompanion({
+    this.subjectUserId = const Value.absent(),
     this.peerUserId = const Value.absent(),
     this.signerUserId = const Value.absent(),
     this.subjectMasterPublic = const Value.absent(),
@@ -29081,6 +29124,7 @@ class PeerVerificationClaimsCompanion
     this.rowid = const Value.absent(),
   });
   PeerVerificationClaimsCompanion.insert({
+    required String subjectUserId,
     required String peerUserId,
     required String signerUserId,
     required Uint8List subjectMasterPublic,
@@ -29090,7 +29134,8 @@ class PeerVerificationClaimsCompanion
     required int receivedAtMs,
     this.fromSnapshot = const Value.absent(),
     this.rowid = const Value.absent(),
-  }) : peerUserId = Value(peerUserId),
+  }) : subjectUserId = Value(subjectUserId),
+       peerUserId = Value(peerUserId),
        signerUserId = Value(signerUserId),
        subjectMasterPublic = Value(subjectMasterPublic),
        signature = Value(signature),
@@ -29098,6 +29143,7 @@ class PeerVerificationClaimsCompanion
        replyRequested = Value(replyRequested),
        receivedAtMs = Value(receivedAtMs);
   static Insertable<StoredPeerVerificationClaimRow> custom({
+    Expression<String>? subjectUserId,
     Expression<String>? peerUserId,
     Expression<String>? signerUserId,
     Expression<Uint8List>? subjectMasterPublic,
@@ -29109,6 +29155,7 @@ class PeerVerificationClaimsCompanion
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
+      if (subjectUserId != null) 'subject_user_id': subjectUserId,
       if (peerUserId != null) 'peer_user_id': peerUserId,
       if (signerUserId != null) 'signer_user_id': signerUserId,
       if (subjectMasterPublic != null)
@@ -29123,6 +29170,7 @@ class PeerVerificationClaimsCompanion
   }
 
   PeerVerificationClaimsCompanion copyWith({
+    Value<String>? subjectUserId,
     Value<String>? peerUserId,
     Value<String>? signerUserId,
     Value<Uint8List>? subjectMasterPublic,
@@ -29134,6 +29182,7 @@ class PeerVerificationClaimsCompanion
     Value<int>? rowid,
   }) {
     return PeerVerificationClaimsCompanion(
+      subjectUserId: subjectUserId ?? this.subjectUserId,
       peerUserId: peerUserId ?? this.peerUserId,
       signerUserId: signerUserId ?? this.signerUserId,
       subjectMasterPublic: subjectMasterPublic ?? this.subjectMasterPublic,
@@ -29149,6 +29198,9 @@ class PeerVerificationClaimsCompanion
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (subjectUserId.present) {
+      map['subject_user_id'] = Variable<String>(subjectUserId.value);
+    }
     if (peerUserId.present) {
       map['peer_user_id'] = Variable<String>(peerUserId.value);
     }
@@ -29184,6 +29236,7 @@ class PeerVerificationClaimsCompanion
   @override
   String toString() {
     return (StringBuffer('PeerVerificationClaimsCompanion(')
+          ..write('subjectUserId: $subjectUserId, ')
           ..write('peerUserId: $peerUserId, ')
           ..write('signerUserId: $signerUserId, ')
           ..write('subjectMasterPublic: $subjectMasterPublic, ')
@@ -47156,6 +47209,7 @@ typedef $$CoMemberNamesTableProcessedTableManager =
     >;
 typedef $$PeerVerificationClaimsTableCreateCompanionBuilder =
     PeerVerificationClaimsCompanion Function({
+      required String subjectUserId,
       required String peerUserId,
       required String signerUserId,
       required Uint8List subjectMasterPublic,
@@ -47168,6 +47222,7 @@ typedef $$PeerVerificationClaimsTableCreateCompanionBuilder =
     });
 typedef $$PeerVerificationClaimsTableUpdateCompanionBuilder =
     PeerVerificationClaimsCompanion Function({
+      Value<String> subjectUserId,
       Value<String> peerUserId,
       Value<String> signerUserId,
       Value<Uint8List> subjectMasterPublic,
@@ -47188,6 +47243,11 @@ class $$PeerVerificationClaimsTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<String> get subjectUserId => $composableBuilder(
+    column: $table.subjectUserId,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get peerUserId => $composableBuilder(
     column: $table.peerUserId,
     builder: (column) => ColumnFilters(column),
@@ -47238,6 +47298,11 @@ class $$PeerVerificationClaimsTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<String> get subjectUserId => $composableBuilder(
+    column: $table.subjectUserId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get peerUserId => $composableBuilder(
     column: $table.peerUserId,
     builder: (column) => ColumnOrderings(column),
@@ -47288,6 +47353,11 @@ class $$PeerVerificationClaimsTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<String> get subjectUserId => $composableBuilder(
+    column: $table.subjectUserId,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get peerUserId => $composableBuilder(
     column: $table.peerUserId,
     builder: (column) => column,
@@ -47373,6 +47443,7 @@ class $$PeerVerificationClaimsTableTableManager
               ),
           updateCompanionCallback:
               ({
+                Value<String> subjectUserId = const Value.absent(),
                 Value<String> peerUserId = const Value.absent(),
                 Value<String> signerUserId = const Value.absent(),
                 Value<Uint8List> subjectMasterPublic = const Value.absent(),
@@ -47383,6 +47454,7 @@ class $$PeerVerificationClaimsTableTableManager
                 Value<bool> fromSnapshot = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => PeerVerificationClaimsCompanion(
+                subjectUserId: subjectUserId,
                 peerUserId: peerUserId,
                 signerUserId: signerUserId,
                 subjectMasterPublic: subjectMasterPublic,
@@ -47395,6 +47467,7 @@ class $$PeerVerificationClaimsTableTableManager
               ),
           createCompanionCallback:
               ({
+                required String subjectUserId,
                 required String peerUserId,
                 required String signerUserId,
                 required Uint8List subjectMasterPublic,
@@ -47405,6 +47478,7 @@ class $$PeerVerificationClaimsTableTableManager
                 Value<bool> fromSnapshot = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => PeerVerificationClaimsCompanion.insert(
+                subjectUserId: subjectUserId,
                 peerUserId: peerUserId,
                 signerUserId: signerUserId,
                 subjectMasterPublic: subjectMasterPublic,

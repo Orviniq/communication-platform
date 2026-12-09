@@ -773,6 +773,7 @@ void main() {
         );
         await contacts.storeVerificationClaim(
           PeerVerificationClaim(
+            subjectUserId: localUserId,
             peerUserId: peerUserId,
             signerUserId: peerUserId,
             subjectMasterPublic: ownMaster,
