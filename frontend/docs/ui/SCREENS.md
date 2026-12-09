@@ -559,7 +559,7 @@ hidden accounts, rounds `429 Retry-After` waits up, surfaces transient errors
 with retry, and notes that a matched account still requires out-of-band safety
 number verification. **Add to contacts** saves the returned account. The result shows
 saved and blocked status. Saved blocked contacts carry a **Blocked** badge.
-[Proposed ADR-108](../architecture/decisions/108-explicit-mutual-contact-addition.md)
+[ADR-108](../architecture/decisions/108-explicit-mutual-contact-addition.md)
 makes **Open chat** navigation only and keeps saving behind **Add to contacts**.
 Both §4 contact-code paths remain pending. See
 [discovery and contact status](../STATUS.md#platform-identity-and-content).
@@ -1055,9 +1055,8 @@ stopping the service, and the user lands where the session's end sends them.
    - **Shared media/files** → a media grid from this DM, decrypted locally ([Shared media screen](#shared-media-screen)). Not
      built: the row is drawn disabled.
    - **Clear history** → confirm, honest wording.
-   - **Add to contacts** is proposed in
-     [ADR-108](../architecture/decisions/108-explicit-mutual-contact-addition.md) for a
-     selected unsaved, unblocked peer with locally derived `MUTUAL` trust. Use the stable
+   - **Add to contacts** in [ADR-108](../architecture/decisions/108-explicit-mutual-contact-addition.md)
+     applies to a selected unsaved, unblocked peer with locally derived `MUTUAL` trust. Use the stable
      peer ID and show the reliable local username when known or localized "Unknown user"
      when the peer otherwise has no name. Ask for explicit confirmation before saving.
      Explain that the peer can receive the user's current published profile and updates

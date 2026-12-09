@@ -1,8 +1,11 @@
 # ADR-108 — Explicitly add a selected mutual peer to contacts
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-09)
+- **Decision reference:** The repository owner explicitly approved the
+  [exact proposal revision](https://github.com/Orviniq/communication-platform/pull/116/commits/59ccb25ff2edf513ef750418d3901f0e03629ccb)
+  in the work session for PR #116.
 - **Date:** 2026-12-09
-- **Proposes to amend:** [Contacts and trust §3.2](../../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#32-adding-and-removing), the three-path entry rule under [server ADR-0029](../../../../docs/architecture/decisions/0029-a-contact-code-and-verification-by-both-people.md) and the entry policy of [ADR-105](105-client-contacts-and-blocking.md)
+- **Amends:** [Contacts and trust §3.2](../../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#32-adding-and-removing), the three-path entry rule under [server ADR-0029](../../../../docs/architecture/decisions/0029-a-contact-code-and-verification-by-both-people.md) and the entry policy of [ADR-105](105-client-contacts-and-blocking.md)
 - **Related:** [Server ADR-0028](../../../../docs/architecture/decisions/0028-an-exact-username-lookup-replaces-the-directory.md), [ADR-102](102-unknown-user-names.md), [ADR-106](106-mutual-verification-and-admission.md), [ADR-107](107-profile-publishing.md)
 
 ## Context

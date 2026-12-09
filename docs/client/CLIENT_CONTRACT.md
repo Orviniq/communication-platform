@@ -441,7 +441,7 @@ authoritative.
   the history-transfer snapshot. An entry uses the stable peer `user_id` and a nullable
   reliable username label (§3 there).
 - **Contact addition** uses the exact lookup of §P or the two contact-code paths.
-  [Proposed ADR-108](../../frontend/docs/architecture/decisions/108-explicit-mutual-contact-addition.md)
+  [ADR-108](../../frontend/docs/architecture/decisions/108-explicit-mutual-contact-addition.md)
   adds explicit confirmation for saving a selected unblocked `MUTUAL` peer, with fresh
   local owner, trust and block checks at the write. This requires no lookup. The exact
   lookup remains available on explicit username entry and saves only by explicit choice.

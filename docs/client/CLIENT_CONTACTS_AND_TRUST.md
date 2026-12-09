@@ -86,9 +86,8 @@ already exists (§5.6).
 
 ### 3.2 Adding and removing
 
-The direct-add path and explicit lookup save below are proposed in
-[ADR-108](../../frontend/docs/architecture/decisions/108-explicit-mutual-contact-addition.md)
-and take effect on acceptance.
+The direct-add path and explicit lookup save follow
+[ADR-108](../../frontend/docs/architecture/decisions/108-explicit-mutual-contact-addition.md).
 
 - **Exact username lookup.** Submit only the username the user explicitly enters
   (`POST /api/v1/users/lookup`, `CLIENT_CONTRACT.md` §P). **Add to contacts** saves

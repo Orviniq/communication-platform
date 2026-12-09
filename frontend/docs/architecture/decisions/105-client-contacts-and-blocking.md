@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-12-03)
 - **Related** [ADR-104](104-exact-lookup-and-contact-protocol.md), [Contacts and trust §3](../../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#3-the-contact-list), [CPCTV001 §6](../../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#6-the-cpctv001-payloads)
-- **Proposed amendment:** [ADR-108](108-explicit-mutual-contact-addition.md) adds an explicit entry-write path for a selected mutual peer under §3.2.
+- **Amended by:** [ADR-108](108-explicit-mutual-contact-addition.md) adds an explicit entry-write path for a selected mutual peer under §3.2.
 
 ## Decision
 
