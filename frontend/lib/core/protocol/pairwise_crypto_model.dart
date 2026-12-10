@@ -13,6 +13,7 @@ enum PairwiseCryptoOperation {
   commitPendingUpload(3),
   prepareSignedPrekeyRotation(4),
   pruneRetainedSignedPrekeys(5),
+  inspectDeviceOwner(6),
   initiate(10),
   probeInitial(11),
   acceptVerifiedInitial(12),
@@ -48,6 +49,7 @@ final class PairwiseCryptoResponse {
 
   bool get mutatesState =>
       outcome == PairwiseCryptoOutcome.ok &&
+      operation != PairwiseCryptoOperation.inspectDeviceOwner &&
       operation != PairwiseCryptoOperation.inspectUnverifiedInitialNotice;
 
   @override

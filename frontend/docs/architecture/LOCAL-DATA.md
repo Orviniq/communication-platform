@@ -488,7 +488,7 @@ received via `CPCTV001` kind `4`.
 
 ## Protected store ownership and lifecycle
 
-`SecureLocalStorageRuntime` binds the protected SQLCipher store to a canonical owner record persisted atomically inside `local_preferences` under `protected_store.ownership.v1` (`version: 1`, `{user_id, device_id?, server_origin?}`). Ownership is derived from verified authentication grants, cryptographic packages (`IdentityKeyPackage`, `DeviceKeyPackage`), or consistent pre-existing durable rows — never from mutable usernames, `authentication.login_hint.v1`, contact rows, or newly written session tokens.
+`SecureLocalStorageRuntime` binds the protected SQLCipher store to a canonical owner record persisted atomically inside `local_preferences` under `protected_store.ownership.v1` (`version: 1`, `{user_id, device_id?, server_origin?}`). Ownership is derived from verified authentication grants, the account identity and versioned device state packages, or consistent pre-existing durable rows — never from mutable usernames, `authentication.login_hint.v1`, contact rows, or newly written session tokens.
 
 ### Inventory and preference scope
 
@@ -500,13 +500,29 @@ received via `CPCTV001` kind `4`.
 On open, bootstrap (`ProtectedStorageBootstrapAdapter`), or login (`CoordinatedAuthenticationSession.acceptLogin`):
 
 1. An empty database (including one holding only device-wide preferences) remains unbound until a session or `runOwnedWrite` transaction commits `protected_store.ownership.v1`.
-2. An unbound populated database is adopted **only** when non-conflicting preexisting durable evidence proves a single `(user_id, device_id?)` owner consistent with cryptographic packages (`IdentityKeyPackage` / `DeviceKeyPackage`), enrollment intents, own-device records, or a lone pre-enrollment `account_session`/`enrollment_intent`. A matching `authentication.login_hint.v1` alone never proves ownership, and foreign rows are never silently relabeled.
+2. An unbound populated database is adopted **only** when non-conflicting preexisting durable evidence proves a single `(user_id, device_id?)` owner consistent with the cryptographic packages, enrollment intents, own-device records, or a lone pre-enrollment `account_session`/`enrollment_intent`. A matching `authentication.login_hint.v1` alone never proves ownership, and foreign rows are never silently relabeled.
 3. Ambiguous ownership (conflicting owners across tables or unowned user data) or a `server_origin` mismatch fails closed: the runtime immediately revokes any active generation and performs a full cryptographic wipe before exposing the store cleanly or accepting a new account.
+
+For bound and unbound stores, inspection binds the device secret row version to its
+package magic. Version 1 uses the enrollment projection. Version 2 uses the
+[read-only native owner inspection](../contracts/CRYPTO.md#version-1-enrollment-bindings).
+Both require a nonzero owner ID that matches the other account evidence. If native
+validation cannot finish, bootstrap and session preparation close the handle and
+report unavailable. A subsequent attempt can inspect the same store and history.
 
 ### Serialization, generation revocation, and crash-safe teardown
 
 - **Serialized runtime and generation checks**: `open`, `close`, `wipe`, `prepareForSession`, `inspectAndOpenForBootstrap`, and `runOwnedWrite` run sequentially under one runtime serializer. Any close, wipe, or session switch advances `_generation` and emits `StorageGenerationRevoked` before opening or publishing a handle, so an in-flight `open` paused on Keystore unlock or SQLite initialization/migration cannot publish a stale handle or recreate a wiped owner. Wrapping-key loss (`wrappingKeyLoss`) and SQLite integrity failures inside `open` / `prepareForSession` wipe without re-entering the runtime lock.
 - **Ordered teardown and `pending_wipe_v1`**: Before destroying the Keystore key or erasing files, `wipe()` writes `pending_wipe_v1` in `noBackupFilesDir` (`StorageWipeJournal` / `AtomicFile`), runs registered `StorageTeardownParticipant`s (`onBeforeStorageTeardown`) and clears volatile plaintext, closes the SQLite handle, calls `destroyWrappingKey()`, removes the SQLite database plus `-wal`, `-shm`, `-journal`, and `secure_attachment_cache` (`erasePersistentArtifacts`), and clears `pending_wipe_v1` only once artifact deletion succeeds. If the process crashes or deletion fails partway through, `open()` stays blocked across restarts until `completePendingWipe()` finishes teardown.
+
+- **Unexpected wipe diagnostics**: After writing `pending_wipe_v1` and before teardown,
+  Android records the last unexpected wipe as one code in `unexpected_wipe_v1`, an
+  `AtomicFile` in `noBackupFilesDir`. The code survives cleanup, restart, and sign-in
+  to a fresh store. Logout, self-revocation, remote revocation, and owner change clear
+  it, including when those wipes resume. Diagnostic I/O failures do not block teardown.
+  The format-4 diagnostic report displays the code under `[storage]` as
+  `unexpected_storage_wipe`. It displays `none` for a missing record and `unknown`
+  if the record cannot be read or validated. The record holds only the code.
 
 ## Retention and deletion
 

@@ -1,3 +1,4 @@
+import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
 import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
@@ -10,14 +11,17 @@ const _databaseName = 'communication_platform_secure_local';
 const _channel = MethodChannel('communication_platform/protected_storage');
 
 SecureLocalStorageRuntime createPlatformLocalStorageRuntime({
+  required PairwiseCryptoPort pairwiseCrypto,
   Uri? serverOrigin,
 }) {
   return SecureLocalStorageRuntime(
+    inspectDeviceOwner: pairwiseCrypto.inspectDeviceOwner,
     protectedStorage: const AndroidKeystoreProtectedStorage(),
     cleanup: const AndroidLocalArtifactCleanup(),
     executorFactory: _openEncryptedNativeDatabase,
     erasureCleanupJournal: const _AndroidErasureCleanupJournal(),
     wipeJournal: const _AndroidStorageWipeJournal(),
+    unexpectedWipeJournal: const _AndroidUnexpectedWipeDiagnosticJournal(),
     serverOrigin: serverOrigin,
   );
 }
@@ -159,4 +163,26 @@ final class _AndroidStorageWipeJournal implements StorageWipeJournal {
 
   @override
   Future<void> clear() => _channel.invokeMethod<void>('clearPendingWipe');
+}
+
+final class _AndroidUnexpectedWipeDiagnosticJournal
+    implements UnexpectedWipeDiagnosticJournal {
+  const _AndroidUnexpectedWipeDiagnosticJournal();
+
+  @override
+  Future<UnexpectedStorageWipeCode> read() async {
+    final token = await _channel.invokeMethod<String>(
+      'readUnexpectedWipeDiagnostic',
+    );
+    return UnexpectedStorageWipeCode.values.asNameMap()[token] ??
+        UnexpectedStorageWipeCode.unknown;
+  }
+
+  @override
+  Future<void> write(UnexpectedStorageWipeCode code) =>
+      _channel.invokeMethod<void>('writeUnexpectedWipeDiagnostic', code.name);
+
+  @override
+  Future<void> clear() =>
+      _channel.invokeMethod<void>('clearUnexpectedWipeDiagnostic');
 }

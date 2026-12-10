@@ -5,7 +5,7 @@ const _devicePackageMagic = <int>[67, 80, 68, 86, 86, 48, 48, 49];
 const _identityPackageMagic = <int>[67, 80, 73, 68, 86, 48, 48, 49];
 const _deviceLogInspectionBytes = 72;
 const _deviceLogBytes = 256;
-const _maxOpaquePackageBytes = 1024 * 1024;
+const maximumOpaquePackageBytes = 1024 * 1024;
 
 /// A native-generated device package. The package bytes are opaque to Dart;
 /// [public] is the non-secret registration projection used by the REST DTO.
@@ -14,6 +14,9 @@ final class DeviceKeyPackage {
     : opaqueBytes = Uint8List.fromList(opaqueBytes);
 
   factory DeviceKeyPackage.fromNative(Uint8List bytes) {
+    if (bytes.length > maximumOpaquePackageBytes) {
+      throw const EnrollmentCryptoFormatException();
+    }
     final reader = _BinaryReader(bytes);
     if (!_same(reader.take(8), _devicePackageMagic)) {
       throw const EnrollmentCryptoFormatException();
@@ -49,7 +52,7 @@ final class DeviceKeyPackage {
       );
     }
     // The trailing native-owned key state is deliberately not decoded.
-    if (reader.remaining <= 0 || bytes.length > _maxOpaquePackageBytes) {
+    if (reader.remaining <= 0) {
       throw const EnrollmentCryptoFormatException();
     }
     return DeviceKeyPackage._(
@@ -172,7 +175,7 @@ final class IdentityKeyPackage {
     if (reader.remaining != 0 ||
         (flags & 1 != 0) != recovery.isNotEmpty ||
         (flags & 2 != 0) != backup.isNotEmpty ||
-        bytes.length > _maxOpaquePackageBytes) {
+        bytes.length > maximumOpaquePackageBytes) {
       throw const EnrollmentCryptoFormatException();
     }
     final recoverySecretBytes = Uint8List.fromList(recovery);

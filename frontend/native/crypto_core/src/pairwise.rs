@@ -43,6 +43,7 @@ pub(crate) const OP_PREPARE_REPLENISHMENT: u32 = 2;
 pub(crate) const OP_COMMIT_PREKEY_UPLOAD: u32 = 3;
 pub(crate) const OP_PREPARE_ROTATION: u32 = 4;
 pub(crate) const OP_PRUNE_RETIRED: u32 = 5;
+pub(crate) const OP_INSPECT_DEVICE_OWNER: u32 = 6;
 pub(crate) const OP_INITIATE: u32 = 10;
 pub(crate) const OP_PROBE_INITIAL: u32 = 11;
 pub(crate) const OP_ACCEPT_INITIAL: u32 = 12;
@@ -1645,6 +1646,21 @@ pub(crate) fn operation_with_provider<P: CryptoProvider>(
         OP_COMMIT_PREKEY_UPLOAD => operation_commit_upload(provider, operation, &mut reader),
         OP_PREPARE_ROTATION => operation_prepare_rotation(provider, operation, &mut reader),
         OP_PRUNE_RETIRED => operation_prune(provider, operation, &mut reader),
+        OP_INSPECT_DEVICE_OWNER => {
+            let encoded = reader.framed()?;
+            finish(&reader)?;
+            if !encoded.starts_with(crate::prekey_state::DEVICE_V2_MAGIC) {
+                return Err(CryptoError::MalformedInput);
+            }
+            let state = decode_device_state(provider, encoded, 0).map_err(|error| match error {
+                // The outer frame already fits. An oversized nested frame is corrupt.
+                CryptoError::InputTooLarge => CryptoError::MalformedInput,
+                other => other,
+            })?;
+            let mut output = output_prefix(operation, OUTCOME_OK)?;
+            output.extend_from_slice(&state.user_id);
+            Ok(output)
+        }
         OP_INITIATE => operation_initiate(provider, operation, &mut reader),
         OP_PROBE_INITIAL => operation_probe(provider, operation, &mut reader),
         OP_ACCEPT_INITIAL => operation_accept(provider, operation, &mut reader),
@@ -2822,6 +2838,12 @@ mod tests {
         assert_eq!(accepted.consumed_classical_id, classical.unwrap().id);
         assert_eq!(accepted.consumed_pq_id, pq.unwrap().id);
         assert_eq!(accepted.replay_marker, provider.sha256(&initial).unwrap());
+
+        let mut inspection = REQUEST_MAGIC.to_vec();
+        push_frame(&mut inspection, &accepted.next_device_state).unwrap();
+        let owner = operation(OP_INSPECT_DEVICE_OWNER, &inspection).unwrap();
+        assert_eq!(owner.len(), 26);
+        assert_eq!(&owner[10..], &BOB_USER);
 
         let next_bob = decode_device_state(&provider, &accepted.next_device_state, DAY).unwrap();
         assert!(

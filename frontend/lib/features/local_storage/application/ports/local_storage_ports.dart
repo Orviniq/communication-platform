@@ -44,6 +44,16 @@ abstract interface class StorageWipeJournal implements Port {
   Future<void> clear();
 }
 
+/// Holds the last unexpected wipe code outside the protected store.
+///
+/// A missing record reads as [UnexpectedStorageWipeCode.none]. The `none` and
+/// `unknown` read results are not valid writes.
+abstract interface class UnexpectedWipeDiagnosticJournal implements Port {
+  Future<UnexpectedStorageWipeCode> read();
+  Future<void> write(UnexpectedStorageWipeCode code);
+  Future<void> clear();
+}
+
 /// Worker/controller boundary notified before handles close or keys are wiped.
 abstract interface class StorageTeardownParticipant {
   Future<void> onBeforeStorageTeardown(LocalWipeReason? reason);

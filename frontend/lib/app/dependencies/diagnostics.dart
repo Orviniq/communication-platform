@@ -38,8 +38,7 @@ final diagnosticsReportProvider = FutureProvider.autoDispose<DiagnosticsReport>(
       );
     } on Object {
       // No database in this composition, or it cannot be opened. The runtime
-      // source still answers, and the report simply carries no storage section
-      // rather than failing the screen that exists to describe the failure.
+      // source still reports the wipe code independently of the database.
     }
     return CollectDiagnostics(
       sources: sources,
@@ -87,6 +86,9 @@ final class _RuntimeDiagnosticsSource implements DiagnosticsSourcePort {
     final sustained = _orNull(
       () => ref.watch(sustainedDeliveryControllerProvider),
     );
+    final unexpectedWipe = await _orNullAsync(
+      () => ref.watch(localStorageRuntimeProvider).readLastUnexpectedWipe(),
+    );
 
     return [
       DiagnosticEntry(
@@ -130,6 +132,10 @@ final class _RuntimeDiagnosticsSource implements DiagnosticsSourcePort {
               ? DiagnosticWord.available
               : DiagnosticWord.unavailable,
         ),
+      ),
+      DiagnosticEntry(
+        DiagnosticField.unexpectedStorageWipe,
+        DiagnosticValue.term(unexpectedWipe ?? DiagnosticWord.unknown),
       ),
       DiagnosticEntry(
         DiagnosticField.sessionState,

@@ -135,6 +135,15 @@ is never valid.
 
 ### Version-1 enrollment bindings
 
+The durable secret `current-device-key-state-v1` can contain enrollment state
+(`formatVersion = 1`, `CPDVV001`) or native state after initial receive or
+maintenance (`formatVersion = 2`, `CPDVV002`). The maximum package size is
+1,048,576 bytes. Pairwise operation 6 accepts one length-prefixed version 2
+package. Rust validates its structure, high-water marks, key order, authentication
+tag, and key material. A successful response contains only the 16-byte owner.
+Inspection leaves the package and its revision intact. Prekey maintenance reads
+the account identity from `account-cross-signing-state-v1`.
+
 The Android Rust core owns all enrollment private state. `CPDVV001` and `CPIDV001` are
 opaque native state-package versions used at the FFI/storage boundary; Dart may project
 only the bounded public registration fields and one-time recovery-display material. It

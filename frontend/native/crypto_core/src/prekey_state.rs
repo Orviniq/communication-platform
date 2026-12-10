@@ -451,7 +451,7 @@ fn decode_v2<P: CryptoProvider>(provider: &P, input: &[u8]) -> CryptoResult<Devi
     let cross_signature = reader.array()?;
     let retired_count = usize::from(reader.u8()?);
     if retired_count > MAX_RETIRED_SIGNED_PAIRS {
-        return Err(CryptoError::ResourceExhausted);
+        return Err(CryptoError::MalformedInput);
     }
     let mut retired = Vec::new();
     retired
@@ -466,7 +466,7 @@ fn decode_v2<P: CryptoProvider>(provider: &P, input: &[u8]) -> CryptoResult<Devi
     }
     let classical_count = usize::from(reader.u16()?);
     if classical_count > MAX_CLASSICAL_ONE_TIME {
-        return Err(CryptoError::ResourceExhausted);
+        return Err(CryptoError::MalformedInput);
     }
     let mut classical_one_time = Vec::new();
     classical_one_time
@@ -481,7 +481,7 @@ fn decode_v2<P: CryptoProvider>(provider: &P, input: &[u8]) -> CryptoResult<Devi
     }
     let pq_count = usize::from(reader.u16()?);
     if pq_count > MAX_PQ_ONE_TIME {
-        return Err(CryptoError::ResourceExhausted);
+        return Err(CryptoError::MalformedInput);
     }
     let mut pq_one_time = Vec::new();
     pq_one_time
@@ -1054,6 +1054,64 @@ mod tests {
     fn state() -> DeviceState {
         let package = prepare_device_with_provider(&provider(7, 20_000), &USER_ID).unwrap();
         decode_device_state(&RustCryptoProvider::default(), &package, DAY).unwrap()
+    }
+
+    #[test]
+    fn ownership_inspection_authenticates_the_complete_v2_state() {
+        use crate::pairwise::{OP_INSPECT_DEVICE_OWNER, operation};
+        let inspect = |bytes: &[u8]| {
+            let mut request = b"CPPWR001".to_vec();
+            push_u32(&mut request, bytes.len().try_into().unwrap());
+            request.extend_from_slice(bytes);
+            operation(OP_INSPECT_DEVICE_OWNER, &request)
+        };
+        let authenticated = |state: &DeviceState| {
+            let response = inspect(&encode_device_state(state).unwrap()).unwrap();
+            assert_eq!(&response[..10], b"CPPWO001\x06\x00");
+            assert_eq!(&response[10..], &USER_ID);
+        };
+        let mut state = state();
+        authenticated(&state);
+        let watermark = state.next_pq_one_time_id;
+        state.next_pq_one_time_id = state.pq_one_time[0].id;
+        assert_eq!(
+            inspect(&encode_device_state(&state).unwrap()),
+            Err(CryptoError::MalformedInput)
+        );
+        state.next_pq_one_time_id = watermark;
+        state.classical_one_time.clear();
+        state.pq_one_time.clear();
+        authenticated(&state);
+
+        let (batch, _) =
+            prepare_replenishment(&provider(17, 50_000), &mut state, 0, 0, 2, 2).unwrap();
+        authenticated(&state);
+        commit_pending_upload(&mut state, &batch).unwrap();
+        for (seed, day) in [(37, DAY), (43, DAY + 7)] {
+            let (batch, _) = prepare_rotation(
+                &provider(seed, 50_000),
+                &mut state,
+                &identity_package(),
+                DEVICE_ID,
+                day,
+            )
+            .unwrap();
+            authenticated(&state);
+            commit_pending_upload(&mut state, &batch).unwrap();
+        }
+        let mut bytes = encode_device_state(&state).unwrap();
+        assert!(inspect(&bytes[..bytes.len() - 1]).is_err());
+        *bytes.last_mut().unwrap() ^= 1;
+        assert_eq!(inspect(&bytes), Err(CryptoError::AuthenticationFailed));
+        state.retired.swap(0, 1);
+        assert_eq!(
+            inspect(&encode_device_state(&state).unwrap()),
+            Err(CryptoError::MalformedInput)
+        );
+        assert_eq!(
+            inspect(&vec![0; crate::bounds::MAX_INPUT_BYTES + 1]),
+            Err(CryptoError::InputTooLarge)
+        );
     }
 
     #[test]
