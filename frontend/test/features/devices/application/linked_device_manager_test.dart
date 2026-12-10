@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
@@ -12,8 +14,14 @@ import 'package:communication_platform/features/devices/application/ports/device
 import 'package:communication_platform/features/devices/application/ports/linked_device_ports.dart';
 import 'package:communication_platform/features/devices/domain/device_enrollment_model.dart';
 import 'package:communication_platform/features/devices/domain/linked_device_model.dart';
+import 'package:communication_platform/features/devices/infrastructure/drift_linked_device_repository.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
+    hide DeviceLogRecord;
+import 'package:drift/drift.dart' show Value;
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/device_projection_fixtures.dart';
 import '../../../support/own_live_set_fakes.dart';
 
 const _userId = '10000000-0000-4000-8000-000000000001';
@@ -25,6 +33,7 @@ void main() {
     'process death after signed self-removal still wipes local state',
     () async {
       final local = _Local()
+        ..etag = '"own"'
         ..pending = PendingDeviceLogMutation(
           operationId: 'remove-self',
           userId: _userId,
@@ -82,6 +91,110 @@ void main() {
   group('a Linked Devices refresh against the head record (ADR-084)', () {
     final current = signedDevice(_currentDeviceId, key: 1);
     final other = signedDevice(_otherDeviceId, key: 2);
+
+    test(
+      'schema 30 partial listing needs one full authenticated response before a 304',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('own-list-upgrade-');
+        addTearDown(() => dir.delete(recursive: true));
+        final file = File('${dir.path}/store.sqlite');
+        final old = LocalDatabase(NativeDatabase(file));
+        await seedDeviceSession(old, _userId, _currentDeviceId);
+        await old
+            .into(old.secureSecrets)
+            .insert(
+              SecureSecretsCompanion.insert(
+                secretId: 'account-cross-signing-state-v1',
+                kind: 1,
+                wrappedCiphertextOrOpaqueHandle: _identityPackage(),
+                formatVersion: 1,
+              ),
+            );
+        await old.ensureUserAnchor(_userId);
+        // Restore the old NOT NULL column and a surviving listing-only row.
+        await old.customStatement(
+          'ALTER TABLE devices DROP COLUMN public_bundle',
+        );
+        await old.customStatement(
+          "ALTER TABLE devices ADD COLUMN public_bundle BLOB NOT NULL DEFAULT X''",
+        );
+        await old
+            .into(old.devices)
+            .insert(
+              DevicesCompanion.insert(
+                deviceId: _currentDeviceId,
+                userId: _userId,
+                publicBundle: Value(Uint8List(0)),
+                revocationState: 0,
+                etagCiphertext: Value(utf8.encode('"own"')),
+                createdDate: const Value('2026-10-07'),
+                isCurrentDevice: const Value(true),
+                ownerListing: const Value(true),
+              ),
+            );
+        await old
+            .into(old.localPreferences)
+            .insert(
+              LocalPreferencesCompanion.insert(
+                preferenceKey: 'own.devices.etag.v1.$_userId',
+                valueVersion: 1,
+                valueCiphertext: utf8.encode('"own"'),
+              ),
+            );
+        await old.customStatement('PRAGMA user_version = 30');
+        await old.close();
+
+        final db = LocalDatabase(NativeDatabase(file));
+        addTearDown(db.close);
+        final local = DriftLinkedDeviceRepository(db);
+        final premature = _manager(
+          local: local,
+          remote: _Remote(const OwnDevicesNotModified()),
+          cleanup: _Cleanup(),
+        );
+        expect(
+          await premature.refresh(),
+          isA<FailureResult<List<LinkedDevice>>>().having(
+            (r) => r.failure,
+            'failure',
+            const SecurityFailure(SecurityFailureKind.malformedServerResponse),
+          ),
+        );
+        final remote = _Remote(
+          OwnDevicesUpdated(
+            devices: [_row(_currentDeviceId), _row(_otherDeviceId)],
+            etag: '"own"',
+            logHeadSequence: 0,
+          ),
+        );
+        final manager = _manager(
+          local: local,
+          remote: remote,
+          cleanup: _Cleanup(),
+          enrollment: _Enrollment(devices: [current, other]),
+          enrollmentCrypto: _EnrollmentCrypto(),
+          identityCrypto: HeadLiveSetCrypto([current, other]),
+        );
+        expect(
+          (await local.watchOwnDevices(_userId).first).single.deviceId,
+          _currentDeviceId,
+        );
+        for (var i = 0; i < 2; i++) {
+          final refreshed = await manager.refresh();
+          expect(
+            (refreshed as Success<List<LinkedDevice>>).value.map(
+              (d) => d.deviceId,
+            ),
+            [_currentDeviceId, _otherDeviceId],
+          );
+        }
+        expect(remote.requestTags, [null, '"own"']);
+        expect(
+          (await local.watchOwnDevices(_userId).first).map((d) => d.deviceId),
+          [_currentDeviceId, _otherDeviceId],
+        );
+      },
+    );
 
     Future<(Result<List<LinkedDevice>>, _Local)> refresh({
       required List<PublicDevice> head,
@@ -166,7 +279,7 @@ LinkedDevice _row(String deviceId) => LinkedDevice(
 );
 
 LinkedDeviceManager _manager({
-  required _Local local,
+  required LinkedDeviceLocalPort local,
   required _Remote remote,
   required _Cleanup cleanup,
   DeviceEnrollmentRepository? enrollment,
@@ -192,10 +305,20 @@ final class _Remote implements LinkedDeviceRemotePort {
   final OwnDeviceRefresh? refresh;
   final Failure? failure;
   final revoked = <String>[];
+  final requestTags = <String?>[];
 
   @override
-  Future<Result<OwnDeviceRefresh>> fetchOwnDevices({String? etag}) async =>
-      failure == null ? Result.success(refresh!) : Result.failure(failure!);
+  Future<Result<OwnDeviceRefresh>> fetchOwnDevices({String? etag}) async {
+    requestTags.add(etag);
+    if (refresh case OwnDevicesUpdated(
+      etag: final current,
+    ) when etag == current) {
+      return const Result.success(OwnDevicesNotModified());
+    }
+    return failure == null
+        ? Result.success(refresh!)
+        : Result.failure(failure!);
+  }
 
   @override
   Future<Result<void>> revokeDevice({required String deviceId}) async {
@@ -211,6 +334,7 @@ final class _Local implements LinkedDeviceLocalPort {
   _Local() : identity = IdentityKeyPackage.fromNative(_identityPackage());
 
   final IdentityKeyPackage identity;
+  String? etag;
   PendingDeviceLogMutation? pending;
   GlobalSecurityState securityState = GlobalSecurityState.normal;
   DeviceLogEvidenceKind? evidence;
@@ -247,7 +371,7 @@ final class _Local implements LinkedDeviceLocalPort {
 
   @override
   Future<Result<String?>> readOwnDevicesEtag(String userId) async =>
-      const Result.success(null);
+      Result.success(etag);
 
   @override
   Future<Result<void>> replaceOwnDevices({

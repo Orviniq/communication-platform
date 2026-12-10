@@ -22,7 +22,10 @@ final class DriftLinkedDeviceRepository implements LinkedDeviceLocalPort {
   Stream<List<LinkedDevice>> watchOwnDevices(String userId) =>
       (database.select(database.devices)
             ..where(
-              (d) => d.userId.equals(userId) & d.ownerListing.equals(true),
+              (d) =>
+                  d.userId.equals(userId) &
+                  d.ownerListing.equals(true) &
+                  d.createdDate.isNotNull(),
             )
             ..orderBy([(d) => OrderingTerm.asc(d.deviceId)]))
           .watch()
@@ -34,7 +37,10 @@ final class DriftLinkedDeviceRepository implements LinkedDeviceLocalPort {
       final rows =
           await (database.select(database.devices)
                 ..where(
-                  (d) => d.userId.equals(userId) & d.ownerListing.equals(true),
+                  (d) =>
+                      d.userId.equals(userId) &
+                      d.ownerListing.equals(true) &
+                      d.createdDate.isNotNull(),
                 )
                 ..orderBy([(d) => OrderingTerm.asc(d.deviceId)]))
               .get();
@@ -54,7 +60,9 @@ final class DriftLinkedDeviceRepository implements LinkedDeviceLocalPort {
                 ..where((p) => p.preferenceKey.equals('$_etagPrefix$userId')))
               .getSingleOrNull();
       return Result.success(
-        row == null ? null : utf8.decode(row.valueCiphertext),
+        // A v1 contact refresh could erase all or part of this listing
+        // without invalidating the tag. Only a full response repairs it.
+        row?.valueVersion == 2 ? utf8.decode(row!.valueCiphertext) : null,
       );
     } on Object {
       return const Result.failure(
@@ -71,50 +79,81 @@ final class DriftLinkedDeviceRepository implements LinkedDeviceLocalPort {
   }) async {
     try {
       await database.writeTransaction(() async {
+        await database.ensureUserAnchor(userId);
         final existing = await (database.select(
           database.devices,
         )..where((d) => d.userId.equals(userId))).get();
         final byId = {for (final row in existing) row.deviceId: row};
         for (final device in devices) {
-          final old = byId[device.deviceId];
-          await database
-              .into(database.devices)
-              .insertOnConflictUpdate(
-                DevicesCompanion.insert(
-                  deviceId: device.deviceId,
-                  userId: userId,
-                  publicBundle: old?.publicBundle ?? Uint8List(0),
-                  etagCiphertext: Value(Uint8List.fromList(utf8.encode(etag))),
-                  labelCiphertext: Value(device.encryptedLabel),
-                  decryptedLabel: Value(device.label),
-                  revocationState: old?.revocationState ?? 0,
-                  bundleVersion: Value(old?.bundleVersion),
-                  lastSignedPrekeyRotationUnixDay: Value(
-                    old?.lastSignedPrekeyRotationUnixDay ?? 0,
+          final old = byId.remove(device.deviceId);
+          final listing = DevicesCompanion(
+            publicBundle: old?.isLegacyListingPlaceholder == true
+                ? const Value(null)
+                : const Value.absent(),
+            etagCiphertext: Value(Uint8List.fromList(utf8.encode(etag))),
+            labelCiphertext: Value(device.encryptedLabel),
+            decryptedLabel: Value(device.label),
+            createdDate: Value(
+              device.createdDate.toIso8601String().substring(0, 10),
+            ),
+            isCurrentDevice: Value(device.thisDevice),
+            ownerListing: const Value(true),
+          );
+          if (old == null) {
+            // A foreign device ID must abort the entire listing write.
+            await database
+                .into(database.devices)
+                .insert(
+                  listing.copyWith(
+                    deviceId: Value(device.deviceId),
+                    userId: Value(userId),
+                    revocationState: const Value(0),
                   ),
-                  createdDate: Value(
-                    device.createdDate.toIso8601String().substring(0, 10),
-                  ),
-                  isCurrentDevice: Value(device.thisDevice),
-                  ownerListing: const Value(true),
-                ),
-              );
+                );
+          } else {
+            if (old.publicBundle?.isEmpty == true &&
+                !old.isLegacyListingPlaceholder) {
+              throw const FormatException();
+            }
+            await (database.update(
+              database.devices,
+            )..where((d) => d.deviceId.equals(old.deviceId))).write(listing);
+          }
         }
-        final currentIds = devices.map((d) => d.deviceId).toSet();
-        await (database.update(database.devices)..where(
-              (d) =>
-                  d.userId.equals(userId) &
-                  d.ownerListing.equals(true) &
-                  d.deviceId.isNotIn(currentIds),
-            ))
-            .write(const DevicesCompanion(ownerListing: Value(false)));
+        for (final old in byId.values) {
+          if ((old.publicBundle == null || old.isLegacyListingPlaceholder) &&
+              old.lastSignedPrekeyRotationUnixDay == 0 &&
+              old.bundleVersion == null) {
+            await (database.delete(
+              database.devices,
+            )..where((d) => d.deviceId.equals(old.deviceId))).go();
+          } else if (old.ownerListing ||
+              old.isCurrentDevice ||
+              old.createdDate != null) {
+            await (database.update(
+              database.devices,
+            )..where((d) => d.deviceId.equals(old.deviceId))).write(
+              DevicesCompanion(
+                publicBundle: old.isLegacyListingPlaceholder
+                    ? const Value(null)
+                    : const Value.absent(),
+                ownerListing: const Value(false),
+                isCurrentDevice: const Value(false),
+                createdDate: const Value(null),
+                etagCiphertext: const Value(null),
+                decryptedLabel: const Value(null),
+                labelCiphertext: const Value(null),
+              ),
+            );
+          }
+        }
         await database
             .into(database.localPreferences)
             .insertOnConflictUpdate(
               LocalPreferencesCompanion.insert(
                 preferenceKey: '$_etagPrefix$userId',
                 valueCiphertext: Uint8List.fromList(utf8.encode(etag)),
-                valueVersion: 1,
+                valueVersion: 2,
               ),
             );
       });
@@ -393,9 +432,7 @@ final class DriftLinkedDeviceRepository implements LinkedDeviceLocalPort {
               ? LinkedDeviceLabelState.notSet
               : LinkedDeviceLabelState.unreadable)
         : LinkedDeviceLabelState.available,
-    createdDate:
-        DateTime.tryParse(row.createdDate ?? '') ??
-        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+    createdDate: DateTime.parse(row.createdDate!),
     thisDevice: row.isCurrentDevice,
     encryptedLabel: row.labelCiphertext,
   );

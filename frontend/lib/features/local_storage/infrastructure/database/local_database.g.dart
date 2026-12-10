@@ -4033,9 +4033,9 @@ class $DevicesTable extends Devices with TableInfo<$DevicesTable, Device> {
       GeneratedColumn<Uint8List>(
         'public_bundle',
         aliasedName,
-        false,
+        true,
         type: DriftSqlType.blob,
-        requiredDuringInsert: true,
+        requiredDuringInsert: false,
       );
   static const VerificationMeta _etagCiphertextMeta = const VerificationMeta(
     'etagCiphertext',
@@ -4205,8 +4205,6 @@ class $DevicesTable extends Devices with TableInfo<$DevicesTable, Device> {
           _publicBundleMeta,
         ),
       );
-    } else if (isInserting) {
-      context.missing(_publicBundleMeta);
     }
     if (data.containsKey('etag_ciphertext')) {
       context.handle(
@@ -4311,7 +4309,7 @@ class $DevicesTable extends Devices with TableInfo<$DevicesTable, Device> {
       publicBundle: attachedDatabase.typeMapping.read(
         DriftSqlType.blob,
         data['${effectivePrefix}public_bundle'],
-      )!,
+      ),
       etagCiphertext: attachedDatabase.typeMapping.read(
         DriftSqlType.blob,
         data['${effectivePrefix}etag_ciphertext'],
@@ -4360,7 +4358,7 @@ class $DevicesTable extends Devices with TableInfo<$DevicesTable, Device> {
 class Device extends DataClass implements Insertable<Device> {
   final String deviceId;
   final String userId;
-  final Uint8List publicBundle;
+  final Uint8List? publicBundle;
   final Uint8List? etagCiphertext;
   final Uint8List? labelCiphertext;
   final String? decryptedLabel;
@@ -4373,7 +4371,7 @@ class Device extends DataClass implements Insertable<Device> {
   const Device({
     required this.deviceId,
     required this.userId,
-    required this.publicBundle,
+    this.publicBundle,
     this.etagCiphertext,
     this.labelCiphertext,
     this.decryptedLabel,
@@ -4389,7 +4387,9 @@ class Device extends DataClass implements Insertable<Device> {
     final map = <String, Expression>{};
     map['device_id'] = Variable<String>(deviceId);
     map['user_id'] = Variable<String>(userId);
-    map['public_bundle'] = Variable<Uint8List>(publicBundle);
+    if (!nullToAbsent || publicBundle != null) {
+      map['public_bundle'] = Variable<Uint8List>(publicBundle);
+    }
     if (!nullToAbsent || etagCiphertext != null) {
       map['etag_ciphertext'] = Variable<Uint8List>(etagCiphertext);
     }
@@ -4418,7 +4418,9 @@ class Device extends DataClass implements Insertable<Device> {
     return DevicesCompanion(
       deviceId: Value(deviceId),
       userId: Value(userId),
-      publicBundle: Value(publicBundle),
+      publicBundle: publicBundle == null && nullToAbsent
+          ? const Value.absent()
+          : Value(publicBundle),
       etagCiphertext: etagCiphertext == null && nullToAbsent
           ? const Value.absent()
           : Value(etagCiphertext),
@@ -4449,7 +4451,7 @@ class Device extends DataClass implements Insertable<Device> {
     return Device(
       deviceId: serializer.fromJson<String>(json['deviceId']),
       userId: serializer.fromJson<String>(json['userId']),
-      publicBundle: serializer.fromJson<Uint8List>(json['publicBundle']),
+      publicBundle: serializer.fromJson<Uint8List?>(json['publicBundle']),
       etagCiphertext: serializer.fromJson<Uint8List?>(json['etagCiphertext']),
       labelCiphertext: serializer.fromJson<Uint8List?>(json['labelCiphertext']),
       decryptedLabel: serializer.fromJson<String?>(json['decryptedLabel']),
@@ -4469,7 +4471,7 @@ class Device extends DataClass implements Insertable<Device> {
     return <String, dynamic>{
       'deviceId': serializer.toJson<String>(deviceId),
       'userId': serializer.toJson<String>(userId),
-      'publicBundle': serializer.toJson<Uint8List>(publicBundle),
+      'publicBundle': serializer.toJson<Uint8List?>(publicBundle),
       'etagCiphertext': serializer.toJson<Uint8List?>(etagCiphertext),
       'labelCiphertext': serializer.toJson<Uint8List?>(labelCiphertext),
       'decryptedLabel': serializer.toJson<String?>(decryptedLabel),
@@ -4487,7 +4489,7 @@ class Device extends DataClass implements Insertable<Device> {
   Device copyWith({
     String? deviceId,
     String? userId,
-    Uint8List? publicBundle,
+    Value<Uint8List?> publicBundle = const Value.absent(),
     Value<Uint8List?> etagCiphertext = const Value.absent(),
     Value<Uint8List?> labelCiphertext = const Value.absent(),
     Value<String?> decryptedLabel = const Value.absent(),
@@ -4500,7 +4502,7 @@ class Device extends DataClass implements Insertable<Device> {
   }) => Device(
     deviceId: deviceId ?? this.deviceId,
     userId: userId ?? this.userId,
-    publicBundle: publicBundle ?? this.publicBundle,
+    publicBundle: publicBundle.present ? publicBundle.value : this.publicBundle,
     etagCiphertext: etagCiphertext.present
         ? etagCiphertext.value
         : this.etagCiphertext,
@@ -4622,7 +4624,7 @@ class Device extends DataClass implements Insertable<Device> {
 class DevicesCompanion extends UpdateCompanion<Device> {
   final Value<String> deviceId;
   final Value<String> userId;
-  final Value<Uint8List> publicBundle;
+  final Value<Uint8List?> publicBundle;
   final Value<Uint8List?> etagCiphertext;
   final Value<Uint8List?> labelCiphertext;
   final Value<String?> decryptedLabel;
@@ -4651,7 +4653,7 @@ class DevicesCompanion extends UpdateCompanion<Device> {
   DevicesCompanion.insert({
     required String deviceId,
     required String userId,
-    required Uint8List publicBundle,
+    this.publicBundle = const Value.absent(),
     this.etagCiphertext = const Value.absent(),
     this.labelCiphertext = const Value.absent(),
     this.decryptedLabel = const Value.absent(),
@@ -4664,7 +4666,6 @@ class DevicesCompanion extends UpdateCompanion<Device> {
     this.rowid = const Value.absent(),
   }) : deviceId = Value(deviceId),
        userId = Value(userId),
-       publicBundle = Value(publicBundle),
        revocationState = Value(revocationState);
   static Insertable<Device> custom({
     Expression<String>? deviceId,
@@ -4702,7 +4703,7 @@ class DevicesCompanion extends UpdateCompanion<Device> {
   DevicesCompanion copyWith({
     Value<String>? deviceId,
     Value<String>? userId,
-    Value<Uint8List>? publicBundle,
+    Value<Uint8List?>? publicBundle,
     Value<Uint8List?>? etagCiphertext,
     Value<Uint8List?>? labelCiphertext,
     Value<String?>? decryptedLabel,
@@ -32590,7 +32591,7 @@ typedef $$DevicesTableCreateCompanionBuilder =
     DevicesCompanion Function({
       required String deviceId,
       required String userId,
-      required Uint8List publicBundle,
+      Value<Uint8List?> publicBundle,
       Value<Uint8List?> etagCiphertext,
       Value<Uint8List?> labelCiphertext,
       Value<String?> decryptedLabel,
@@ -32606,7 +32607,7 @@ typedef $$DevicesTableUpdateCompanionBuilder =
     DevicesCompanion Function({
       Value<String> deviceId,
       Value<String> userId,
-      Value<Uint8List> publicBundle,
+      Value<Uint8List?> publicBundle,
       Value<Uint8List?> etagCiphertext,
       Value<Uint8List?> labelCiphertext,
       Value<String?> decryptedLabel,
@@ -32935,7 +32936,7 @@ class $$DevicesTableTableManager
               ({
                 Value<String> deviceId = const Value.absent(),
                 Value<String> userId = const Value.absent(),
-                Value<Uint8List> publicBundle = const Value.absent(),
+                Value<Uint8List?> publicBundle = const Value.absent(),
                 Value<Uint8List?> etagCiphertext = const Value.absent(),
                 Value<Uint8List?> labelCiphertext = const Value.absent(),
                 Value<String?> decryptedLabel = const Value.absent(),
@@ -32967,7 +32968,7 @@ class $$DevicesTableTableManager
               ({
                 required String deviceId,
                 required String userId,
-                required Uint8List publicBundle,
+                Value<Uint8List?> publicBundle = const Value.absent(),
                 Value<Uint8List?> etagCiphertext = const Value.absent(),
                 Value<Uint8List?> labelCiphertext = const Value.absent(),
                 Value<String?> decryptedLabel = const Value.absent(),

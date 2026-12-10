@@ -8,12 +8,18 @@ import 'package:communication_platform/features/authentication/infrastructure/se
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/devices/domain/device_enrollment_model.dart';
 import 'package:communication_platform/features/devices/infrastructure/drift_enrollment_journal_store.dart';
+import 'package:communication_platform/features/devices/infrastructure/drift_linked_device_repository.dart';
 import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
 import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/store_ownership.dart';
 import 'package:communication_platform/features/networking/domain/session_tokens.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/device_projection_fixtures.dart';
 
 void main() {
   late Directory directory;
@@ -131,9 +137,64 @@ void main() {
       );
       await store.persistPrepared(complete);
 
+      const previous = '10000000-0000-4000-8000-000000000002';
+      final database = runtime.openedDatabase!;
+      await database.ensureUserAnchor(userId);
+      await database
+          .into(database.devices)
+          .insert(
+            DevicesCompanion.insert(
+              deviceId: deviceId,
+              userId: userId,
+              revocationState: 0,
+              decryptedLabel: const Value('Retired'),
+              createdDate: const Value('2025-01-01'),
+            ),
+          );
+      await database
+          .into(database.devices)
+          .insert(
+            DevicesCompanion.insert(
+              deviceId: previous,
+              userId: userId,
+              revocationState: 0,
+              isCurrentDevice: const Value(true),
+            ),
+          );
       final result = await store.update(complete);
       expect(result, isA<Success<void>>());
-      final database = runtime.openedDatabase!;
+      Future<void> expectOwner() async {
+        final current = await (database.select(
+          database.devices,
+        )..where((d) => d.isCurrentDevice.equals(true))).getSingle();
+        expect(current.deviceId, deviceId);
+        expect(current.ownerListing, isTrue);
+        expect(
+          await inspectStoreOwnership(database),
+          isA<StoreOwnershipOwned>().having(
+            (o) => o.record.deviceId,
+            'device',
+            deviceId,
+          ),
+        );
+      }
+
+      await expectOwner();
+      final linked = DriftLinkedDeviceRepository(database);
+      expect(await linked.watchOwnDevices(userId).first, isEmpty);
+      expect(
+        await linked.replaceOwnDevices(
+          userId: userId,
+          etag: '"first"',
+          devices: [listedDevice(deviceId, current: true)],
+        ),
+        isA<Success<void>>(),
+      );
+      expect(
+        (await linked.watchOwnDevices(userId).first).single.createdDate,
+        DateTime(2026, 10),
+      );
+      await expectOwner();
       expect(await database.select(database.enrollmentIntents).get(), isEmpty);
       expect(await database.select(database.secureSecrets).get(), hasLength(2));
       final identity = await store.readCompletedIdentity();

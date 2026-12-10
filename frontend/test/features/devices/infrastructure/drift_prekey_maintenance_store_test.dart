@@ -26,7 +26,7 @@ void main() {
             DevicesCompanion.insert(
               deviceId: device,
               userId: user,
-              publicBundle: Uint8List(1),
+              publicBundle: Value(Uint8List(1)),
               revocationState: 0,
               bundleVersion: const Value(1),
             ),

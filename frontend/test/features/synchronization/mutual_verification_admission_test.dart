@@ -19,6 +19,7 @@ import 'package:communication_platform/features/contacts/application/client_auth
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
+import 'package:communication_platform/features/devices/infrastructure/drift_linked_device_repository.dart';
 import 'package:communication_platform/features/groups/application/group_inbound_coordinator.dart';
 import 'package:communication_platform/features/groups/application/ports/group_ports.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
@@ -47,6 +48,7 @@ import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/application_event_harness.dart';
+import '../../support/device_projection_fixtures.dart';
 import '../../support/local_send_harness.dart';
 import '../../support/volatile_pairwise_harness.dart';
 
@@ -64,6 +66,7 @@ void main() {
     late _InboxRemote syncRemote;
     late _InboundResolver senders;
     late ClientAuthenticationService authService;
+    late PairwiseFanoutCoordinator fanout;
     late PairwiseOpaqueEnvelopeInspector inspector;
     late DurableSyncEngine engine;
     late Set<String> authorizedGroups;
@@ -145,7 +148,6 @@ void main() {
         },
       );
 
-      late final PairwiseFanoutCoordinator fanout;
       authService = ClientAuthenticationService(
         remote: remote,
         local: contacts,
@@ -329,6 +331,64 @@ void main() {
         remote.devicesByUser[peerUserId]!,
       );
       senders.verifiedUsers.add(peerUserId);
+    }
+
+    for (final includeOwn in [true, false]) {
+      test(
+        'verification notice after linked listing, includeOwnDevices=$includeOwn',
+        () async {
+          await seedVerifiedPeer();
+          final linked = DriftLinkedDeviceRepository(device.database);
+          expect(
+            await linked.replaceOwnDevices(
+              userId: localUserId,
+              etag: '"own"',
+              devices: [
+                listedDevice(localDeviceId, current: true),
+                listedDevice(secondLocalDeviceId),
+              ],
+            ),
+            isA<Success<void>>(),
+          );
+          final notice = await encodeKind3Notice(
+            signerId: localUserId,
+            signerSigning: ownSigning,
+            subjectId: peerUserId,
+            subjectMaster: peerMaster,
+            replyRequested: true,
+          );
+          final eventId = protocolBytesToHex(sequentialId(18));
+          final batch = await fanout.prepareVerificationNoticeBatch(
+            operationId: 'verify-notice:$eventId',
+            eventId: eventId,
+            currentUserId: localUserId,
+            currentDeviceId: localDeviceId,
+            peerUserId: peerUserId,
+            openedOpaquePayload: notice,
+            includeOwnDevices: includeOwn,
+          );
+          expect(batch, isA<Success<DurablePairwiseOperation>>());
+          expect(
+            (batch as Success<DurablePairwiseOperation>).value.targets.map(
+              (t) => t.recipientDeviceId,
+            ),
+            unorderedEquals([
+              peerDeviceId,
+              secondPeerDeviceId,
+              if (includeOwn) secondLocalDeviceId,
+            ]),
+          );
+          expect(
+            (await linked.watchOwnDevices(localUserId).first).map(
+              (d) => (d.deviceId, d.thisDevice, d.label),
+            ),
+            unorderedEquals([
+              (localDeviceId, true, 'Phone'),
+              (secondLocalDeviceId, false, 'Tablet'),
+            ]),
+          );
+        },
+      );
     }
 
     test(

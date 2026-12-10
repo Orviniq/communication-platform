@@ -5,7 +5,7 @@
 Drift is the durable source of truth. REST, WebSocket, user commands, crypto results, and
 background work may modify durable UI-visible state only through repositories that execute
 Drift transactions. Riverpod observes database queries and exposes immutable projections.
-The current database schema is [30](#schema-30). See [sync ownership](SYNC.md#composition-and-ownership)
+The current database schema is [31](#schema-31). See [sync ownership](SYNC.md#composition-and-ownership)
 for the activity and headless isolates that use this store.
 
 ## Storage classes
@@ -560,3 +560,15 @@ The migration creates `profile_keys` and `own_profile_states` in the account dat
 ### Schema 30
 
 Schema 30 binds `peer_verification_claims` to `(subject_user_id, peer_user_id)` with canonical lowercase UUID, key/signature/notice length (`32`/`64`/`140`), and `subject_user_id <> peer_user_id` check constraints. On upgrade from older schemas, the migration inspects `protected_store.ownership.v1`, `account_session`, and `account-cross-signing-state-v1` together with each stored `raw_notice_bytes` payload: rows whose canonical `CPCTV001` kind-3 bytes, `signer_user_id`, `subject_user_id`, `subject_master_public`, `signature`, and `reply_requested` flag match a non-conflicting active owner and current master public key are preserved under normalized lowercase UUIDs; invalid, stale-key, foreign-subject, or ambiguous-owner rows are discarded and recorded in `quarantine` (reason code `31`, empty `opaque_digest`) instead of backfilling an unknown subject from the current session. Runtime reads, reactive streams, projection joins, history exports, and Chats verification banners enforce the same active owner, local master key, and storage generation.
+
+### Schema 31
+
+A null `devices.public_bundle` means the contact cache has no recipient for that
+device. An authenticated contact refresh replaces this projection and retains
+own-list fields and the local prekey rotation day and version. The version in
+the public bundle belongs to the contact snapshot. Enrollment records the
+current device immediately. The Linked Devices screen shows its row after the
+authenticated listing supplies a creation date. The first listing refresh
+after upgrade ignores a version-1 ETag because older contact writes could
+erase rows that the tag covered. It stores a version-2 ETag with the full
+listing in one transaction.
