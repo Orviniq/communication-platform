@@ -44,6 +44,176 @@ void main() {
         ? ValidDeviceOwner(ownerBytes)
         : const InvalidDeviceState();
 
+    Future<Result<LocalDatabase>> prepare(SecureLocalStorageRuntime runtime) =>
+        runtime.prepareForSession(
+          userId: _userA,
+          deviceId: _deviceA1,
+          isRegisterScope: false,
+          replacedKnownDevice: false,
+        );
+
+    for (final duringLogin in [false, true]) {
+      test(
+        'interrupted unexpected wipe keeps its specific code (login=$duringLogin)',
+        () async {
+          final env = await _createDiskEnv(
+            serverOrigin: Uri.parse('https://chat.example.test'),
+          );
+          addTearDown(env.dispose);
+          const code =
+              UnexpectedStorageWipeCode.ambiguousCorruptOwnershipRecord;
+          final db = LocalDatabase(NativeDatabase(env.dbFile));
+          await db
+              .into(db.localPreferences)
+              .insert(
+                LocalPreferencesCompanion.insert(
+                  preferenceKey: storeOwnershipPreferenceKey,
+                  valueCiphertext: Uint8List.fromList(utf8.encode('invalid')),
+                  valueVersion: 1,
+                ),
+              );
+          await db.close();
+          env.storage.onBeforeDestroy = () {
+            expect(env.wipeFile.readAsStringSync(), 'ambiguousOwnership');
+            expect(
+              env.unexpectedWipeJournal.file.readAsStringSync(),
+              code.name,
+            );
+          };
+          env.cleanup.onBeforeErase = () async =>
+              throw StateError('Interrupted artifact deletion');
+
+          final runtime = env.createRuntime();
+          if (duringLogin) {
+            expect(await prepare(runtime), isA<FailureResult<LocalDatabase>>());
+          } else {
+            expect(
+              await runtime.inspectAndOpenForBootstrap(),
+              isA<BootstrapStorageUnavailable>(),
+            );
+          }
+          expect(await runtime.hasPendingWipe(), isTrue);
+          expect(env.storage.destroys, 1);
+
+          final restarted = env.createRuntime();
+          expect(await restarted.readLastUnexpectedWipe(), code);
+          env.cleanup.onBeforeErase = null;
+          final ready =
+              await restarted.inspectAndOpenForBootstrap()
+                  as BootstrapStorageReady;
+          expect(ready.retiredAmbiguousStore, isFalse);
+          expect(await restarted.hasPendingWipe(), isFalse);
+          expect(await prepare(restarted), isA<Success<LocalDatabase>>());
+          expect(restarted.currentOwner?.userId, _userA);
+          expect(await restarted.readLastUnexpectedWipe(), code);
+        },
+      );
+    }
+
+    for (final reason in [
+      LocalWipeReason.logout,
+      LocalWipeReason.selfRevocation,
+      LocalWipeReason.remoteRevocation,
+    ]) {
+      test('intentional ${reason.name} clears the diagnostic', () async {
+        final env = await _createDiskEnv(
+          serverOrigin: Uri.parse('https://chat.example.test'),
+        );
+        addTearDown(env.dispose);
+        await env.unexpectedWipeJournal.write(
+          UnexpectedStorageWipeCode.wrappingKeyLoss,
+        );
+
+        await env.createRuntime().wipe(reason);
+
+        expect(
+          await env.createRuntime().readLastUnexpectedWipe(),
+          UnexpectedStorageWipeCode.none,
+        );
+      });
+    }
+
+    for (final entry in ['bootstrap', 'login', 'explicit recovery']) {
+      test('resumed intentional wipe clears the diagnostic via $entry', () async {
+        final env = await _createDiskEnv(
+          serverOrigin: Uri.parse('https://chat.example.test'),
+        );
+        addTearDown(env.dispose);
+        await env.unexpectedWipeJournal.write(
+          UnexpectedStorageWipeCode.serverMismatch,
+        );
+        final restarted = env.createRuntime();
+        if (entry == 'login') {
+          // Recovery must discard the closed handle before preparing a session.
+          expect(await restarted.open(), isA<Success<LocalDatabase>>());
+        }
+        await env.wipeJournal.write(LocalWipeReason.ownerChange.name);
+
+        switch (entry) {
+          case 'bootstrap':
+            expect(
+              await restarted.inspectAndOpenForBootstrap(),
+              isA<BootstrapStorageReady>(),
+            );
+          case 'login':
+            expect(await prepare(restarted), isA<Success<LocalDatabase>>());
+          case 'explicit recovery':
+            await restarted.completePendingWipe();
+        }
+
+        expect(await restarted.hasPendingWipe(), isFalse);
+        expect(env.storage.destroys, 1);
+        expect(env.cleanup.erases, 1);
+        expect(
+          await restarted.readLastUnexpectedWipe(),
+          UnexpectedStorageWipeCode.none,
+        );
+      });
+    }
+
+    test('diagnostic read and write failures do not block a wipe', () async {
+      final env = await _createDiskEnv(
+        serverOrigin: Uri.parse('https://chat.example.test'),
+      );
+      addTearDown(env.dispose);
+      env.unexpectedWipeJournal
+        ..failRead = true
+        ..failWrite = true;
+      env.storage.nextStatus = PlatformStorageKeyStatus.wrappingKeyLost;
+      final runtime = env.createRuntime();
+
+      expect(await runtime.open(), isA<FailureResult<LocalDatabase>>());
+      expect(env.storage.destroys, 1);
+      expect(env.cleanup.erases, 1);
+      expect(await runtime.hasPendingWipe(), isFalse);
+      expect(
+        await runtime.readLastUnexpectedWipe(),
+        UnexpectedStorageWipeCode.unknown,
+      );
+    });
+
+    test(
+      'diagnostic clear failure does not block pending wipe recovery',
+      () async {
+        final env = await _createDiskEnv(
+          serverOrigin: Uri.parse('https://chat.example.test'),
+        );
+        addTearDown(env.dispose);
+        await env.unexpectedWipeJournal.write(
+          UnexpectedStorageWipeCode.serverMismatch,
+        );
+        env.unexpectedWipeJournal.failClear = true;
+        await env.wipeJournal.write(LocalWipeReason.logout.name);
+        final runtime = env.createRuntime();
+
+        await runtime.completePendingWipe();
+
+        expect(env.storage.destroys, 1);
+        expect(env.cleanup.erases, 1);
+        expect(await runtime.hasPendingWipe(), isFalse);
+      },
+    );
+
     for (final bound in [true, false]) {
       test(
         'cold bootstrap preserves a committed maintenance write (bound=$bound)',
@@ -70,6 +240,10 @@ void main() {
               await runtime.inspectAndOpenForBootstrap()
                   as BootstrapStorageReady;
           expect(ready.retiredAmbiguousStore, isFalse);
+          expect(
+            await runtime.readLastUnexpectedWipe(),
+            UnexpectedStorageWipeCode.none,
+          );
           expect(ready.owner?.userId, _userA);
           expect(ready.owner?.deviceId, _deviceA1);
           final session = await ready.database
@@ -272,6 +446,10 @@ void main() {
         );
         expect(env.storage.destroys, 1);
         expect(env.cleanup.erases, 1);
+        expect(
+          await env.createRuntime().readLastUnexpectedWipe(),
+          UnexpectedStorageWipeCode.ambiguousInconsistentBoundState,
+        );
       });
     }
 
@@ -406,6 +584,9 @@ void main() {
         final attachmentFile = File('${env.attachmentDir.path}/att-a.bin')
           ..writeAsBytesSync([1, 2, 3, 4]);
         expect(attachmentFile.existsSync(), isTrue);
+        await env.unexpectedWipeJournal.write(
+          UnexpectedStorageWipeCode.wrappingKeyLoss,
+        );
 
         // Account B signs in without logging out account A first.
         final loginB = await session.acceptLogin(
@@ -429,6 +610,10 @@ void main() {
         expect(env.storage.destroys, 1);
         expect(env.cleanup.erases, 1);
         expect(attachmentFile.existsSync(), isFalse);
+        expect(
+          await env.createRuntime().readLastUnexpectedWipe(),
+          UnexpectedStorageWipeCode.none,
+        );
         expect(
           events.whereType<StorageWipeCompleted>().map((e) => e.reason),
           contains(LocalWipeReason.ownerChange),
@@ -485,6 +670,10 @@ void main() {
         expect(
           events.whereType<StorageWipeCompleted>().map((e) => e.reason),
           contains(LocalWipeReason.serverMismatch),
+        );
+        expect(
+          await env.createRuntime().readLastUnexpectedWipe(),
+          UnexpectedStorageWipeCode.serverMismatch,
         );
 
         final db = (await runtimeTwo.open() as Success<LocalDatabase>).value;
@@ -672,6 +861,10 @@ void main() {
           LocalIdentityState.absent,
         );
         expect(hintOnlyEnv.storage.destroys, 1);
+        expect(
+          await hintOnlyEnv.createRuntime().readLastUnexpectedWipe(),
+          UnexpectedStorageWipeCode.ambiguousLegacyEvidence,
+        );
 
         // 3. Conflicting legacy store (session says userA, IdentityKeyPackage says userB).
         final conflictEnv = await _createDiskEnv(
@@ -994,6 +1187,12 @@ void main() {
           );
           expect(faultEnv.storage.destroys, 1);
           expect(faultEnv.cleanup.erases, 1);
+          expect(
+            await faultEnv.createRuntime().readLastUnexpectedWipe(),
+            failureCase == PlatformStorageKeyStatus.wrappingKeyLost
+                ? UnexpectedStorageWipeCode.wrappingKeyLoss
+                : UnexpectedStorageWipeCode.authenticatedStorageTamper,
+          );
 
           // Runtime remains operational after recovery.
           faultEnv.storage.nextStatus = PlatformStorageKeyStatus.ready;
@@ -1012,6 +1211,7 @@ void main() {
           protectedStorage: integrityEnv.storage,
           cleanup: integrityEnv.cleanup,
           wipeJournal: integrityEnv.wipeJournal,
+          unexpectedWipeJournal: integrityEnv.unexpectedWipeJournal,
           serverOrigin: Uri.parse('https://chat.example.test'),
           executorFactory: (_) =>
               NativeDatabase(integrityEnv.dbFile).interceptWith(
@@ -1036,6 +1236,10 @@ void main() {
         );
         expect(integrityEnv.storage.destroys, 1);
         expect(integrityEnv.cleanup.erases, 1);
+        expect(
+          await integrityEnv.createRuntime().readLastUnexpectedWipe(),
+          UnexpectedStorageWipeCode.authenticatedStorageTamper,
+        );
         expect(await integrityRuntime.open(), isA<Success<LocalDatabase>>());
       },
     );
@@ -1374,6 +1578,8 @@ final class _DiskEnv {
     attachmentDir: attachmentDir,
   );
   late final _FileWipeJournal wipeJournal = _FileWipeJournal(wipeFile);
+  late final _FileUnexpectedWipeJournal unexpectedWipeJournal =
+      _FileUnexpectedWipeJournal(File('${root.path}/unexpected_wipe_v1'));
   final List<SecureLocalStorageRuntime> _runtimes = [];
 
   SecureLocalStorageRuntime createRuntime({
@@ -1385,6 +1591,7 @@ final class _DiskEnv {
       inspectDeviceOwner: inspector,
       cleanup: cleanup,
       wipeJournal: wipeJournal,
+      unexpectedWipeJournal: unexpectedWipeJournal,
       serverOrigin: serverOrigin ?? this.serverOrigin,
       executorFactory: (_) => NativeDatabase(dbFile),
     );
@@ -1456,6 +1663,35 @@ final class _FileWipeJournal implements StorageWipeJournal {
   @override
   Future<void> write(String reason) async {
     file.writeAsStringSync(reason, flush: true);
+  }
+}
+
+final class _FileUnexpectedWipeJournal
+    implements UnexpectedWipeDiagnosticJournal {
+  _FileUnexpectedWipeJournal(this.file);
+
+  final File file;
+  bool failRead = false;
+  bool failWrite = false;
+  bool failClear = false;
+
+  @override
+  Future<UnexpectedStorageWipeCode> read() async {
+    if (failRead) throw StateError('Diagnostic read failed');
+    if (!file.existsSync()) return UnexpectedStorageWipeCode.none;
+    return UnexpectedStorageWipeCode.values.byName(file.readAsStringSync());
+  }
+
+  @override
+  Future<void> write(UnexpectedStorageWipeCode code) async {
+    if (failWrite) throw StateError('Diagnostic write failed');
+    file.writeAsStringSync(code.name, flush: true);
+  }
+
+  @override
+  Future<void> clear() async {
+    if (failClear) throw StateError('Diagnostic clear failed');
+    if (file.existsSync()) file.deleteSync();
   }
 }
 

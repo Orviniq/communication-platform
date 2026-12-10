@@ -9,6 +9,7 @@ import 'package:communication_platform/features/diagnostics/application/ports/di
 import 'package:communication_platform/features/diagnostics/domain/diagnostics_report.dart';
 import 'package:communication_platform/features/diagnostics/infrastructure/drift_local_state_diagnostics.dart';
 import 'package:communication_platform/features/diagnostics/infrastructure/network_diagnostics_source.dart';
+import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/networking/infrastructure/diagnostics/network_diagnostics.dart';
 import 'package:drift/drift.dart';
@@ -44,6 +45,8 @@ void main() {
           DiagnosticValue.term(outcome),
         for (final operation in NetworkOperation.values)
           DiagnosticValue.term(operation),
+        for (final wipeCode in UnexpectedStorageWipeCode.values)
+          DiagnosticValue.term(wipeCode),
       ];
       for (final value in values) {
         expect(
@@ -159,11 +162,26 @@ void main() {
       ]);
       expect(const LineSplitter().convert(report.render()), [
         '[application]',
-        'report_format=3',
+        'report_format=4',
         '',
         '[delivery]',
         'queue_gap_detected=yes',
       ]);
+    });
+
+    test('renders only the closed wipe token in the storage section', () {
+      for (final code in UnexpectedStorageWipeCode.values) {
+        final report = DiagnosticsReport([
+          DiagnosticEntry(
+            DiagnosticField.unexpectedStorageWipe,
+            DiagnosticValue.term(code),
+          ),
+        ]);
+        expect(
+          report.render(),
+          '[storage]\nunexpected_storage_wipe=${code.name}\n',
+        );
+      }
     });
   });
 
@@ -233,7 +251,7 @@ void main() {
           time: const _FixedTime(),
         ).call();
 
-        expect(report.render(), contains('report_format=3'));
+        expect(report.render(), contains('report_format=4'));
       },
     );
 

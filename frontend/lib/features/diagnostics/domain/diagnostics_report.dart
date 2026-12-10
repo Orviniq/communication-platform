@@ -56,6 +56,7 @@ enum DiagnosticField {
 
   databaseSchema(DiagnosticSection.storage, 'database_schema'),
   protectedStorage(DiagnosticSection.storage, 'protected_storage'),
+  unexpectedStorageWipe(DiagnosticSection.storage, 'unexpected_storage_wipe'),
   conversationCount(DiagnosticSection.storage, 'conversations'),
   pendingOutbound(DiagnosticSection.storage, 'pending_outbound'),
   pendingInbound(DiagnosticSection.storage, 'pending_inbound'),
@@ -237,7 +238,7 @@ final class DiagnosticsReport {
   /// The version of the export's own layout. It moves when a field is added,
   /// removed or redefined, so somebody reading an old paste knows what they
   /// have.
-  static const formatVersion = 3;
+  static const formatVersion = 4;
 
   final List<DiagnosticEntry> entries;
 

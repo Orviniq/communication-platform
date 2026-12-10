@@ -59,6 +59,20 @@ enum LocalWipeReason {
   serverMismatch,
 }
 
+/// Installation-local diagnostic for the last unexpected protected-store wipe.
+enum UnexpectedStorageWipeCode {
+  none,
+  unknown,
+  wrappingKeyLoss,
+  authenticatedStorageTamper,
+  serverMismatch,
+  ambiguousCorruptOwnershipRecord,
+  ambiguousInconsistentBoundState,
+  ambiguousCorruptLegacySecret,
+  ambiguousLegacyEvidence,
+  ambiguousOwnershipOther,
+}
+
 /// Canonical owner binding persisted inside the protected store.
 final class StoreOwnershipRecord {
   const StoreOwnershipRecord({

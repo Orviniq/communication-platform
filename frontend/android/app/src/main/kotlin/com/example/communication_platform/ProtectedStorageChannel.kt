@@ -10,6 +10,7 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -45,8 +46,10 @@ internal class ProtectedStorageChannel(private val context: Context) {
         private const val WRAPPED_KEY_TEMPORARY = "storage_key_v1.tmp"
         private const val ERASURE_CLEANUP_FILE = "erasure_cleanup_v1"
         private const val PENDING_WIPE_FILE = "pending_wipe_v1"
+        private const val UNEXPECTED_WIPE_FILE = "unexpected_wipe_v1"
         private val erasureJournalLock = Any()
         private val wipeJournalLock = Any()
+        private val unexpectedWipeJournalLock = Any()
         private val erasureStatuses = setOf("confirmed", "inferredFromRetry", "unknownAfterRevocation")
         private val wipeReasons = setOf(
             "logout",
@@ -58,6 +61,17 @@ internal class ProtectedStorageChannel(private val context: Context) {
             "ambiguousOwnership",
             "serverMismatch",
         )
+        private val unexpectedWipeCodes = setOf(
+            "wrappingKeyLoss",
+            "authenticatedStorageTamper",
+            "serverMismatch",
+            "ambiguousCorruptOwnershipRecord",
+            "ambiguousInconsistentBoundState",
+            "ambiguousCorruptLegacySecret",
+            "ambiguousLegacyEvidence",
+            "ambiguousOwnershipOther",
+        )
+        private val maxUnexpectedWipeCodeLength = unexpectedWipeCodes.maxOf { it.length }
     }
 
     private val aad = "communication-platform:android-storage-key:v1".toByteArray(Charsets.UTF_8)
@@ -69,6 +83,9 @@ internal class ProtectedStorageChannel(private val context: Context) {
 
     private val pendingWipeFile: AtomicFile
         get() = AtomicFile(File(context.noBackupFilesDir, PENDING_WIPE_FILE))
+
+    private val unexpectedWipeFile: AtomicFile
+        get() = AtomicFile(File(context.noBackupFilesDir, UNEXPECTED_WIPE_FILE))
 
     private fun databaseFile(): File {
         val appFlutter = File(context.filesDir.parentFile, "app_flutter")
@@ -133,6 +150,21 @@ internal class ProtectedStorageChannel(private val context: Context) {
                 }
                 result.success(null)
             }
+            "readUnexpectedWipeDiagnostic" -> result.success(readUnexpectedWipeDiagnostic())
+            "writeUnexpectedWipeDiagnostic" -> {
+                if (writeUnexpectedWipeDiagnostic(call.arguments as? String)) {
+                    result.success(null)
+                } else {
+                    result.error("unexpected_wipe_write_failed", null, null)
+                }
+            }
+            "clearUnexpectedWipeDiagnostic" -> {
+                if (clearUnexpectedWipeDiagnostic()) {
+                    result.success(null)
+                } else {
+                    result.error("unexpected_wipe_clear_failed", null, null)
+                }
+            }
             else -> return false
         }
         return true
@@ -187,6 +219,60 @@ internal class ProtectedStorageChannel(private val context: Context) {
         } catch (error: Exception) {
             journal.failWrite(output)
             throw error
+        }
+    }
+
+    private fun readUnexpectedWipeDiagnostic(): String = synchronized(unexpectedWipeJournalLock) {
+        try {
+            val journal = unexpectedWipeFile
+            val token = try {
+                journal.openRead().use { input ->
+                    val buffer = ByteArray(maxUnexpectedWipeCodeLength + 1)
+                    var length = 0
+                    while (length < buffer.size) {
+                        val count = input.read(buffer, length, buffer.size - length)
+                        if (count == -1) break
+                        length += count
+                    }
+                    String(buffer, 0, length, Charsets.UTF_8)
+                }
+            } catch (_: FileNotFoundException) {
+                val files = journal.baseFile.parentFile?.list()
+                return@synchronized if (files != null &&
+                    UNEXPECTED_WIPE_FILE !in files && "$UNEXPECTED_WIPE_FILE.bak" !in files
+                ) "none" else "unknown"
+            }
+            unexpectedWipeCodes.firstOrNull { it == token } ?: "unknown"
+        } catch (_: Exception) {
+            "unknown"
+        }
+    }
+
+    private fun writeUnexpectedWipeDiagnostic(code: String?): Boolean =
+        synchronized(unexpectedWipeJournalLock) {
+            if (code == null || code !in unexpectedWipeCodes) return@synchronized false
+            try {
+                val journal = unexpectedWipeFile
+                val output = journal.startWrite()
+                try {
+                    output.write(code.toByteArray(Charsets.UTF_8))
+                    journal.finishWrite(output)
+                } catch (error: Exception) {
+                    journal.failWrite(output)
+                    throw error
+                }
+                readUnexpectedWipeDiagnostic() == code
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+    private fun clearUnexpectedWipeDiagnostic(): Boolean = synchronized(unexpectedWipeJournalLock) {
+        try {
+            unexpectedWipeFile.delete()
+            readUnexpectedWipeDiagnostic() == "none"
+        } catch (_: Exception) {
+            false
         }
     }
 

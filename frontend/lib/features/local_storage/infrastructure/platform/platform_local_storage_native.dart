@@ -21,6 +21,7 @@ SecureLocalStorageRuntime createPlatformLocalStorageRuntime({
     executorFactory: _openEncryptedNativeDatabase,
     erasureCleanupJournal: const _AndroidErasureCleanupJournal(),
     wipeJournal: const _AndroidStorageWipeJournal(),
+    unexpectedWipeJournal: const _AndroidUnexpectedWipeDiagnosticJournal(),
     serverOrigin: serverOrigin,
   );
 }
@@ -162,4 +163,26 @@ final class _AndroidStorageWipeJournal implements StorageWipeJournal {
 
   @override
   Future<void> clear() => _channel.invokeMethod<void>('clearPendingWipe');
+}
+
+final class _AndroidUnexpectedWipeDiagnosticJournal
+    implements UnexpectedWipeDiagnosticJournal {
+  const _AndroidUnexpectedWipeDiagnosticJournal();
+
+  @override
+  Future<UnexpectedStorageWipeCode> read() async {
+    final token = await _channel.invokeMethod<String>(
+      'readUnexpectedWipeDiagnostic',
+    );
+    return UnexpectedStorageWipeCode.values.asNameMap()[token] ??
+        UnexpectedStorageWipeCode.unknown;
+  }
+
+  @override
+  Future<void> write(UnexpectedStorageWipeCode code) =>
+      _channel.invokeMethod<void>('writeUnexpectedWipeDiagnostic', code.name);
+
+  @override
+  Future<void> clear() =>
+      _channel.invokeMethod<void>('clearUnexpectedWipeDiagnostic');
 }

@@ -45,6 +45,7 @@ final class SecureLocalStorageRuntime {
     DeviceOwnerInspector? inspectDeviceOwner,
     ErasureCleanupJournal? erasureCleanupJournal,
     StorageWipeJournal? wipeJournal,
+    UnexpectedWipeDiagnosticJournal? unexpectedWipeJournal,
     Uri? serverOrigin,
   }) => SecureLocalStorageRuntime._(
     protectedStorage,
@@ -53,6 +54,7 @@ final class SecureLocalStorageRuntime {
     inspectDeviceOwner,
     erasureCleanupJournal ?? _MemoryErasureCleanupJournal(),
     wipeJournal ?? _MemoryStorageWipeJournal(),
+    unexpectedWipeJournal ?? _MemoryUnexpectedWipeDiagnosticJournal(),
     normalizeServerOrigin(serverOrigin),
   );
 
@@ -63,6 +65,7 @@ final class SecureLocalStorageRuntime {
     this._inspectDeviceOwner,
     this.erasureCleanupJournal,
     this.wipeJournal,
+    this._unexpectedWipeJournal,
     this._normalizedServerOrigin,
   );
 
@@ -72,6 +75,7 @@ final class SecureLocalStorageRuntime {
   final DeviceOwnerInspector? _inspectDeviceOwner;
   final ErasureCleanupJournal erasureCleanupJournal;
   final StorageWipeJournal wipeJournal;
+  final UnexpectedWipeDiagnosticJournal _unexpectedWipeJournal;
   final String? _normalizedServerOrigin;
 
   final StreamController<StorageLifecycleEvent> _lifecycleController =
@@ -84,6 +88,7 @@ final class SecureLocalStorageRuntime {
   StoreOwnershipRecord? _expectedOwner;
   int _generation = 0;
   bool _cleanupBlocked = false;
+  LocalWipeReason? _incompleteWipeReason;
   String? _pendingRegistrationUserId;
   Future<void>? _activeOperation;
 
@@ -128,13 +133,20 @@ final class SecureLocalStorageRuntime {
     return await wipeJournal.read() != null;
   }
 
+  Future<UnexpectedStorageWipeCode> readLastUnexpectedWipe() async {
+    try {
+      return await _unexpectedWipeJournal.read();
+    } on Object {
+      return UnexpectedStorageWipeCode.unknown;
+    }
+  }
+
   Future<void> completePendingWipe() {
     final pendingDb = _revokeHandle(reason: null, clearExpectedOwner: true);
     return _runSerialized(() async {
-      if (_cleanupBlocked || await wipeJournal.read() != null) {
-        final stored = await wipeJournal.read();
-        final reason = _parseWipeReason(stored) ?? LocalWipeReason.logout;
-        await _wipeLocked(reason, databaseToClose: pendingDb);
+      final reason = await _readPendingWipeReason();
+      if (reason != null) {
+        await _wipeLocked(reason, databaseToClose: pendingDb, resuming: true);
       } else if (pendingDb != null) {
         await pendingDb.close();
       }
@@ -158,13 +170,16 @@ final class SecureLocalStorageRuntime {
         return const BootstrapStorageUnavailable();
       }
       try {
-        if (_cleanupBlocked || await wipeJournal.read() != null) {
-          final stored = await wipeJournal.read();
-          final reason = _parseWipeReason(stored) ?? LocalWipeReason.logout;
+        final reason = await _readPendingWipeReason();
+        if (reason != null) {
           final previousDb = _database;
           _database = null;
           _currentOwner = null;
-          await _wipeLocked(reason, databaseToClose: previousDb);
+          await _wipeLocked(
+            reason,
+            databaseToClose: previousDb,
+            resuming: true,
+          );
         }
       } on Object {
         return const BootstrapStorageUnavailable();
@@ -226,6 +241,7 @@ final class SecureLocalStorageRuntime {
     final generation = _generation;
 
     return _runSerialized(() async {
+      LocalDatabase? db = existingDb;
       try {
         if (await erasureCleanupJournal.read() != null) {
           await _closeLocked(existingDb, reason: null);
@@ -233,10 +249,10 @@ final class SecureLocalStorageRuntime {
             StorageFailure(StorageFailureKind.unavailable),
           );
         }
-        if (_cleanupBlocked || await wipeJournal.read() != null) {
-          final stored = await wipeJournal.read();
-          final reason = _parseWipeReason(stored) ?? LocalWipeReason.logout;
-          await _wipeLocked(reason, databaseToClose: existingDb);
+        final reason = await _readPendingWipeReason();
+        if (reason != null) {
+          await _wipeLocked(reason, databaseToClose: db, resuming: true);
+          db = null;
         }
       } on Object {
         return const Result.failure(
@@ -245,13 +261,12 @@ final class SecureLocalStorageRuntime {
       }
 
       if (generation != _generation) {
-        await _closeLocked(existingDb, reason: null);
+        await _closeLocked(db, reason: null);
         return const Result.failure(
           CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
         );
       }
 
-      LocalDatabase? db = existingDb;
       if (db == null) {
         final unlockResult = await _loadReadyKeyLocked(generation);
         if (unlockResult case FailureResult(failure: final failure)) {
@@ -262,8 +277,10 @@ final class SecureLocalStorageRuntime {
         try {
           await db.customSelect('SELECT 1').getSingle();
         } on LocalDatabaseIntegrityException {
-          await db.close();
-          await _safeWipeLocked(LocalWipeReason.authenticatedStorageTamper);
+          await _safeWipeLocked(
+            LocalWipeReason.authenticatedStorageTamper,
+            databaseToClose: db,
+          );
           return const Result.failure(
             SecurityFailure(SecurityFailureKind.integrityCheckFailed),
           );
@@ -298,6 +315,7 @@ final class SecureLocalStorageRuntime {
       }
 
       LocalWipeReason? wipeReason;
+      UnexpectedStorageWipeCode? ambiguousWipeCode;
       var deleteStaleNewAccount = false;
       StoreOwnershipRecord? existingRecord;
 
@@ -307,8 +325,9 @@ final class SecureLocalStorageRuntime {
           return const Result.failure(
             StorageFailure(StorageFailureKind.unavailable),
           );
-        case StoreOwnershipAmbiguous():
+        case final StoreOwnershipAmbiguous ambiguous:
           wipeReason = LocalWipeReason.ambiguousOwnership;
+          ambiguousWipeCode = ambiguous.wipeCode;
         case StoreOwnershipServerMismatch():
           wipeReason = LocalWipeReason.serverMismatch;
         case StoreOwnershipEmpty(
@@ -336,7 +355,11 @@ final class SecureLocalStorageRuntime {
 
       if (wipeReason != null) {
         try {
-          await _wipeLocked(wipeReason, databaseToClose: db);
+          await _wipeLocked(
+            wipeReason,
+            databaseToClose: db,
+            ambiguousWipeCode: ambiguousWipeCode,
+          );
         } on Object {
           return const Result.failure(
             StorageFailure(StorageFailureKind.unavailable),
@@ -359,8 +382,10 @@ final class SecureLocalStorageRuntime {
         try {
           await db.customSelect('SELECT 1').getSingle();
         } on LocalDatabaseIntegrityException {
-          await db.close();
-          await _safeWipeLocked(LocalWipeReason.authenticatedStorageTamper);
+          await _safeWipeLocked(
+            LocalWipeReason.authenticatedStorageTamper,
+            databaseToClose: db,
+          );
           return const Result.failure(
             SecurityFailure(SecurityFailureKind.integrityCheckFailed),
           );
@@ -620,15 +645,20 @@ final class SecureLocalStorageRuntime {
           return const Result.failure(
             StorageFailure(StorageFailureKind.unavailable),
           );
-        case StoreOwnershipAmbiguous():
-          await database.close();
-          await _safeWipeLocked(LocalWipeReason.ambiguousOwnership);
+        case final StoreOwnershipAmbiguous ambiguous:
+          await _safeWipeLocked(
+            LocalWipeReason.ambiguousOwnership,
+            databaseToClose: database,
+            ambiguousWipeCode: ambiguous.wipeCode,
+          );
           return const Result.failure(
             SecurityFailure(SecurityFailureKind.integrityCheckFailed),
           );
         case StoreOwnershipServerMismatch():
-          await database.close();
-          await _safeWipeLocked(LocalWipeReason.serverMismatch);
+          await _safeWipeLocked(
+            LocalWipeReason.serverMismatch,
+            databaseToClose: database,
+          );
           return const Result.failure(
             SecurityFailure(SecurityFailureKind.integrityCheckFailed),
           );
@@ -674,8 +704,10 @@ final class SecureLocalStorageRuntime {
       );
       return Result.success(database);
     } on LocalDatabaseIntegrityException {
-      await database.close();
-      await _safeWipeLocked(LocalWipeReason.authenticatedStorageTamper);
+      await _safeWipeLocked(
+        LocalWipeReason.authenticatedStorageTamper,
+        databaseToClose: database,
+      );
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.integrityCheckFailed),
       );
@@ -780,9 +812,17 @@ final class SecureLocalStorageRuntime {
     return _runSerialized(() => _wipeLocked(reason, databaseToClose: database));
   }
 
-  Future<void> _safeWipeLocked(LocalWipeReason reason) async {
+  Future<void> _safeWipeLocked(
+    LocalWipeReason reason, {
+    LocalDatabase? databaseToClose,
+    UnexpectedStorageWipeCode? ambiguousWipeCode,
+  }) async {
     try {
-      await _wipeLocked(reason);
+      await _wipeLocked(
+        reason,
+        databaseToClose: databaseToClose,
+        ambiguousWipeCode: ambiguousWipeCode,
+      );
     } on Object {
       // Incomplete cleanup stays latched via `_cleanupBlocked` and `wipeJournal`.
     }
@@ -791,18 +831,22 @@ final class SecureLocalStorageRuntime {
   Future<void> _wipeLocked(
     LocalWipeReason reason, {
     LocalDatabase? databaseToClose,
+    UnexpectedStorageWipeCode? ambiguousWipeCode,
+    bool resuming = false,
   }) async {
     // The documented erasure boundary is deliberately order-sensitive: record
     // pending wipe outside the store, stop workers, close handles and clear
     // volatile plaintext, destroy the wrapping key, then remove persistent
     // artifacts.
     _cleanupBlocked = true;
+    _incompleteWipeReason = reason;
     _currentOwner = null;
     try {
       await wipeJournal.write(reason.name);
     } on Object {
       // Continue destroying credentials/artifacts even if writing the marker fails.
     }
+    await _updateUnexpectedWipeDiagnostic(reason, ambiguousWipeCode, resuming);
 
     Object? firstError;
     StackTrace? firstTrace;
@@ -829,9 +873,40 @@ final class SecureLocalStorageRuntime {
     }
     await wipeJournal.clear();
     _cleanupBlocked = false;
+    _incompleteWipeReason = null;
     _emitLifecycle(
       StorageWipeCompleted(generation: _generation, reason: reason),
     );
+  }
+
+  Future<void> _updateUnexpectedWipeDiagnostic(
+    LocalWipeReason reason,
+    UnexpectedStorageWipeCode? ambiguousWipeCode,
+    bool resuming,
+  ) async {
+    final code = switch (reason) {
+      LocalWipeReason.logout ||
+      LocalWipeReason.selfRevocation ||
+      LocalWipeReason.remoteRevocation ||
+      LocalWipeReason.ownerChange => null,
+      LocalWipeReason.wrappingKeyLoss =>
+        UnexpectedStorageWipeCode.wrappingKeyLoss,
+      LocalWipeReason.authenticatedStorageTamper =>
+        UnexpectedStorageWipeCode.authenticatedStorageTamper,
+      LocalWipeReason.serverMismatch =>
+        UnexpectedStorageWipeCode.serverMismatch,
+      LocalWipeReason.ambiguousOwnership =>
+        ambiguousWipeCode ?? UnexpectedStorageWipeCode.ambiguousOwnershipOther,
+    };
+    try {
+      if (code == null) {
+        await _unexpectedWipeJournal.clear();
+      } else if (!resuming) {
+        await _unexpectedWipeJournal.write(code);
+      }
+    } on Object {
+      // This diagnostic must not block cryptographic erasure or its recovery.
+    }
   }
 
   Future<void> wipeForLogout() => wipe(LocalWipeReason.logout);
@@ -947,6 +1022,14 @@ final class SecureLocalStorageRuntime {
     }
     return null;
   }
+
+  Future<LocalWipeReason?> _readPendingWipeReason() async {
+    final stored = await wipeJournal.read();
+    if (stored == null && !_cleanupBlocked) return null;
+    return _parseWipeReason(stored) ??
+        _incompleteWipeReason ??
+        LocalWipeReason.logout;
+  }
 }
 
 final class _MemoryErasureCleanupJournal implements ErasureCleanupJournal {
@@ -973,4 +1056,18 @@ final class _MemoryStorageWipeJournal implements StorageWipeJournal {
 
   @override
   Future<void> clear() async => _reason = null;
+}
+
+final class _MemoryUnexpectedWipeDiagnosticJournal
+    implements UnexpectedWipeDiagnosticJournal {
+  UnexpectedStorageWipeCode _code = UnexpectedStorageWipeCode.none;
+
+  @override
+  Future<UnexpectedStorageWipeCode> read() async => _code;
+
+  @override
+  Future<void> write(UnexpectedStorageWipeCode code) async => _code = code;
+
+  @override
+  Future<void> clear() async => _code = UnexpectedStorageWipeCode.none;
 }

@@ -83,6 +83,33 @@ final class StoreOwnershipAmbiguous extends StoreOwnershipInspection {
   const StoreOwnershipAmbiguous(this.reason);
 
   final String reason;
+
+  UnexpectedStorageWipeCode get wipeCode => switch (reason) {
+    'corrupt_ownership_record' =>
+      UnexpectedStorageWipeCode.ambiguousCorruptOwnershipRecord,
+    'inconsistent_bound_state' =>
+      UnexpectedStorageWipeCode.ambiguousInconsistentBoundState,
+    'corrupt_legacy_secret_package' =>
+      UnexpectedStorageWipeCode.ambiguousCorruptLegacySecret,
+    'corrupt_legacy_session_user' ||
+    'corrupt_legacy_session_device' ||
+    'invalid_own_device_user' ||
+    'invalid_current_device_id' ||
+    'invalid_enrollment_user' ||
+    'invalid_enrollment_device' ||
+    'invalid_mutation_user' ||
+    'invalid_send_prep_owner' ||
+    'invalid_local_device_id' ||
+    'unknown_legacy_owner' ||
+    'conflicting_legacy_owners' ||
+    'conflicting_legacy_devices' ||
+    'device_user_mismatch' ||
+    'insufficient_legacy_evidence' =>
+      UnexpectedStorageWipeCode.ambiguousLegacyEvidence,
+    'corrupt_new_account_marker' =>
+      UnexpectedStorageWipeCode.ambiguousOwnershipOther,
+    _ => UnexpectedStorageWipeCode.ambiguousOwnershipOther,
+  };
 }
 
 /// Persists [record] atomically inside [database].

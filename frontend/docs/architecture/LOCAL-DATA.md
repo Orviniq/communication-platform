@@ -515,6 +515,15 @@ report unavailable. A subsequent attempt can inspect the same store and history.
 - **Serialized runtime and generation checks**: `open`, `close`, `wipe`, `prepareForSession`, `inspectAndOpenForBootstrap`, and `runOwnedWrite` run sequentially under one runtime serializer. Any close, wipe, or session switch advances `_generation` and emits `StorageGenerationRevoked` before opening or publishing a handle, so an in-flight `open` paused on Keystore unlock or SQLite initialization/migration cannot publish a stale handle or recreate a wiped owner. Wrapping-key loss (`wrappingKeyLoss`) and SQLite integrity failures inside `open` / `prepareForSession` wipe without re-entering the runtime lock.
 - **Ordered teardown and `pending_wipe_v1`**: Before destroying the Keystore key or erasing files, `wipe()` writes `pending_wipe_v1` in `noBackupFilesDir` (`StorageWipeJournal` / `AtomicFile`), runs registered `StorageTeardownParticipant`s (`onBeforeStorageTeardown`) and clears volatile plaintext, closes the SQLite handle, calls `destroyWrappingKey()`, removes the SQLite database plus `-wal`, `-shm`, `-journal`, and `secure_attachment_cache` (`erasePersistentArtifacts`), and clears `pending_wipe_v1` only once artifact deletion succeeds. If the process crashes or deletion fails partway through, `open()` stays blocked across restarts until `completePendingWipe()` finishes teardown.
 
+- **Unexpected wipe diagnostics**: After writing `pending_wipe_v1` and before teardown,
+  Android records the last unexpected wipe as one code in `unexpected_wipe_v1`, an
+  `AtomicFile` in `noBackupFilesDir`. The code survives cleanup, restart, and sign-in
+  to a fresh store. Logout, self-revocation, remote revocation, and owner change clear
+  it, including when those wipes resume. Diagnostic I/O failures do not block teardown.
+  The format-4 diagnostic report displays the code under `[storage]` as
+  `unexpected_storage_wipe`. It displays `none` for a missing record and `unknown`
+  if the record cannot be read or validated. The record holds only the code.
+
 ## Retention and deletion
 
 - Acked raw envelopes are removed after their logical event and local projection are safe.
