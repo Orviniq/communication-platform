@@ -17,7 +17,7 @@ final class DriftPrekeyMaintenanceStore implements PrekeyMaintenanceStore {
   const DriftPrekeyMaintenanceStore(this.database);
 
   static const String _deviceStateSecretId = 'current-device-key-state-v1';
-  static const String _identityStateSecretId = 'current-identity-key-state-v1';
+  static const String _identityStateSecretId = 'account-cross-signing-state-v1';
 
   static const int _classicalSignedKind = 0;
   static const int _classicalOneTimeKind = 1;

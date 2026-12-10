@@ -60,6 +60,60 @@ void main() {
     expect(response.body, [1]);
   });
 
+  test(
+    'device owner inspection exposes only a read-only owner or a typed failure',
+    () {
+      const operation = PairwiseCryptoOperation.inspectDeviceOwner;
+      Result<PairwiseCryptoResponse> inspect(NativeBufferResult reply) =>
+          PairwiseCryptoNativeSession(
+            api: _Api(reply),
+          ).operation(operation, Uint8List(0));
+      NativeBufferResult reply(int length) => NativeBufferResult(
+        statusCode: 0,
+        bytes: Uint8List.fromList([
+          ...'CPPWO001'.codeUnits,
+          operation.wireValue,
+          0,
+          ...List.filled(length, 7),
+        ]),
+      );
+      final owner =
+          (inspect(reply(16)) as Success<PairwiseCryptoResponse>).value;
+      expect(owner.mutatesState, isFalse);
+      expect(owner.toString(), contains('<redacted>'));
+      expect(
+        (inspect(reply(17)) as FailureResult<PairwiseCryptoResponse>).failure,
+        isA<SecurityFailure>().having(
+          (f) => f.kind,
+          'kind',
+          SecurityFailureKind.malformedServerResponse,
+        ),
+      );
+      for (final status in [4, 7]) {
+        expect(
+          (inspect(NativeBufferResult(statusCode: status))
+                  as FailureResult<PairwiseCryptoResponse>)
+              .failure,
+          isA<SecurityFailure>().having(
+            (f) => f.kind,
+            'kind',
+            SecurityFailureKind.integrityCheckFailed,
+          ),
+        );
+      }
+      expect(
+        (inspect(const NativeBufferResult(statusCode: 10))
+                as FailureResult<PairwiseCryptoResponse>)
+            .failure,
+        isA<CryptoCoreFailure>().having(
+          (f) => f.code,
+          'code',
+          CryptoCoreFailureCode.resourceExhausted,
+        ),
+      );
+    },
+  );
+
   test('wrong operation echo fails closed', () {
     final api = _Api(
       NativeBufferResult(

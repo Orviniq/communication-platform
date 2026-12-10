@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
@@ -48,6 +49,10 @@ String? normalizeCanonicalUuid(String? value) {
 
 sealed class StoreOwnershipInspection {
   const StoreOwnershipInspection();
+}
+
+final class StoreOwnershipUnavailable extends StoreOwnershipInspection {
+  const StoreOwnershipUnavailable();
 }
 
 final class StoreOwnershipEmpty extends StoreOwnershipInspection {
@@ -136,30 +141,44 @@ Future<void> writeStoreOwnershipIfAbsent(
 Future<StoreOwnershipInspection> inspectStoreOwnership(
   LocalDatabase database, {
   Uri? expectedServerOrigin,
+  DeviceOwnerInspector? inspectDeviceOwner,
 }) async {
-  final expectedOrigin = normalizeServerOrigin(expectedServerOrigin);
-  final ownershipRow =
-      await (database.select(database.localPreferences)..where(
-            (entry) => entry.preferenceKey.equals(storeOwnershipPreferenceKey),
-          ))
-          .getSingleOrNull();
+  try {
+    final expectedOrigin = normalizeServerOrigin(expectedServerOrigin);
+    final ownershipRow =
+        await (database.select(database.localPreferences)..where(
+              (entry) =>
+                  entry.preferenceKey.equals(storeOwnershipPreferenceKey),
+            ))
+            .getSingleOrNull();
 
-  if (ownershipRow != null) {
-    final record = _parseOwnershipRow(ownershipRow);
-    if (record == null) {
-      return const StoreOwnershipAmbiguous('corrupt_ownership_record');
+    if (ownershipRow != null) {
+      final record = _parseOwnershipRow(ownershipRow);
+      if (record == null) {
+        return const StoreOwnershipAmbiguous('corrupt_ownership_record');
+      }
+      if (!record.matchesServerOrigin(expectedOrigin)) {
+        return StoreOwnershipServerMismatch(record);
+      }
+      final consistent = await _verifyBoundStoreConsistency(
+        database,
+        record,
+        inspectDeviceOwner,
+      );
+      if (!consistent) {
+        return const StoreOwnershipAmbiguous('inconsistent_bound_state');
+      }
+      return StoreOwnershipOwned(record);
     }
-    if (!record.matchesServerOrigin(expectedOrigin)) {
-      return StoreOwnershipServerMismatch(record);
-    }
-    final consistent = await _verifyBoundStoreConsistency(database, record);
-    if (!consistent) {
-      return const StoreOwnershipAmbiguous('inconsistent_bound_state');
-    }
-    return StoreOwnershipOwned(record);
+
+    return await _inspectUnboundStore(
+      database,
+      inspectDeviceOwner,
+      expectedOrigin: expectedOrigin,
+    );
+  } on _OwnerInspectionUnavailable {
+    return const StoreOwnershipUnavailable();
   }
-
-  return _inspectUnboundStore(database, expectedOrigin: expectedOrigin);
 }
 
 StoreOwnershipRecord? _parseOwnershipRow(LocalPreference row) {
@@ -218,6 +237,7 @@ StoreOwnershipRecord? _parseOwnershipRow(LocalPreference row) {
 Future<bool> _verifyBoundStoreConsistency(
   LocalDatabase database,
   StoreOwnershipRecord record,
+  DeviceOwnerInspector? inspectDeviceOwner,
 ) async {
   final session = await database
       .select(database.accountSessions)
@@ -237,7 +257,10 @@ Future<bool> _verifyBoundStoreConsistency(
     }
   }
 
-  final secretUsers = await _readCryptographicSecretUserIds(database);
+  final secretUsers = await _readCryptographicSecretUserIds(
+    database,
+    inspectDeviceOwner,
+  );
   if (secretUsers == null) {
     return false;
   }
@@ -295,7 +318,8 @@ Future<bool> _verifyBoundStoreConsistency(
 }
 
 Future<StoreOwnershipInspection> _inspectUnboundStore(
-  LocalDatabase database, {
+  LocalDatabase database,
+  DeviceOwnerInspector? inspectDeviceOwner, {
   required String? expectedOrigin,
 }) async {
   final allPrefs = await database.select(database.localPreferences).get();
@@ -366,7 +390,10 @@ Future<StoreOwnershipInspection> _inspectUnboundStore(
     }
   }
 
-  final secretUsers = await _readCryptographicSecretUserIds(database);
+  final secretUsers = await _readCryptographicSecretUserIds(
+    database,
+    inspectDeviceOwner,
+  );
   if (secretUsers == null) {
     return const StoreOwnershipAmbiguous('corrupt_legacy_secret_package');
   }
@@ -514,6 +541,7 @@ String? _parseNewAccountMarker(LocalPreference pref) {
 
 Future<List<String>?> _readCryptographicSecretUserIds(
   LocalDatabase database,
+  DeviceOwnerInspector? inspectDeviceOwner,
 ) async {
   final rows =
       await (database.select(database.secureSecrets)..where(
@@ -524,22 +552,50 @@ Future<List<String>?> _readCryptographicSecretUserIds(
   final users = <String>[];
   for (final row in rows) {
     try {
-      if (row.secretId == _identitySecretId) {
-        final pkg = IdentityKeyPackage.fromNative(
-          row.wrappedCiphertextOrOpaqueHandle,
-        );
-        users.add(_uuidFrom16Bytes(pkg.userId));
-      } else if (row.secretId == _deviceSecretId) {
-        final pkg = DeviceKeyPackage.fromNative(
-          row.wrappedCiphertextOrOpaqueHandle,
-        );
-        users.add(_uuidFrom16Bytes(pkg.public.userId));
-      }
+      final bytes = row.wrappedCiphertextOrOpaqueHandle;
+      if (bytes.length > maximumOpaquePackageBytes) return null;
+      final owner = row.secretId == _identitySecretId
+          ? IdentityKeyPackage.fromNative(bytes).userId
+          : await _readDeviceOwner(
+              row.formatVersion,
+              bytes,
+              inspectDeviceOwner,
+            );
+      users.add(_uuidFrom16Bytes(owner));
     } on EnrollmentCryptoFormatException {
       return null;
     }
   }
   return users;
+}
+
+Future<Uint8List> _readDeviceOwner(
+  int version,
+  Uint8List bytes,
+  DeviceOwnerInspector? inspectDeviceOwner,
+) async {
+  if (version == 1) return DeviceKeyPackage.fromNative(bytes).public.userId;
+  if (version != 2 ||
+      bytes.length < 8 ||
+      String.fromCharCodes(bytes, 0, 8) != 'CPDVV002') {
+    throw const EnrollmentCryptoFormatException();
+  }
+  if (inspectDeviceOwner == null) throw const _OwnerInspectionUnavailable();
+  late final DeviceOwnerInspection inspection;
+  try {
+    inspection = await inspectDeviceOwner(bytes);
+  } on Object {
+    throw const _OwnerInspectionUnavailable();
+  }
+  return switch (inspection) {
+    ValidDeviceOwner(:final userId) when userId.length == 16 => userId,
+    InvalidDeviceState() => throw const EnrollmentCryptoFormatException(),
+    _ => throw const _OwnerInspectionUnavailable(),
+  };
+}
+
+final class _OwnerInspectionUnavailable implements Exception {
+  const _OwnerInspectionUnavailable();
 }
 
 Future<Set<String>> _readLocalDeviceIdsFromPairwiseTables(
@@ -644,7 +700,7 @@ String? _decodeUuidBytes(Uint8List bytes) {
 }
 
 String _uuidFrom16Bytes(Uint8List bytes) {
-  if (bytes.length != 16) {
+  if (bytes.length != 16 || bytes.every((byte) => byte == 0)) {
     throw const EnrollmentCryptoFormatException();
   }
   final hex = [

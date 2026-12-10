@@ -12,6 +12,7 @@ import 'package:communication_platform/app/dependencies/provisioned_transport.da
 import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/core/application/ports/crypto_core_port.dart';
 import 'package:communication_platform/core/application/ports/enrollment_crypto_port.dart';
+import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/features/authentication/application/authentication_use_cases.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
@@ -97,7 +98,11 @@ final class ApplicationRuntime {
       environment: environment,
       platform: platform,
     ).load();
+    final cryptoCore = createPlatformCryptoCore();
     final localStorage = createPlatformLocalStorageRuntime(
+      pairwiseCrypto: cryptoCore is PairwiseCryptoPort
+          ? cryptoCore as PairwiseCryptoPort
+          : const UnsupportedCryptoCore(),
       serverOrigin: switch (configuration) {
         ConfigurationLoaded(:final configuration) =>
           configuration.serverOrigin.uri,
@@ -119,7 +124,6 @@ final class ApplicationRuntime {
     // headless catch-up count into the same one rather than each keeping a
     // private tally of half the traffic.
     final networkDiagnostics = RecordingNetworkDiagnostics();
-    final cryptoCore = createPlatformCryptoCore();
     final enrollmentCrypto = cryptoCore is EnrollmentCryptoPort
         ? cryptoCore as EnrollmentCryptoPort
         : const UnsupportedEnrollmentCrypto();

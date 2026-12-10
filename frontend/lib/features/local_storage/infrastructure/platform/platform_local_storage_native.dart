@@ -1,3 +1,4 @@
+import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
 import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
@@ -10,9 +11,11 @@ const _databaseName = 'communication_platform_secure_local';
 const _channel = MethodChannel('communication_platform/protected_storage');
 
 SecureLocalStorageRuntime createPlatformLocalStorageRuntime({
+  required PairwiseCryptoPort pairwiseCrypto,
   Uri? serverOrigin,
 }) {
   return SecureLocalStorageRuntime(
+    inspectDeviceOwner: pairwiseCrypto.inspectDeviceOwner,
     protectedStorage: const AndroidKeystoreProtectedStorage(),
     cleanup: const AndroidLocalArtifactCleanup(),
     executorFactory: _openEncryptedNativeDatabase,

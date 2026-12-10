@@ -36,6 +36,16 @@ final class PairwiseCryptoNativeSession {
     final native = api.operation(operation.wireValue, request);
     request.fillRange(0, request.length, 0);
     if (native.statusCode != 0) {
+      // Only a decoder verdict can authorize retirement. Worker and capability
+      // failures can carry the same raw codes before this operation starts.
+      final code = CryptoCoreFailureCode.fromWireValue(native.statusCode);
+      if (operation == PairwiseCryptoOperation.inspectDeviceOwner &&
+          (code == CryptoCoreFailureCode.malformedInput ||
+              code == CryptoCoreFailureCode.authenticationFailed)) {
+        return const Result.failure(
+          SecurityFailure(SecurityFailureKind.integrityCheckFailed),
+        );
+      }
       return Result.failure(
         enrollmentFailureFromNativeStatus(native.statusCode),
       );
@@ -49,6 +59,12 @@ final class PairwiseCryptoNativeSession {
       );
     }
     if (bytes[8] != operation.wireValue || bytes[9] > 1) {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.malformedServerResponse),
+      );
+    }
+    if (operation == PairwiseCryptoOperation.inspectDeviceOwner &&
+        (bytes[9] != 0 || bytes.length != 26)) {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.malformedServerResponse),
       );

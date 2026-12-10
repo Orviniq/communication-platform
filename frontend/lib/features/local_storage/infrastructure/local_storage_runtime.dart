@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
@@ -41,6 +42,7 @@ final class SecureLocalStorageRuntime {
     required PlatformProtectedStoragePort protectedStorage,
     required LocalArtifactCleanupPort cleanup,
     required LocalDatabaseExecutorFactory executorFactory,
+    DeviceOwnerInspector? inspectDeviceOwner,
     ErasureCleanupJournal? erasureCleanupJournal,
     StorageWipeJournal? wipeJournal,
     Uri? serverOrigin,
@@ -48,6 +50,7 @@ final class SecureLocalStorageRuntime {
     protectedStorage,
     cleanup,
     executorFactory,
+    inspectDeviceOwner,
     erasureCleanupJournal ?? _MemoryErasureCleanupJournal(),
     wipeJournal ?? _MemoryStorageWipeJournal(),
     normalizeServerOrigin(serverOrigin),
@@ -57,6 +60,7 @@ final class SecureLocalStorageRuntime {
     this._protectedStorage,
     this._cleanup,
     this._executorFactory,
+    this._inspectDeviceOwner,
     this.erasureCleanupJournal,
     this.wipeJournal,
     this._normalizedServerOrigin,
@@ -65,6 +69,7 @@ final class SecureLocalStorageRuntime {
   final PlatformProtectedStoragePort _protectedStorage;
   final LocalArtifactCleanupPort _cleanup;
   final LocalDatabaseExecutorFactory _executorFactory;
+  final DeviceOwnerInspector? _inspectDeviceOwner;
   final ErasureCleanupJournal erasureCleanupJournal;
   final StorageWipeJournal wipeJournal;
   final String? _normalizedServerOrigin;
@@ -279,6 +284,7 @@ final class SecureLocalStorageRuntime {
 
       final inspection = await inspectStoreOwnership(
         db,
+        inspectDeviceOwner: _inspectDeviceOwner,
         expectedServerOrigin: _normalizedServerOrigin == null
             ? null
             : Uri.parse(_normalizedServerOrigin),
@@ -296,6 +302,11 @@ final class SecureLocalStorageRuntime {
       StoreOwnershipRecord? existingRecord;
 
       switch (inspection) {
+        case StoreOwnershipUnavailable():
+          await db.close();
+          return const Result.failure(
+            StorageFailure(StorageFailureKind.unavailable),
+          );
         case StoreOwnershipAmbiguous():
           wipeReason = LocalWipeReason.ambiguousOwnership;
         case StoreOwnershipServerMismatch():
@@ -589,6 +600,7 @@ final class SecureLocalStorageRuntime {
 
       final inspection = await inspectStoreOwnership(
         database,
+        inspectDeviceOwner: _inspectDeviceOwner,
         expectedServerOrigin: _normalizedServerOrigin == null
             ? null
             : Uri.parse(_normalizedServerOrigin),
@@ -603,6 +615,11 @@ final class SecureLocalStorageRuntime {
 
       StoreOwnershipRecord? resolvedOwner;
       switch (inspection) {
+        case StoreOwnershipUnavailable():
+          await database.close();
+          return const Result.failure(
+            StorageFailure(StorageFailureKind.unavailable),
+          );
         case StoreOwnershipAmbiguous():
           await database.close();
           await _safeWipeLocked(LocalWipeReason.ambiguousOwnership);

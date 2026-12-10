@@ -2,10 +2,14 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:communication_platform/app/dependencies/core_providers.dart';
+import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/crypto_core_model.dart';
+import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/devices/domain/prekey_maintenance_model.dart';
+import 'package:communication_platform/features/devices/infrastructure/native_prekey_maintenance_crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -33,6 +37,33 @@ void main() {
       expect(capabilities.maxCborItems, greaterThan(0));
 
       expect(await cryptoCore.selfTest(), isA<Success<void>>());
+
+      final enrollment = container.read(enrollmentCryptoProvider);
+      final pairwise = container.read(pairwiseCryptoProvider);
+      final owner = Uint8List.fromList(List.filled(16, 7));
+      final device =
+          (await enrollment.prepareDevice(userId: owner)
+                  as Success<DeviceKeyPackage>)
+              .value;
+      final maintenance = NativePrekeyMaintenanceCrypto(pairwise);
+      final summary =
+          (await maintenance.pruneRetainedSignedPrekeys(
+                    deviceState: device.opaqueBytes,
+                    unixDay: 20000,
+                  )
+                  as Success<PrekeyPruneResult>)
+              .value;
+      final inspected = await pairwise.inspectDeviceOwner(
+        summary.nextDeviceState,
+      );
+      expect(inspected, isA<ValidDeviceOwner>());
+      expect((inspected as ValidDeviceOwner).userId, owner);
+      final damaged = Uint8List.fromList(summary.nextDeviceState);
+      damaged[damaged.length - 1] ^= 1;
+      expect(
+        await pairwise.inspectDeviceOwner(damaged),
+        isA<InvalidDeviceState>(),
+      );
 
       final applicationProtocol = container.read(applicationProtocolProvider);
       final applicationEvent = ApplicationEventRecord(

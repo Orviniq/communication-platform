@@ -1,3 +1,4 @@
+import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
 import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
@@ -8,7 +9,9 @@ import 'package:communication_platform/features/local_storage/infrastructure/pla
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final localStorageRuntimeProvider = Provider<SecureLocalStorageRuntime>((ref) {
-  final runtime = createPlatformLocalStorageRuntime();
+  final runtime = createPlatformLocalStorageRuntime(
+    pairwiseCrypto: ref.watch(pairwiseCryptoProvider),
+  );
   ref.onDispose(runtime.close);
   return runtime;
 });

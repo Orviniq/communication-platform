@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/domain/authentication_model.dart';
 import 'package:communication_platform/features/authentication/infrastructure/coordinated_authentication_session.dart';
 import 'package:communication_platform/features/authentication/infrastructure/secure_session_token_adapter.dart';
 import 'package:communication_platform/features/bootstrap/domain/bootstrap_model.dart';
+import 'package:communication_platform/features/devices/infrastructure/drift_prekey_maintenance_store.dart';
 import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
 import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
@@ -19,6 +21,7 @@ import 'package:communication_platform/features/networking/application/ports/tok
 import 'package:communication_platform/features/networking/domain/session_tokens.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite;
 
@@ -34,6 +37,244 @@ void main() {
   });
 
   group('account isolation and store ownership', () {
+    final version2 = Uint8List.fromList([...ascii.encode('CPDVV002'), 12, 34]);
+    final ownerBytes = _uuidBytes(_userA);
+    Future<DeviceOwnerInspection> inspect(Uint8List bytes) async =>
+        listEquals(bytes, version2)
+        ? ValidDeviceOwner(ownerBytes)
+        : const InvalidDeviceState();
+
+    for (final bound in [true, false]) {
+      test(
+        'cold bootstrap preserves a committed maintenance write (bound=$bound)',
+        () async {
+          final env = await _createDiskEnv(
+            serverOrigin: Uri.parse('https://chat.example.test'),
+          );
+          addTearDown(env.dispose);
+          final db = LocalDatabase(NativeDatabase(env.dbFile));
+          await _seedVersion2Store(db, version2, bound: bound);
+          final direct = await inspectStoreOwnership(
+            db,
+            inspectDeviceOwner: inspect,
+          );
+          final record = bound
+              ? (direct as StoreOwnershipOwned).record
+              : (direct as StoreOwnershipLegacyAdoptable).record;
+          expect(record.userId, _userA);
+          expect(record.deviceId, _deviceA1);
+          await db.close();
+
+          final runtime = env.createRuntime(inspector: inspect);
+          final ready =
+              await runtime.inspectAndOpenForBootstrap()
+                  as BootstrapStorageReady;
+          expect(ready.retiredAmbiguousStore, isFalse);
+          expect(ready.owner?.userId, _userA);
+          expect(ready.owner?.deviceId, _deviceA1);
+          final session = await ready.database
+              .select(ready.database.accountSessions)
+              .getSingle();
+          expect(utf8.decode(session.userIdCiphertext), _userA);
+          expect(utf8.decode(session.deviceIdCiphertext!), _deviceA1);
+          final stored =
+              await (ready.database.select(ready.database.secureSecrets)..where(
+                    (s) => s.secretId.equals('current-device-key-state-v1'),
+                  ))
+                  .getSingle();
+          expect(stored.wrappedCiphertextOrOpaqueHandle, version2);
+          expect(stored.stateRevision, 2);
+          expect(
+            (await ready.database.select(ready.database.messages).getSingle())
+                .messageId,
+            'preserved',
+          );
+          await runtime.close();
+          final adapter = ProtectedStorageBootstrapAdapter(
+            env.createRuntime(inspector: inspect),
+          );
+          final state =
+              (await adapter.discoverLocalState() as LocalStateDiscovered)
+                  .localState;
+          expect(state.session, LocalSessionState.valid);
+          expect(state.identity, LocalIdentityState.usable);
+          expect(env.storage.destroys, 0);
+          expect(env.cleanup.erases, 0);
+        },
+      );
+    }
+
+    test(
+      'unavailable and interrupted validation preserve the store for retry',
+      () async {
+        final env = await _createDiskEnv(
+          serverOrigin: Uri.parse('https://chat.example.test'),
+        );
+        addTearDown(env.dispose);
+        final db = LocalDatabase(NativeDatabase(env.dbFile));
+        await _seedVersion2Store(db, version2);
+        await db.close();
+        var attempt = 0;
+        final runtime = env.createRuntime(
+          inspector: (bytes) async {
+            attempt++;
+            if (attempt == 1) return const DeviceOwnerUnavailable();
+            if (attempt == 2) throw StateError('interrupted');
+            return inspect(bytes);
+          },
+        );
+        expect(
+          await runtime.inspectAndOpenForBootstrap(),
+          isA<BootstrapStorageUnavailable>(),
+        );
+        expect(runtime.openedDatabase, isNull);
+        expect(
+          await runtime.prepareForSession(
+            userId: _userA,
+            deviceId: _deviceA1,
+            isRegisterScope: false,
+            replacedKnownDevice: false,
+          ),
+          isA<FailureResult<LocalDatabase>>().having(
+            (r) => r.failure,
+            'failure',
+            isA<StorageFailure>(),
+          ),
+        );
+        expect(runtime.openedDatabase, isNull);
+        final restored =
+            await runtime.inspectAndOpenForBootstrap() as BootstrapStorageReady;
+        expect(restored.owner?.userId, _userA);
+        expect(
+          (await restored.database
+                  .select(restored.database.messages)
+                  .getSingle())
+              .messageId,
+          'preserved',
+        );
+        expect(env.storage.destroys, 0);
+        expect(env.cleanup.erases, 0);
+      },
+    );
+
+    test(
+      'revoked bootstrap discards an invalid verdict from the old generation',
+      () async {
+        final env = await _createDiskEnv(
+          serverOrigin: Uri.parse('https://chat.example.test'),
+        );
+        addTearDown(env.dispose);
+        final db = LocalDatabase(NativeDatabase(env.dbFile));
+        await _seedVersion2Store(db, version2);
+        await db.close();
+        final entered = Completer<void>();
+        final verdict = Completer<DeviceOwnerInspection>();
+        final runtime = env.createRuntime(
+          inspector: (_) {
+            entered.complete();
+            return verdict.future;
+          },
+        );
+        final opening = runtime.inspectAndOpenForBootstrap();
+        await entered.future;
+        final closing = runtime.close();
+        verdict.complete(const InvalidDeviceState());
+        expect(await opening, isA<BootstrapStorageUnavailable>());
+        await closing;
+        expect(runtime.openedDatabase, isNull);
+        final retry =
+            await env
+                    .createRuntime(inspector: inspect)
+                    .inspectAndOpenForBootstrap()
+                as BootstrapStorageReady;
+        expect(retry.owner?.userId, _userA);
+        expect(env.storage.destroys, 0);
+        expect(env.cleanup.erases, 0);
+      },
+    );
+
+    for (final scenario in [
+      'foreign owner',
+      'zero owner',
+      'truncated',
+      'tampered',
+      'wrong version',
+      'unknown version',
+      'v1 magic at version 2',
+      'unknown magic',
+      'oversized',
+    ]) {
+      test('invalid device state retires the store ($scenario)', () async {
+        final env = await _createDiskEnv(
+          serverOrigin: Uri.parse('https://chat.example.test'),
+        );
+        addTearDown(env.dispose);
+        final db = LocalDatabase(NativeDatabase(env.dbFile));
+        await _seedVersion2Store(db, version2);
+        final bytes = switch (scenario) {
+          'v1 magic at version 2' => Uint8List.fromList(
+            ascii.encode('CPDVV001'),
+          ),
+          'truncated' => version2.sublist(0, version2.length - 1),
+          'tampered' => Uint8List.fromList(version2)..last ^= 1,
+          'unknown magic' => Uint8List.fromList(version2)..first = 0,
+          'oversized' => Uint8List(1048577)..setAll(0, version2),
+          _ => version2,
+        };
+        await (db.update(db.secureSecrets)
+              ..where((s) => s.secretId.equals('current-device-key-state-v1')))
+            .write(
+              SecureSecretsCompanion(
+                wrappedCiphertextOrOpaqueHandle: Value(bytes),
+                formatVersion: Value(switch (scenario) {
+                  'wrong version' => 1,
+                  'unknown version' => 3,
+                  _ => 2,
+                }),
+              ),
+            );
+        var calls = 0;
+        Future<DeviceOwnerInspection> inspectCase(Uint8List state) async {
+          calls++;
+          if (scenario == 'foreign owner') {
+            return ValidDeviceOwner(_uuidBytes(_userB));
+          }
+          if (scenario == 'zero owner') return ValidDeviceOwner(Uint8List(16));
+          return inspect(state);
+        }
+
+        expect(
+          await inspectStoreOwnership(db, inspectDeviceOwner: inspectCase),
+          isA<StoreOwnershipAmbiguous>(),
+        );
+        await db.close();
+        final ready =
+            await env
+                    .createRuntime(inspector: inspectCase)
+                    .inspectAndOpenForBootstrap()
+                as BootstrapStorageReady;
+        expect(ready.retiredAmbiguousStore, isTrue);
+        expect(ready.owner, isNull);
+        expect(
+          await ready.database.select(ready.database.messages).get(),
+          isEmpty,
+        );
+        expect(
+          calls,
+          [
+                'foreign owner',
+                'zero owner',
+                'truncated',
+                'tampered',
+              ].contains(scenario)
+              ? 2
+              : 0,
+        );
+        expect(env.storage.destroys, 1);
+        expect(env.cleanup.erases, 1);
+      });
+    }
+
     test(
       'same-owner restore after token expiration preserves identity and history',
       () async {
@@ -1029,12 +1270,73 @@ Future<void> _writeUnboundMessage(
       );
 }
 
-Uint8List _buildIdentityPackageBytes(String uuid) {
-  final hex = uuid.replaceAll('-', '');
-  final userBytes = Uint8List(16);
-  for (var i = 0; i < 16; i += 1) {
-    userBytes[i] = int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16);
+Future<void> _seedVersion2Store(
+  LocalDatabase db,
+  Uint8List nextState, {
+  bool bound = true,
+}) async {
+  await _writeUnboundSession(db, userId: _userA, deviceId: _deviceA1);
+  await _writeUnboundIdentitySecret(db, userId: _userA);
+  await _writeUnboundLegacyAccountIdentity(db);
+  await _writeUnboundMessage(db, 'chat', 'preserved');
+  if (bound) {
+    await writeStoreOwnership(
+      db,
+      const StoreOwnershipRecord(
+        userId: _userA,
+        deviceId: _deviceA1,
+        serverOrigin: 'https://chat.example.test',
+      ),
+    );
   }
+  await db.ensureUserAnchor(_userA);
+  await db
+      .into(db.devices)
+      .insert(
+        DevicesCompanion.insert(
+          userId: _userA,
+          deviceId: _deviceA1,
+          publicBundle: Uint8List(1),
+          revocationState: 0,
+          bundleVersion: const Value(1),
+        ),
+      );
+  await db
+      .into(db.secureSecrets)
+      .insert(
+        SecureSecretsCompanion.insert(
+          secretId: 'current-device-key-state-v1',
+          kind: 0,
+          wrappedCiphertextOrOpaqueHandle: Uint8List.fromList(
+            ascii.encode('CPDVV001'),
+          ),
+          formatVersion: 1,
+        ),
+      );
+  expect(
+    await DriftPrekeyMaintenanceStore(db).persistNativeSummary(
+      deviceId: _deviceA1,
+      expectedStateRevision: 1,
+      nextDeviceState: nextState,
+      stateChanged: true,
+      bundleVersion: 1,
+      currentSignedPrekeyCreatedUnixDay: 123,
+      erasedSignedPrekeys: const [],
+    ),
+    isA<Success<void>>(),
+  );
+}
+
+Uint8List _uuidBytes(String uuid) {
+  final hex = uuid.replaceAll('-', '');
+  return Uint8List.fromList([
+    for (var i = 0; i < 32; i += 2)
+      int.parse(hex.substring(i, i + 2), radix: 16),
+  ]);
+}
+
+Uint8List _buildIdentityPackageBytes(String uuid) {
+  final userBytes = _uuidBytes(uuid);
   final builder = BytesBuilder()
     ..add(utf8.encode('CPIDV001'))
     ..addByte(0) // flags: no recovery or backup payload
@@ -1074,9 +1376,13 @@ final class _DiskEnv {
   late final _FileWipeJournal wipeJournal = _FileWipeJournal(wipeFile);
   final List<SecureLocalStorageRuntime> _runtimes = [];
 
-  SecureLocalStorageRuntime createRuntime({Uri? serverOrigin}) {
+  SecureLocalStorageRuntime createRuntime({
+    Uri? serverOrigin,
+    DeviceOwnerInspector? inspector,
+  }) {
     final runtime = SecureLocalStorageRuntime(
       protectedStorage: storage,
+      inspectDeviceOwner: inspector,
       cleanup: cleanup,
       wipeJournal: wipeJournal,
       serverOrigin: serverOrigin ?? this.serverOrigin,
