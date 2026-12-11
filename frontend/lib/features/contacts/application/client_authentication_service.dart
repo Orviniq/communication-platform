@@ -235,6 +235,9 @@ final class ClientAuthenticationService
         ? await _readIdentity(userId, previous)
         : _batchedIdentity(batched);
     if (identityRead case FailureResult(failure: final failure)) {
+      if (_isTemporaryIdentityReadFailure(failure)) {
+        return Result.failure(failure);
+      }
       await _persistBlocked(
         previous,
         userId,
@@ -1309,6 +1312,24 @@ final class ClientAuthenticationService
       SecurityFailure(SecurityFailureKind.unauthenticatedInput),
     );
   }
+
+  /// A temporary read failure leaves the last verified state and its tags in
+  /// place (CLIENT_CONTACTS_AND_TRUST.md §5.12). The caller still sees the failure.
+  static bool _isTemporaryIdentityReadFailure(Failure failure) =>
+      switch (failure) {
+        TransportFailure(
+          kind: TransportFailureKind.offline ||
+              TransportFailureKind.timeout ||
+              TransportFailureKind.connectionRejected,
+        ) ||
+        BackendFailure(
+          code: BackendFailureCode.throttled ||
+              BackendFailureCode.unavailable ||
+              BackendFailureCode.storageFull ||
+              BackendFailureCode.serverError,
+        ) => true,
+        _ => false,
+      };
 
   /// Whether this record names an answer this client read and refused.
   static bool _isBlocked(ContactTrustState? state) => switch (state) {
