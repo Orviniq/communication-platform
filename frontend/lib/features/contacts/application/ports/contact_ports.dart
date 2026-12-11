@@ -219,6 +219,33 @@ abstract interface class ContactLocalPort implements Port {
   Future<void> clearVerificationClaimReplyRequested({
     required String peerUserId,
     required Uint8List rawNoticeBytes,
+    String? subjectUserId,
+  });
+
+  Future<Result<PendingInitialVerificationNotice?>>
+  writeVerifiedTrustWithInitialNotice({
+    required ContactTrustRecord trust,
+    String? operationId,
+    String? eventId,
+  });
+
+  Future<PendingInitialVerificationNotice?>
+  readPendingInitialVerificationNotice(String peerUserId);
+
+  Future<List<PendingInitialVerificationNotice>>
+  readAllPendingInitialVerificationNotices();
+
+  Future<Result<void>> updatePendingInitialVerificationNoticeOperation({
+    required String peerUserId,
+    required String operationId,
+    required String eventId,
+    required Uint8List confirmedMasterPublic,
+  });
+
+  Future<void> clearPendingInitialVerificationNotice({
+    required String peerUserId,
+    String? operationId,
+    Uint8List? confirmedMasterPublic,
   });
 
   Future<List<ContactTrustRecord>> readAllTrustRecords();
@@ -262,11 +289,19 @@ abstract interface class PeerAuthenticationService implements Port {
   Future<Result<SafetyFingerprint>> safetyFingerprint(String userId);
 }
 
+/// Outcome of preparing a verification notice batch through
+/// [VerificationNoticeDispatchPort].
+final class VerificationNoticeDispatchResult {
+  const VerificationNoticeDispatchResult({required this.hasPeerTarget});
+
+  final bool hasPeerTarget;
+}
+
 /// Dispatches an encoded `CPCTV001` kind-3 verification notice to the peer's
 /// live devices and optionally this account's own other live devices in one
 /// outbox batch (§5.3, §5.7).
 abstract interface class VerificationNoticeDispatchPort implements Port {
-  Future<Result<void>> sendNotice({
+  Future<Result<VerificationNoticeDispatchResult>> sendNotice({
     required String operationId,
     required String eventId,
     required String peerUserId,

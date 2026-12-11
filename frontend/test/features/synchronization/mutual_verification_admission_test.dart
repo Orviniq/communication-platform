@@ -941,6 +941,231 @@ void main() {
         expect(row.status, MessageTransportState.permanentlyFailed.index);
       },
     );
+
+    test(
+      'initial-send recovery after interrupted confirmOutOfBand reaches MUTUAL on both sides without manual action',
+      () async {
+        // Peer B requests a reply before Peer A confirms.
+        final peerNotice = await encodeKind3Notice(
+          signerId: peerUserId,
+          signerSigning: peerSigning,
+          subjectId: localUserId,
+          subjectMaster: ownMaster,
+          replyRequested: true,
+        );
+        final peerSessionId = _fill(0x55, 16);
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(70)),
+            sequence: nextSequence++,
+            exactCiphertext: FakeRatchetCrypto.initialEnvelope(
+              senderUserId: peerUserId,
+              senderDeviceId: peerDeviceId,
+              senderIdentityPublic: _fill(0x25, 64),
+              recipientDeviceId: localDeviceId,
+              sessionId: peerSessionId,
+              inner: peerNotice,
+            ),
+          ),
+        );
+        await engine.synchronize();
+        expect(
+          (await contacts.readVerificationClaim(peerUserId))?.replyRequested,
+          isTrue,
+        );
+
+        // Interrupt dispatch after the trust write (batched peer read fails during fanout).
+        remote.failBatchedPeerStates = true;
+        final confirmed = await authService.confirmOutOfBand(
+          userId: peerUserId,
+          exactMasterPublic: peerMaster,
+        );
+        expect(confirmed, isA<Success<ContactTrustRecord>>());
+        expect(
+          await contacts.readDirectConversationTrustState(peerUserId),
+          DirectConversationTrustState.mutual,
+        );
+        expect(
+          (await contacts.readVerificationClaim(peerUserId))!.replyRequested,
+          isTrue,
+        );
+        expect(
+          await contacts.readPendingInitialVerificationNotice(peerUserId),
+          isNotNull,
+        );
+        expect(syncRemote.sentBatches, isEmpty);
+
+        // Restore dispatch and run eligible sync work without another manual action.
+        remote.failBatchedPeerStates = false;
+        await engine.synchronize();
+
+        expect(syncRemote.sentBatches, hasLength(1));
+        expect(
+          syncRemote.sentBatches.single.targets.map((t) => t.recipientDeviceId),
+          unorderedEquals([
+            peerDeviceId,
+            secondPeerDeviceId,
+            secondLocalDeviceId,
+          ]),
+        );
+        expect(
+          (await contacts.readVerificationClaim(peerUserId))!.replyRequested,
+          isFalse,
+        );
+        expect(
+          await contacts.readPendingInitialVerificationNotice(peerUserId),
+          isNull,
+        );
+        expect(
+          (await contacts.readPeerNoticeState(
+            peerUserId,
+          ))?.lastDailyNoticeUtcDay,
+          isNull,
+        );
+
+        // Verify Peer B receives A's notice with replyRequested=false and reaches MUTUAL.
+        final peerCopy = syncRemote.sentBatches.single.targets.firstWhere(
+          (t) => t.recipientDeviceId == peerDeviceId,
+        );
+        final probeForPeer =
+            (await crypto.probeInitial(
+                      deviceState: Uint8List(32),
+                      unixDay: 1,
+                      recipientDeviceId: protocolUuidBytes(peerDeviceId),
+                      envelope: peerCopy.exactCiphertext,
+                    )
+                    as Success<PairwiseInitialSenderProjection>)
+                .value;
+        final acceptedByPeer =
+            (await crypto.acceptVerifiedInitial(
+                      deviceState: Uint8List(32),
+                      unixDay: 1,
+                      recipientDeviceId: protocolUuidBytes(peerDeviceId),
+                      envelope: peerCopy.exactCiphertext,
+                      probe: probeForPeer,
+                      authenticatedSenderDevice: remote
+                          .devicesByUser[localUserId]!
+                          .firstWhere((d) => d.deviceId == localDeviceId),
+                      otherSessionsSkippedKeys: 0,
+                    )
+                    as Success<AcceptedPairwiseInitial>)
+                .value;
+        final decodedForPeer =
+            (await controlCrypto.decodeContactControl(
+                          acceptedByPeer.openedPayload,
+                        )
+                        as Success<ContactControlPayload>)
+                    .value
+                as MasterVerificationNoticeRecord;
+        expect(decodedForPeer.replyRequested, isFalse);
+        expect(protocolUuidString(decodedForPeer.signerUserId), localUserId);
+        expect(protocolUuidString(decodedForPeer.subjectUserId), peerUserId);
+        expect(decodedForPeer.subjectMasterPublic, orderedEquals(peerMaster));
+
+        final peerSideTrust = ContactTrustRecord(
+          userId: localUserId,
+          state: ContactTrustState.verified,
+          identity: remote.identities[localUserId]!,
+          confirmedMasterPublic: ownMaster,
+        );
+        final peerSideClaim = PeerVerificationClaim(
+          peerUserId: localUserId,
+          signerUserId: localUserId,
+          subjectUserId: peerUserId,
+          subjectMasterPublic: peerMaster,
+          signature: decodedForPeer.signature,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(decodedForPeer),
+          replyRequested: decodedForPeer.replyRequested,
+          receivedAtMs: clock.now().millisecondsSinceEpoch,
+        );
+        expect(
+          evaluateDirectConversationTrustState(
+            isBlocked: false,
+            trust: peerSideTrust,
+            claim: peerSideClaim,
+            ownMasterPublic: peerMaster,
+            ownUserId: peerUserId,
+            claimSignatureValid: true,
+            nowMs: clock.now().millisecondsSinceEpoch,
+          ),
+          DirectConversationTrustState.mutual,
+        );
+      },
+    );
+
+    test(
+      'peer-only reply recovery retries after interrupted dispatch without duplicating on subsequent sync',
+      () async {
+        // Peer A confirms first and initial batch settles cleanly -> AWAITING_PEER.
+        expect(
+          await authService.confirmOutOfBand(
+            userId: peerUserId,
+            exactMasterPublic: peerMaster,
+          ),
+          isA<Success<ContactTrustRecord>>(),
+        );
+        await engine.synchronize();
+        expect(syncRemote.sentBatches, hasLength(1));
+
+        // Peer B verifies A and sends a notice requesting a reply while A's reply dispatch fails.
+        final peerNotice = await encodeKind3Notice(
+          signerId: peerUserId,
+          signerSigning: peerSigning,
+          subjectId: localUserId,
+          subjectMaster: ownMaster,
+          replyRequested: true,
+        );
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(71)),
+            sequence: nextSequence++,
+            exactCiphertext: FakeRatchetCrypto.initialEnvelope(
+              senderUserId: peerUserId,
+              senderDeviceId: peerDeviceId,
+              senderIdentityPublic: _fill(0x25, 64),
+              recipientDeviceId: localDeviceId,
+              sessionId: _fill(0x56, 16),
+              inner: peerNotice,
+            ),
+          ),
+        );
+        remote.failBatchedPeerStates = true;
+        await engine.synchronize();
+
+        expect(
+          await contacts.readDirectConversationTrustState(peerUserId),
+          DirectConversationTrustState.mutual,
+        );
+        expect(
+          (await contacts.readVerificationClaim(peerUserId))!.replyRequested,
+          isTrue,
+        );
+        expect(syncRemote.sentBatches, hasLength(1));
+
+        // Restore dispatch and run sync -> peer-only reply sends once and clears replyRequested.
+        remote.failBatchedPeerStates = false;
+        await engine.synchronize();
+        expect(syncRemote.sentBatches, hasLength(2));
+        expect(
+          syncRemote.sentBatches.last.targets.map((t) => t.recipientDeviceId),
+          unorderedEquals([peerDeviceId, secondPeerDeviceId]),
+        );
+        expect(
+          (await contacts.readVerificationClaim(peerUserId))!.replyRequested,
+          isFalse,
+        );
+        expect(
+          (await contacts.readPeerNoticeState(
+            peerUserId,
+          ))?.lastDailyNoticeUtcDay,
+          MutualVerificationPolicy.utcDayOf(clock.now()),
+        );
+
+        // Subsequent sync sends nothing else.
+        await engine.synchronize();
+        expect(syncRemote.sentBatches, hasLength(2));
+      },
+    );
   });
 }
 
@@ -1326,6 +1551,7 @@ final class _PeerRemote implements PeerIdentityRemotePort {
 
   final Map<String, PeerIdentityPublic> identities;
   final Map<String, List<PeerPublicDevice>> devicesByUser;
+  var failBatchedPeerStates = false;
 
   @override
   Future<Result<PeerIdentityRefresh>> fetchIdentity({
@@ -1369,16 +1595,18 @@ final class _PeerRemote implements PeerIdentityRemotePort {
   @override
   Future<Result<Map<String, PeerStateRead>>> fetchPeerStates(
     List<PeerStateQuery> peers,
-  ) async => Result.success({
-    for (final q in peers)
-      q.userId: PeerStateUpdated(
-        identity: identities[q.userId],
-        identityEtag: '"id-1"',
-        devices: devicesByUser[q.userId]!,
-        logHeadSequence: 0,
-        etag: '"state-1"',
-      ),
-  });
+  ) async => failBatchedPeerStates
+      ? const Result.failure(TransportFailure(TransportFailureKind.offline))
+      : Result.success({
+          for (final q in peers)
+            q.userId: PeerStateUpdated(
+              identity: identities[q.userId],
+              identityEtag: '"id-1"',
+              devices: devicesByUser[q.userId]!,
+              logHeadSequence: 0,
+              etag: '"state-1"',
+            ),
+        });
 
   @override
   Future<Result<List<ClaimedPrekeyBundle>>> claimPrekeyBundles({

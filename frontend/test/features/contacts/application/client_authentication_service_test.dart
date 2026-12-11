@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -534,6 +535,500 @@ void main() {
         );
         expect(repeatRun, isTrue);
         expect(harness.dispatches.sent, hasLength(3));
+      },
+    );
+
+    test(
+      'confirmOutOfBand preserves replyRequested and daily notice state on dispatch failure, then initial-batch retry satisfies claim without second reply or quota charge',
+      () async {
+        final harness = _Harness();
+        final ownMaster = Uint8List.fromList(
+          IdentityKeyPackage.fromNative(_identityPackage()).masterPub,
+        );
+        final claimSig = _bytes(64, 9);
+        harness.local.claims[_peerUserId] = PeerVerificationClaim(
+          subjectUserId: _localUserId,
+          peerUserId: _peerUserId,
+          signerUserId: _peerUserId,
+          subjectMasterPublic: ownMaster,
+          signature: claimSig,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_peerUserId),
+              subjectUserId: protocolUuidBytes(_localUserId),
+              subjectMasterPublic: ownMaster,
+              signature: claimSig,
+              replyRequested: true,
+            ),
+          ),
+          replyRequested: true,
+          receivedAtMs: 1000,
+          fromSnapshot: false,
+        );
+        harness.local.noticeStates[_peerUserId] = const PeerNoticeState(
+          peerUserId: _peerUserId,
+          protocolNoticeVersion: 1,
+        );
+        harness.dispatches.nextResults.add(
+          const Result.failure(TransportFailure(TransportFailureKind.offline)),
+        );
+
+        final result = await harness.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: harness.remote.identity.masterPublic,
+        );
+        expect(result, isA<Success<ContactTrustRecord>>());
+        expect(harness.local.trust?.state, ContactTrustState.verified);
+        expect(harness.local.claims[_peerUserId]!.replyRequested, isTrue);
+        expect(
+          harness.local.noticeStates[_peerUserId]?.lastDailyNoticeUtcDay,
+          isNull,
+        );
+        expect(
+          harness.local.noticeStates[_peerUserId]?.protocolNoticeVersion,
+          1,
+        );
+        final obligation = await harness.local
+            .readPendingInitialVerificationNotice(_peerUserId);
+        expect(obligation, isNotNull);
+        expect(obligation!.replyRequested, isFalse);
+        expect(obligation.operationId, isNotNull);
+
+        // Retry via post-inbox work sends the initial batch (peer + own devices),
+        // satisfies the captured claim, spends zero daily quota, and triggers no second reply.
+        final recovered = await harness.service.processPostInboxNotices(
+          queueGapPending: false,
+        );
+        expect(recovered, isTrue);
+        expect(harness.dispatches.sent, hasLength(1));
+        expect(harness.dispatches.sent.single.includeOwnDevices, isTrue);
+        expect(harness.dispatches.sent.single.record.replyRequested, isFalse);
+        expect(
+          harness.dispatches.sent.single.operationId,
+          obligation.operationId,
+        );
+        expect(harness.local.claims[_peerUserId]!.replyRequested, isFalse);
+        expect(
+          harness.local.noticeStates[_peerUserId]?.lastDailyNoticeUtcDay,
+          isNull,
+        );
+        expect(
+          await harness.local.readPendingInitialVerificationNotice(_peerUserId),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'independent pending reply shares UTC-day quota with manual sends, failed manual send preserves quota, and concurrent manual vs post-inbox work produces at most one send',
+      () async {
+        final harness = _Harness();
+        await harness.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: harness.remote.identity.masterPublic,
+        );
+        expect(harness.dispatches.sent, hasLength(1));
+        expect(
+          await harness.local.readPendingInitialVerificationNotice(_peerUserId),
+          isNull,
+        );
+
+        final ownMaster = Uint8List.fromList(
+          IdentityKeyPackage.fromNative(_identityPackage()).masterPub,
+        );
+        final sig1 = _bytes(64, 15);
+        harness.local.claims[_peerUserId] = PeerVerificationClaim(
+          subjectUserId: _localUserId,
+          peerUserId: _peerUserId,
+          signerUserId: _peerUserId,
+          subjectMasterPublic: ownMaster,
+          signature: sig1,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_peerUserId),
+              subjectUserId: protocolUuidBytes(_localUserId),
+              subjectMasterPublic: ownMaster,
+              signature: sig1,
+              replyRequested: true,
+            ),
+          ),
+          replyRequested: true,
+          receivedAtMs: 1000,
+          fromSnapshot: false,
+        );
+
+        // Independent reply succeeds and blocks manual send on the same UTC day.
+        expect(
+          await harness.service.processPostInboxNotices(queueGapPending: false),
+          isTrue,
+        );
+        expect(harness.dispatches.sent, hasLength(2));
+        expect(harness.local.claims[_peerUserId]!.replyRequested, isFalse);
+        final blockedManual = await harness.service
+            .sendManualVerificationNotice(_peerUserId);
+        expect(
+          (blockedManual as FailureResult<void>).failure,
+          const SecurityFailure(SecurityFailureKind.policyBlocked),
+        );
+        expect(harness.dispatches.sent, hasLength(2));
+
+        // Next UTC day: failed manual send leaves quota available for retry.
+        harness.clock.current = DateTime.utc(2026, 6, 2, 1);
+        harness.dispatches.nextResults.add(
+          const Result.failure(TransportFailure(TransportFailureKind.offline)),
+        );
+        final failedManual = await harness.service.sendManualVerificationNotice(
+          _peerUserId,
+        );
+        expect(failedManual, isA<FailureResult<void>>());
+        expect(
+          harness.local.noticeStates[_peerUserId]?.lastDailyNoticeUtcDay,
+          isNot(MutualVerificationPolicy.utcDayOf(harness.clock.current)),
+        );
+
+        final retriedManual = await harness.service
+            .sendManualVerificationNotice(_peerUserId);
+        expect(retriedManual, isA<Success<void>>());
+        expect(harness.dispatches.sent, hasLength(3));
+
+        // Next UTC day: race manual send against post-inbox reply work.
+        harness.clock.current = DateTime.utc(2026, 6, 3, 1);
+        final sig2 = _bytes(64, 16);
+        harness.local.claims[_peerUserId] = PeerVerificationClaim(
+          subjectUserId: _localUserId,
+          peerUserId: _peerUserId,
+          signerUserId: _peerUserId,
+          subjectMasterPublic: ownMaster,
+          signature: sig2,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_peerUserId),
+              subjectUserId: protocolUuidBytes(_localUserId),
+              subjectMasterPublic: ownMaster,
+              signature: sig2,
+              replyRequested: true,
+            ),
+          ),
+          replyRequested: true,
+          receivedAtMs: 2000,
+          fromSnapshot: false,
+        );
+        final sendStarted = Completer<void>();
+        final allowSendFinish = Completer<void>();
+        harness.dispatches.onSend = (_) async {
+          if (!sendStarted.isCompleted) {
+            sendStarted.complete();
+          }
+          await allowSendFinish.future;
+          return const Result.success(
+            VerificationNoticeDispatchResult(hasPeerTarget: true),
+          );
+        };
+        final manualFuture = harness.service.sendManualVerificationNotice(
+          _peerUserId,
+        );
+        await sendStarted.future;
+        final postInboxFuture = harness.service.processPostInboxNotices(
+          queueGapPending: true,
+        );
+        allowSendFinish.complete();
+        await Future.wait([manualFuture, postInboxFuture]);
+        expect(harness.dispatches.sent, hasLength(4));
+      },
+    );
+
+    test(
+      'thrown dispatch, missing capability, replaced claim during dispatch, and zero peer targets preserve local trust and claims',
+      () async {
+        // 1. Thrown dispatch retains obligation and claim, trust stays verified.
+        final thrownHarness = _Harness();
+        final ownMaster = Uint8List.fromList(
+          IdentityKeyPackage.fromNative(_identityPackage()).masterPub,
+        );
+        final claimSig1 = _bytes(64, 21);
+        thrownHarness.local.claims[_peerUserId] = PeerVerificationClaim(
+          subjectUserId: _localUserId,
+          peerUserId: _peerUserId,
+          signerUserId: _peerUserId,
+          subjectMasterPublic: ownMaster,
+          signature: claimSig1,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_peerUserId),
+              subjectUserId: protocolUuidBytes(_localUserId),
+              subjectMasterPublic: ownMaster,
+              signature: claimSig1,
+              replyRequested: true,
+            ),
+          ),
+          replyRequested: true,
+          receivedAtMs: 1000,
+          fromSnapshot: false,
+        );
+        thrownHarness.dispatches.onSend = (_) => throw StateError('boom');
+        final thrownResult = await thrownHarness.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: thrownHarness.remote.identity.masterPublic,
+        );
+        expect(thrownResult, isA<Success<ContactTrustRecord>>());
+        expect(thrownHarness.local.trust?.state, ContactTrustState.verified);
+        expect(thrownHarness.local.claims[_peerUserId]!.replyRequested, isTrue);
+        expect(
+          await thrownHarness.local.readPendingInitialVerificationNotice(
+            _peerUserId,
+          ),
+          isNotNull,
+        );
+
+        // 2. Missing capability retains obligation and claim, trust stays verified.
+        final noCapLocal = _Local();
+        noCapLocal.claims[_peerUserId] =
+            thrownHarness.local.claims[_peerUserId]!;
+        final noCapService = ClientAuthenticationService(
+          remote: _Remote(),
+          local: noCapLocal,
+          crypto: _Crypto(),
+          clock: _MutableClock(DateTime.utc(2026, 6, 1, 12)),
+        );
+        final noCapResult = await noCapService.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: _identity().masterPublic,
+        );
+        expect(noCapResult, isA<Success<ContactTrustRecord>>());
+        expect(noCapLocal.trust?.state, ContactTrustState.verified);
+        expect(noCapLocal.claims[_peerUserId]!.replyRequested, isTrue);
+        expect(
+          await noCapLocal.readPendingInitialVerificationNotice(_peerUserId),
+          isNotNull,
+        );
+
+        // 3. Replaced claim during dispatch preserves the newer claim's replyRequested.
+        final replacedHarness = _Harness();
+        replacedHarness.local.claims[_peerUserId] =
+            thrownHarness.local.claims[_peerUserId]!;
+        final newerSig = _bytes(64, 22);
+        replacedHarness.dispatches.onSend = (_) async {
+          replacedHarness.local.claims[_peerUserId] = PeerVerificationClaim(
+            subjectUserId: _localUserId,
+            peerUserId: _peerUserId,
+            signerUserId: _peerUserId,
+            subjectMasterPublic: ownMaster,
+            signature: newerSig,
+            rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+              MasterVerificationNoticeRecord(
+                signerUserId: protocolUuidBytes(_peerUserId),
+                subjectUserId: protocolUuidBytes(_localUserId),
+                subjectMasterPublic: ownMaster,
+                signature: newerSig,
+                replyRequested: true,
+              ),
+            ),
+            replyRequested: true,
+            receivedAtMs: 2000,
+            fromSnapshot: false,
+          );
+          return const Result.success(
+            VerificationNoticeDispatchResult(hasPeerTarget: true),
+          );
+        };
+        final replacedResult = await replacedHarness.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: replacedHarness.remote.identity.masterPublic,
+        );
+        expect(replacedResult, isA<Success<ContactTrustRecord>>());
+        expect(
+          replacedHarness.local.claims[_peerUserId]!.signature,
+          orderedEquals(newerSig),
+        );
+        expect(
+          replacedHarness.local.claims[_peerUserId]!.replyRequested,
+          isTrue,
+        );
+
+        // 4. Operation with zero peer targets retires obligation without acknowledging peer claim or spending quota.
+        final noPeerTargetHarness = _Harness();
+        noPeerTargetHarness.local.claims[_peerUserId] =
+            thrownHarness.local.claims[_peerUserId]!;
+        noPeerTargetHarness.dispatches.nextResults.add(
+          const Result.success(
+            VerificationNoticeDispatchResult(hasPeerTarget: false),
+          ),
+        );
+        final noTargetResult = await noPeerTargetHarness.service
+            .confirmOutOfBand(
+              userId: _peerUserId,
+              exactMasterPublic:
+                  noPeerTargetHarness.remote.identity.masterPublic,
+            );
+        expect(noTargetResult, isA<Success<ContactTrustRecord>>());
+        expect(
+          noPeerTargetHarness.local.claims[_peerUserId]!.replyRequested,
+          isTrue,
+        );
+        expect(
+          await noPeerTargetHarness.local.readPendingInitialVerificationNotice(
+            _peerUserId,
+          ),
+          isNull,
+        );
+        noPeerTargetHarness.dispatches.nextResults.add(
+          const Result.success(
+            VerificationNoticeDispatchResult(hasPeerTarget: false),
+          ),
+        );
+        await noPeerTargetHarness.service.sendManualVerificationNotice(
+          _peerUserId,
+        );
+        expect(
+          noPeerTargetHarness
+              .local
+              .noticeStates[_peerUserId]
+              ?.lastDailyNoticeUtcDay,
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'spent UTC-day quota defers new reply_requested claim until next UTC day',
+      () async {
+        final harness = _Harness();
+        await harness.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: harness.remote.identity.masterPublic,
+        );
+        expect(
+          await harness.service.sendManualVerificationNotice(_peerUserId),
+          isA<Success<void>>(),
+        );
+        expect(harness.dispatches.sent, hasLength(2));
+
+        final ownMaster = Uint8List.fromList(
+          IdentityKeyPackage.fromNative(_identityPackage()).masterPub,
+        );
+        final claimSig = _bytes(64, 31);
+        harness.local.claims[_peerUserId] = PeerVerificationClaim(
+          subjectUserId: _localUserId,
+          peerUserId: _peerUserId,
+          signerUserId: _peerUserId,
+          subjectMasterPublic: ownMaster,
+          signature: claimSig,
+          rawNoticeBytes: encodeKind3VerificationNoticeBytes(
+            MasterVerificationNoticeRecord(
+              signerUserId: protocolUuidBytes(_peerUserId),
+              subjectUserId: protocolUuidBytes(_localUserId),
+              subjectMasterPublic: ownMaster,
+              signature: claimSig,
+              replyRequested: true,
+            ),
+          ),
+          replyRequested: true,
+          receivedAtMs: 1000,
+          fromSnapshot: false,
+        );
+
+        // Same UTC day: quota spent -> claim stays replyRequested: true and nothing is sent.
+        expect(
+          await harness.service.processPostInboxNotices(queueGapPending: false),
+          isTrue,
+        );
+        expect(harness.dispatches.sent, hasLength(2));
+        expect(harness.local.claims[_peerUserId]!.replyRequested, isTrue);
+
+        // Next UTC day: deferred reply is sent once and clears replyRequested.
+        harness.clock.current = DateTime.utc(2026, 6, 2, 0, 5);
+        expect(
+          await harness.service.processPostInboxNotices(queueGapPending: false),
+          isTrue,
+        );
+        expect(harness.dispatches.sent, hasLength(3));
+        expect(harness.dispatches.sent.last.includeOwnDevices, isFalse);
+        expect(harness.dispatches.sent.last.record.replyRequested, isFalse);
+        expect(harness.local.claims[_peerUserId]!.replyRequested, isFalse);
+      },
+    );
+
+    test(
+      'failed initial notice without claim recovers across restart, reuses stable operationId, stays outside quota, and handles retry after preparation',
+      () async {
+        final harness = _Harness();
+        harness.dispatches.nextResults.add(
+          const Result.failure(TransportFailure(TransportFailureKind.offline)),
+        );
+
+        final confirmed = await harness.service.confirmOutOfBand(
+          userId: _peerUserId,
+          exactMasterPublic: harness.remote.identity.masterPublic,
+        );
+        expect(confirmed, isA<Success<ContactTrustRecord>>());
+        final savedObligation = await harness.local
+            .readPendingInitialVerificationNotice(_peerUserId);
+        expect(savedObligation, isNotNull);
+        expect(savedObligation!.replyRequested, isTrue);
+        expect(savedObligation.operationId, isNotNull);
+
+        // Simulate restart with a new service instance sharing the protected store.
+        // First retry prepares the batch (sendNotice succeeds) but fails before clearing
+        // the obligation, then second retry reuses the exact same operationId and retires it.
+        final restartedDispatches = _NoticeDispatch(_NoticeControlCrypto());
+        final restarted = ClientAuthenticationService(
+          remote: harness.remote,
+          local: harness.local,
+          crypto: harness.crypto,
+          controlCrypto: restartedDispatches.codec,
+          applicationProtocol: _Protocol(),
+          noticeDispatch: restartedDispatches,
+          clock: harness.clock,
+        );
+        restartedDispatches.onSend = (args) {
+          restartedDispatches.onSend = null;
+          // Simulate durable preparation succeeding, followed by crash/error before clear.
+          restartedDispatches.sent.add((
+            record: restartedDispatches.codec.encoded.last,
+            includeOwnDevices: args.includeOwnDevices,
+            operationId: args.operationId,
+            eventId: args.eventId,
+          ));
+          throw StateError('crash after prepare');
+        };
+        await restarted.processPostInboxNotices(queueGapPending: false);
+        expect(restartedDispatches.sent, hasLength(1));
+        expect(
+          await harness.local.readPendingInitialVerificationNotice(_peerUserId),
+          isNotNull,
+        );
+
+        // Second retry reuses exact same operationId & eventId, includes own devices,
+        // retires obligation, and leaves daily quota unspent.
+        expect(
+          await restarted.processPostInboxNotices(queueGapPending: false),
+          isTrue,
+        );
+        expect(restartedDispatches.sent, hasLength(2));
+        expect(
+          restartedDispatches.sent[0].operationId,
+          savedObligation.operationId,
+        );
+        expect(
+          restartedDispatches.sent[1].operationId,
+          savedObligation.operationId,
+        );
+        expect(restartedDispatches.sent[1].eventId, savedObligation.eventId);
+        expect(restartedDispatches.sent[1].includeOwnDevices, isTrue);
+        expect(
+          await harness.local.readPendingInitialVerificationNotice(_peerUserId),
+          isNull,
+        );
+        expect(
+          harness.local.noticeStates[_peerUserId]?.lastDailyNoticeUtcDay,
+          isNull,
+        );
+        // Manual send on the same UTC day still succeeds because initial send is outside quota.
+        expect(
+          await restarted.sendManualVerificationNotice(_peerUserId),
+          isA<Success<void>>(),
+        );
+        expect(restartedDispatches.sent, hasLength(3));
       },
     );
 
@@ -1284,21 +1779,74 @@ final class _NoticeDispatch implements VerificationNoticeDispatchPort {
 
   final _NoticeControlCrypto codec;
   final sent =
-      <({MasterVerificationNoticeRecord record, bool includeOwnDevices})>[];
+      <
+        ({
+          MasterVerificationNoticeRecord record,
+          bool includeOwnDevices,
+          String operationId,
+          String eventId,
+        })
+      >[];
+  final nextResults = <Result<VerificationNoticeDispatchResult>>[];
+  Future<Result<VerificationNoticeDispatchResult>> Function(
+    ({
+      String operationId,
+      String eventId,
+      String peerUserId,
+      Uint8List noticeBytes,
+      bool includeOwnDevices,
+    }),
+  )?
+  onSend;
 
   @override
-  Future<Result<void>> sendNotice({
+  Future<Result<VerificationNoticeDispatchResult>> sendNotice({
     required String operationId,
     required String eventId,
     required String peerUserId,
     required Uint8List noticeBytes,
     required bool includeOwnDevices,
   }) async {
+    final callback = onSend;
+    if (callback != null) {
+      final result = await callback((
+        operationId: operationId,
+        eventId: eventId,
+        peerUserId: peerUserId,
+        noticeBytes: noticeBytes,
+        includeOwnDevices: includeOwnDevices,
+      ));
+      if (result is Success<VerificationNoticeDispatchResult>) {
+        sent.add((
+          record: codec.encoded.last,
+          includeOwnDevices: includeOwnDevices,
+          operationId: operationId,
+          eventId: eventId,
+        ));
+      }
+      return result;
+    }
+    if (nextResults.isNotEmpty) {
+      final next = nextResults.removeAt(0);
+      if (next is Success<VerificationNoticeDispatchResult>) {
+        sent.add((
+          record: codec.encoded.last,
+          includeOwnDevices: includeOwnDevices,
+          operationId: operationId,
+          eventId: eventId,
+        ));
+      }
+      return next;
+    }
     sent.add((
       record: codec.encoded.last,
       includeOwnDevices: includeOwnDevices,
+      operationId: operationId,
+      eventId: eventId,
     ));
-    return const Result.success(null);
+    return const Result.success(
+      VerificationNoticeDispatchResult(hasPeerTarget: true),
+    );
   }
 }
 
@@ -1521,6 +2069,17 @@ final class _Local implements ContactLocalPort {
   @override
   Future<Result<void>> writeTrust(ContactTrustRecord trust) async {
     trusts[trust.userId] = trust;
+    final peerId = trust.userId.toLowerCase();
+    final pending = pendingInitialNotices[peerId];
+    if (pending != null &&
+        (trust.state != ContactTrustState.verified ||
+            trust.confirmedMasterPublic == null ||
+            !_bytesEqual(
+              pending.confirmedMasterPublic,
+              trust.confirmedMasterPublic!,
+            ))) {
+      pendingInitialNotices.remove(peerId);
+    }
     return const Result.success(null);
   }
 
@@ -1568,7 +2127,8 @@ final class _Local implements ContactLocalPort {
   final blockedPeers = <String, BlockedPeerRecord>{};
   final claims = <String, PeerVerificationClaim>{};
   final carriedOver = <String, CarriedOverConfirmation>{};
-  final noticeStates = <String, int>{};
+  final noticeStates = <String, PeerNoticeState>{};
+  final pendingInitialNotices = <String, PendingInitialVerificationNotice>{};
 
   @override
   Future<BlockedPeerRecord?> readBlockedPeer(String userId) async =>
@@ -1625,10 +2185,16 @@ final class _Local implements ContactLocalPort {
   Future<void> clearVerificationClaimReplyRequested({
     required String peerUserId,
     required Uint8List rawNoticeBytes,
+    String? subjectUserId,
   }) async {
     final peerId = peerUserId.toLowerCase();
     final existing = claims[peerId];
-    if (existing == null || !existing.replyRequested) {
+    if (existing == null ||
+        !existing.replyRequested ||
+        (subjectUserId != null &&
+            existing.subjectUserId.toLowerCase() !=
+                subjectUserId.toLowerCase()) ||
+        !_bytesEqual(existing.rawNoticeBytes, rawNoticeBytes)) {
       return;
     }
     claims[peerId] = PeerVerificationClaim(
@@ -1645,22 +2211,128 @@ final class _Local implements ContactLocalPort {
   }
 
   @override
-  Future<PeerNoticeState?> readPeerNoticeState(String peerUserId) async {
-    final day = noticeStates[peerUserId.toLowerCase()];
-    return day == null
-        ? null
-        : PeerNoticeState(
-            peerUserId: peerUserId.toLowerCase(),
-            lastDailyNoticeUtcDay: day,
-          );
+  Future<Result<PendingInitialVerificationNotice?>>
+  writeVerifiedTrustWithInitialNotice({
+    required ContactTrustRecord trust,
+    String? operationId,
+    String? eventId,
+  }) async {
+    await writeTrust(trust);
+    final peerId = trust.userId.toLowerCase();
+    final directState = await readDirectConversationTrustState(peerId);
+    final replyRequested = directState != DirectConversationTrustState.mutual;
+    final claim = claims[peerId];
+    final ownIdentity =
+        (await readLocalIdentity() as Success<LocalAccountIdentity>).value;
+    final capturedClaimBytes =
+        !replyRequested &&
+            claim != null &&
+            claim.replyRequested &&
+            claim.subjectUserId.toLowerCase() ==
+                ownIdentity.userId.toLowerCase() &&
+            claim.peerUserId.toLowerCase() == peerId
+        ? claim.rawNoticeBytes
+        : null;
+    final obligation = PendingInitialVerificationNotice(
+      subjectUserId: ownIdentity.userId.toLowerCase(),
+      subjectMasterPublic: ownIdentity.identityPackage.masterPub,
+      peerUserId: peerId,
+      confirmedMasterPublic: trust.confirmedMasterPublic!,
+      replyRequested: replyRequested,
+      operationId: operationId,
+      eventId: eventId,
+      capturedClaimRawNoticeBytes: capturedClaimBytes,
+    );
+    pendingInitialNotices[peerId] = obligation;
+    return Result.success(obligation);
   }
+
+  @override
+  Future<PendingInitialVerificationNotice?>
+  readPendingInitialVerificationNotice(String peerUserId) async =>
+      pendingInitialNotices[peerUserId.toLowerCase()];
+
+  @override
+  Future<List<PendingInitialVerificationNotice>>
+  readAllPendingInitialVerificationNotices() async =>
+      pendingInitialNotices.values.toList(growable: false);
+
+  @override
+  Future<Result<void>> updatePendingInitialVerificationNoticeOperation({
+    required String peerUserId,
+    required String operationId,
+    required String eventId,
+    required Uint8List confirmedMasterPublic,
+  }) async {
+    final peerId = peerUserId.toLowerCase();
+    final existing = pendingInitialNotices[peerId];
+    if (existing == null ||
+        !_bytesEqual(existing.confirmedMasterPublic, confirmedMasterPublic)) {
+      return const Result.failure(
+        ValidationFailure(ValidationFailureKind.conflict),
+      );
+    }
+    pendingInitialNotices[peerId] = PendingInitialVerificationNotice(
+      subjectUserId: existing.subjectUserId,
+      subjectMasterPublic: existing.subjectMasterPublic,
+      peerUserId: existing.peerUserId,
+      confirmedMasterPublic: existing.confirmedMasterPublic,
+      replyRequested: existing.replyRequested,
+      operationId: operationId,
+      eventId: eventId,
+      capturedClaimRawNoticeBytes: existing.capturedClaimRawNoticeBytes,
+    );
+    return const Result.success(null);
+  }
+
+  @override
+  Future<void> clearPendingInitialVerificationNotice({
+    required String peerUserId,
+    String? operationId,
+    Uint8List? confirmedMasterPublic,
+  }) async {
+    final peerId = peerUserId.toLowerCase();
+    final existing = pendingInitialNotices[peerId];
+    if (existing == null) {
+      return;
+    }
+    if (operationId != null && existing.operationId != operationId) {
+      return;
+    }
+    if (confirmedMasterPublic != null &&
+        !_bytesEqual(existing.confirmedMasterPublic, confirmedMasterPublic)) {
+      return;
+    }
+    pendingInitialNotices.remove(peerId);
+  }
+
+  static bool _bytesEqual(List<int> left, List<int> right) {
+    if (left.length != right.length) {
+      return false;
+    }
+    var diff = 0;
+    for (var index = 0; index < left.length; index += 1) {
+      diff |= left[index] ^ right[index];
+    }
+    return diff == 0;
+  }
+
+  @override
+  Future<PeerNoticeState?> readPeerNoticeState(String peerUserId) async =>
+      noticeStates[peerUserId.toLowerCase()];
 
   @override
   Future<void> recordDailyNoticeSent({
     required String peerUserId,
     required int utcDay,
   }) async {
-    noticeStates[peerUserId.toLowerCase()] = utcDay;
+    final peerId = peerUserId.toLowerCase();
+    final existing = noticeStates[peerId];
+    noticeStates[peerId] = PeerNoticeState(
+      peerUserId: peerId,
+      lastDailyNoticeUtcDay: utcDay,
+      protocolNoticeVersion: existing?.protocolNoticeVersion,
+    );
   }
 
   @override

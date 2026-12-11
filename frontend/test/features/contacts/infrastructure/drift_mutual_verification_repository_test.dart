@@ -819,6 +819,139 @@ void main() {
       expect(await restarted.readAllVerificationClaims(), hasLength(1));
     },
   );
+
+  test(
+    'clearVerificationClaimReplyRequested preserves a newer claim and writeVerifiedTrustWithInitialNotice persists atomically with trust',
+    () async {
+      final db = LocalDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final ownMaster = _fill(0xaa, 32);
+      final ownSigning = _fill(0xa2, 32);
+      final peerMaster = _fill(0xbb, 32);
+      final peerSigning = _fill(0xb2, 32);
+      final now = DateTime.utc(2026, 6, 1, 12);
+      await _seedLocalIdentity(
+        db,
+        masterPub: ownMaster,
+        userSigningPub: ownSigning,
+      );
+      final repo = DriftContactRepository(
+        db,
+        crypto: const _DeterministicCrypto(),
+        clock: () => now,
+      );
+
+      final sig1 = _sig(
+        signerUserId: protocolUuidBytes(_verifiedPeerId),
+        signerSigningPub: peerSigning,
+        subjectUserId: protocolUuidBytes(_ownId),
+        masterPub: ownMaster,
+      );
+      final raw1 = encodeKind3VerificationNoticeBytes(
+        MasterVerificationNoticeRecord(
+          signerUserId: protocolUuidBytes(_verifiedPeerId),
+          subjectUserId: protocolUuidBytes(_ownId),
+          subjectMasterPublic: ownMaster,
+          signature: sig1,
+          replyRequested: true,
+        ),
+      );
+      await repo.storeVerificationClaim(
+        PeerVerificationClaim(
+          peerUserId: _verifiedPeerId,
+          signerUserId: _verifiedPeerId,
+          subjectUserId: _ownId,
+          subjectMasterPublic: ownMaster,
+          signature: sig1,
+          rawNoticeBytes: raw1,
+          replyRequested: true,
+          receivedAtMs: now.millisecondsSinceEpoch,
+        ),
+      );
+
+      // Replace claim with newer rawNoticeBytes before clearing the captured old bytes.
+      final sig2 = Uint8List.fromList(sig1)..[63] ^= 0xff;
+      final raw2 = encodeKind3VerificationNoticeBytes(
+        MasterVerificationNoticeRecord(
+          signerUserId: protocolUuidBytes(_verifiedPeerId),
+          subjectUserId: protocolUuidBytes(_ownId),
+          subjectMasterPublic: ownMaster,
+          signature: sig2,
+          replyRequested: true,
+        ),
+      );
+      await repo.storeVerificationClaim(
+        PeerVerificationClaim(
+          peerUserId: _verifiedPeerId,
+          signerUserId: _verifiedPeerId,
+          subjectUserId: _ownId,
+          subjectMasterPublic: ownMaster,
+          signature: sig2,
+          rawNoticeBytes: raw2,
+          replyRequested: true,
+          receivedAtMs: now.millisecondsSinceEpoch + 1000,
+        ),
+      );
+
+      // Conditional clear with old raw1 must leave newer claim's replyRequested intact.
+      await repo.clearVerificationClaimReplyRequested(
+        peerUserId: _verifiedPeerId,
+        rawNoticeBytes: raw1,
+        subjectUserId: _ownId,
+      );
+      expect(
+        (await repo.readVerificationClaim(_verifiedPeerId))!.replyRequested,
+        isTrue,
+      );
+
+      // Conditional clear with matching subject, peer, raw2 clears replyRequested.
+      await repo.clearVerificationClaimReplyRequested(
+        peerUserId: _verifiedPeerId,
+        rawNoticeBytes: raw2,
+        subjectUserId: _ownId,
+      );
+      expect(
+        (await repo.readVerificationClaim(_verifiedPeerId))!.replyRequested,
+        isFalse,
+      );
+
+      // Atomic trust + initial notice persistence survives same-key refresh and clears on key change.
+      final trust = _verifiedTrust(
+        _verifiedPeerId,
+        peerMaster: peerMaster,
+        peerSigningPub: peerSigning,
+        ownSigningPub: ownSigning,
+      );
+      final written = await repo.writeVerifiedTrustWithInitialNotice(
+        trust: trust,
+        operationId: 'verify-notice:01',
+        eventId: '01',
+      );
+      expect(written, isA<Success<PendingInitialVerificationNotice?>>());
+      expect(
+        (await repo.readPendingInitialVerificationNotice(
+          _verifiedPeerId,
+        ))!.operationId,
+        'verify-notice:01',
+      );
+
+      // Refreshing trust with the same confirmedMasterPublic keeps the pending initial obligation.
+      await repo.writeTrust(trust);
+      expect(
+        await repo.readPendingInitialVerificationNotice(_verifiedPeerId),
+        isNotNull,
+      );
+
+      // Changing trust state to masterKeyChanged clears the stale obligation.
+      await repo.writeTrust(
+        trust.copyWith(state: ContactTrustState.masterKeyChanged),
+      );
+      expect(
+        await repo.readPendingInitialVerificationNotice(_verifiedPeerId),
+        isNull,
+      );
+    },
+  );
 }
 
 final class _DeterministicCrypto implements IdentityCryptoPort {

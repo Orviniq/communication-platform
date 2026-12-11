@@ -715,6 +715,78 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Safety Number shows localized error banner on confirmOutOfBand failure and clears it on retry success',
+    (tester) async {
+      final identity = _identity();
+      final trust = ContactTrustRecord(
+        userId: _peerId,
+        state: ContactTrustState.unverified,
+        identity: identity,
+        logHeadSequence: 0,
+        logHeadHash: Uint8List(32),
+      );
+      final authentication = _SafetyAuthentication(trust)
+        ..nextConfirmResult = const Result.failure(
+          TransportFailure(TransportFailureKind.offline),
+        );
+      final local = _TrustLocal(
+        trust,
+        username: 'peer_name',
+        directTrustState: DirectConversationTrustState.awaitingPeer,
+      );
+
+      await _pump(
+        tester,
+        SafetyNumberPage(
+          userId: _peerId,
+          authentication: authentication,
+          local: local,
+        ),
+      );
+      final strings = AppLocalizations.of(
+        tester.element(find.byType(SafetyNumberPage)),
+      );
+
+      final confirm = find.byKey(const ValueKey('safety-confirm'));
+      await tester.drag(find.byType(ListView), const Offset(0, -700));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox));
+      await tester.pump();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      // Displays inline danger Notice with localized contactActionFailed and does not show "You verified ...".
+      expect(
+        find.byKey(const ValueKey('safety-confirm-error')),
+        findsOneWidget,
+      );
+      expect(find.text(strings.contactActionFailed), findsOneWidget);
+      await tester.drag(find.byType(ListView), const Offset(0, 700));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('You verified'), findsNothing);
+
+      // Toggling checkbox clears the confirmation failure banner; confirming again succeeds.
+      await tester.drag(find.byType(ListView), const Offset(0, -700));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('safety-confirm-error')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('safety-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('safety-confirm-error')), findsNothing);
+      await tester.drag(find.byType(ListView), const Offset(0, 700));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'You verified @peer_name. Messages start once @peer_name verifies you too.',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
   for (final locale in const [Locale('en'), Locale('fa')]) {
     testWidgets(
       '§5.11 contact trust status labels render on ContactsNew, ContactProfile, and SafetyNumbers (${locale.languageCode})',
@@ -1486,6 +1558,7 @@ final class _SafetyAuthentication implements PeerAuthenticationService {
 
   ContactTrustRecord trust;
   Uint8List? confirmedMaster;
+  Result<ContactTrustRecord>? nextConfirmResult;
 
   @override
   Future<Result<AuthenticatedPeer>> refreshPeer({
@@ -1503,6 +1576,11 @@ final class _SafetyAuthentication implements PeerAuthenticationService {
     required String userId,
     required Uint8List exactMasterPublic,
   }) async {
+    final next = nextConfirmResult;
+    if (next != null) {
+      nextConfirmResult = null;
+      return next;
+    }
     confirmedMaster = Uint8List.fromList(exactMasterPublic);
     trust = trust.copyWith(state: ContactTrustState.verified);
     return Result.success(trust);

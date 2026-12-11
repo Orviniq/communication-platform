@@ -19,7 +19,7 @@ final class PairwiseVerificationNoticeDispatcher
   final ContactLocalPort local;
 
   @override
-  Future<Result<void>> sendNotice({
+  Future<Result<VerificationNoticeDispatchResult>> sendNotice({
     required String operationId,
     required String eventId,
     required String peerUserId,
@@ -41,8 +41,15 @@ final class PairwiseVerificationNoticeDispatcher
       openedOpaquePayload: noticeBytes,
       includeOwnDevices: includeOwnDevices,
     );
+    final normalizedPeer = peerUserId.toLowerCase();
     return prepared.fold(
-      onSuccess: (_) => const Result.success(null),
+      onSuccess: (operation) => Result.success(
+        VerificationNoticeDispatchResult(
+          hasPeerTarget: operation.targets.any(
+            (target) => target.recipientUserId.toLowerCase() == normalizedPeer,
+          ),
+        ),
+      ),
       onFailure: Result.failure,
     );
   }

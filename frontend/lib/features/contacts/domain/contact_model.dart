@@ -235,6 +235,43 @@ final class PeerNoticeState {
   String toString() => 'PeerNoticeState(<redacted>)';
 }
 
+/// Durable retry obligation for an initial verification notice saved atomically
+/// with the verified trust record so a pre-preparation failure recovers on sync.
+final class PendingInitialVerificationNotice {
+  PendingInitialVerificationNotice({
+    required this.subjectUserId,
+    required Uint8List subjectMasterPublic,
+    required this.peerUserId,
+    required Uint8List confirmedMasterPublic,
+    required this.replyRequested,
+    this.operationId,
+    this.eventId,
+    Uint8List? capturedClaimRawNoticeBytes,
+  }) : subjectMasterPublic = Uint8List.fromList(
+         subjectMasterPublic,
+       ).asUnmodifiableView(),
+       confirmedMasterPublic = Uint8List.fromList(
+         confirmedMasterPublic,
+       ).asUnmodifiableView(),
+       capturedClaimRawNoticeBytes = capturedClaimRawNoticeBytes == null
+           ? null
+           : Uint8List.fromList(
+               capturedClaimRawNoticeBytes,
+             ).asUnmodifiableView();
+
+  final String subjectUserId;
+  final Uint8List subjectMasterPublic;
+  final String peerUserId;
+  final Uint8List confirmedMasterPublic;
+  final bool replyRequested;
+  final String? operationId;
+  final String? eventId;
+  final Uint8List? capturedClaimRawNoticeBytes;
+
+  @override
+  String toString() => 'PendingInitialVerificationNotice(<redacted>)';
+}
+
 bool isValidPeerVerificationClaimEvidence(PeerVerificationClaim claim) {
   final parsed = tryParseKind3VerificationNoticeBytes(claim.rawNoticeBytes);
   if (parsed == null) {
