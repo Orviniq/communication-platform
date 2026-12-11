@@ -59,9 +59,8 @@ final class LinkedDeviceManager {
     if (etagResult case FailureResult(failure: final failure)) {
       return Result.failure(failure);
     }
-    final refreshed = await remote.fetchOwnDevices(
-      etag: (etagResult as Success<String?>).value,
-    );
+    final etag = (etagResult as Success<String?>).value;
+    final refreshed = await remote.fetchOwnDevices(etag: etag);
     if (refreshed case FailureResult(failure: final failure)) {
       final revoked = await _cleanupIfCurrentDeviceWasRemotelyRevoked();
       if (revoked case Success(value: true)) {
@@ -73,6 +72,11 @@ final class LinkedDeviceManager {
     }
     final value = (refreshed as Success<OwnDeviceRefresh>).value;
     if (value is OwnDevicesNotModified) {
+      if (etag == null) {
+        return const Result.failure(
+          SecurityFailure(SecurityFailureKind.malformedServerResponse),
+        );
+      }
       return local.readOwnDevices(userId);
     }
     final updated = value as OwnDevicesUpdated;

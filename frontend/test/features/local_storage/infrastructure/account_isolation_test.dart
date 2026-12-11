@@ -1500,7 +1500,7 @@ Future<void> _seedVersion2Store(
         DevicesCompanion.insert(
           userId: _userA,
           deviceId: _deviceA1,
-          publicBundle: Uint8List(1),
+          publicBundle: Value(Uint8List(1)),
           revocationState: 0,
           bundleVersion: const Value(1),
         ),

@@ -42,6 +42,7 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
   var _busy = true;
   var _confirmedOutOfBand = false;
   var _failed = false;
+  var _confirmFailed = false;
 
   @override
   void initState() {
@@ -93,6 +94,11 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
     });
   }
 
+  Future<void> _retryLoad() {
+    setState(() => _confirmFailed = false);
+    return _load();
+  }
+
   Future<void> _confirm() async {
     final trust = _trust;
     final identity = trust?.identity;
@@ -102,7 +108,10 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
         !_canConfirm(trust!.state)) {
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _confirmFailed = false;
+    });
     final PeerAuthenticationService authentication =
         widget.authentication ??
         await ref.read(peerAuthenticationServiceProvider.future);
@@ -126,8 +135,13 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
           _justConfirmed = true;
           _confirmedOutOfBand = false;
           _failed = false;
+          _confirmFailed = false;
         });
       case FailureResult():
+        setState(() {
+          _justConfirmed = false;
+          _confirmFailed = true;
+        });
         await _load();
     }
   }
@@ -222,6 +236,14 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
                     ),
                   ),
                 ],
+                if (_confirmFailed) ...[
+                  const SizedBox(height: AppSpacing.x4),
+                  Notice(
+                    key: const ValueKey('safety-confirm-error'),
+                    kind: AppStatusKind.danger,
+                    message: strings.contactActionFailed,
+                  ),
+                ],
                 if (canConfirm && fingerprint != null) ...[
                   const SizedBox(height: AppSpacing.x6),
                   AppCheckboxRow(
@@ -229,8 +251,10 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
                     label: strings.safetyOutOfBandCheck,
                     onChanged: _busy
                         ? null
-                        : (value) =>
-                              setState(() => _confirmedOutOfBand = value),
+                        : (value) => setState(() {
+                            _confirmedOutOfBand = value;
+                            _confirmFailed = false;
+                          }),
                   ),
                   AppButton(
                     key: const ValueKey('safety-confirm'),
@@ -243,7 +267,7 @@ class _SafetyNumberPageState extends ConsumerState<SafetyNumberPage> {
                   const SizedBox(height: AppSpacing.x6),
                   AppButton(
                     label: strings.safetyRetryAction,
-                    onPressed: _busy ? null : _load,
+                    onPressed: _busy ? null : _retryLoad,
                     kind: AppButtonKind.outline,
                     leading: AppIcons.retry,
                   ),

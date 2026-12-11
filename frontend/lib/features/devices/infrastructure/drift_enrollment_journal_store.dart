@@ -450,13 +450,35 @@ final class DriftEnrollmentJournalStore
                 recoveryStatus: 4,
               ),
             );
+        final old = await (database.select(
+          database.devices,
+        )..where((d) => d.deviceId.equals(deviceId))).getSingleOrNull();
+        if (old != null && old.userId != journal.userId) {
+          throw const FormatException();
+        }
+        final listed = old?.ownerListing == true ? old : null;
+        await (database.update(database.devices)..where(
+              (d) =>
+                  d.userId.equals(journal.userId) &
+                  d.isCurrentDevice.equals(true) &
+                  d.deviceId.equals(deviceId).not(),
+            ))
+            .write(const DevicesCompanion(isCurrentDevice: Value(false)));
         await database
             .into(database.devices)
             .insertOnConflictUpdate(
               DevicesCompanion.insert(
                 deviceId: deviceId,
                 userId: journal.userId,
-                publicBundle: publicDevice,
+                publicBundle: Value(publicDevice),
+                ownerListing: const Value(true),
+                isCurrentDevice: const Value(true),
+                // Retired rows from older listings can still carry an old
+                // label and date. Only a live listing owns those fields.
+                createdDate: Value(listed?.createdDate),
+                etagCiphertext: Value(listed?.etagCiphertext),
+                labelCiphertext: Value(listed?.labelCiphertext),
+                decryptedLabel: Value(listed?.decryptedLabel),
                 revocationState: 0,
                 bundleVersion: const Value(1),
                 lastSignedPrekeyRotationUnixDay: Value(

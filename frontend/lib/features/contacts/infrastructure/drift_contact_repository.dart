@@ -47,6 +47,8 @@ final class DriftContactRepository implements ContactLocalPort {
   });
 
   static const _trustPrefix = 'contact.trust.v1.';
+  static const _pendingInitialNoticePrefix =
+      'contact.pending_initial_notice.v1.';
   static const _identitySecretId = 'account-cross-signing-state-v1';
   static const _formatVersion = 1;
 
@@ -867,6 +869,34 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
         await deleteCarriedOverConfirmationInsideTransaction(normalizedId);
       }
     }
+    await _reconcilePendingInitialNoticeWithTrustInsideTransaction(trust);
+  }
+
+  Future<void> _reconcilePendingInitialNoticeWithTrustInsideTransaction(
+    ContactTrustRecord trust,
+  ) async {
+    final peerId = trust.userId.toLowerCase();
+    final key = '$_pendingInitialNoticePrefix$peerId';
+    if (trust.state != ContactTrustState.verified ||
+        trust.confirmedMasterPublic == null) {
+      await (database.delete(
+        database.localPreferences,
+      )..where((entry) => entry.preferenceKey.equals(key))).go();
+      return;
+    }
+    final row = await (database.select(
+      database.localPreferences,
+    )..where((entry) => entry.preferenceKey.equals(key))).getSingleOrNull();
+    if (row == null) {
+      return;
+    }
+    final decoded = _decodePendingInitialNotice(peerId, row.valueCiphertext);
+    if (decoded == null ||
+        !_same(decoded.confirmedMasterPublic, trust.confirmedMasterPublic!)) {
+      await (database.delete(
+        database.localPreferences,
+      )..where((entry) => entry.preferenceKey.equals(key))).go();
+    }
   }
 
   @override
@@ -877,11 +907,29 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
                 ..where((entry) => entry.userId.equals(userId))
                 ..orderBy([(entry) => OrderingTerm.asc(entry.deviceId)]))
               .get();
-      return Result.success(
-        rows
-            .map((row) => _decodeDevice(row.publicBundle))
-            .toList(growable: false),
-      );
+      final devices = <PeerPublicDevice>[];
+      bool? ownAccount;
+      for (final row in rows) {
+        final bytes = row.publicBundle;
+        if (bytes == null || bytes.isEmpty) {
+          if (ownAccount == null) {
+            final owner = await _readOwnerConsistency();
+            ownAccount =
+                !owner.conflicting &&
+                (owner.sessionUserId ?? owner.storedOwner) == userId;
+          }
+          // Old listings wrote an empty blob and kept the ETag and date
+          // when retiring a row. A versioned empty blob is always invalid.
+          if (ownAccount && (bytes == null || row.isLegacyListingPlaceholder)) {
+            continue;
+          }
+          throw const FormatException();
+        }
+        final device = _decodeDevice(bytes);
+        if (device.deviceId != row.deviceId) throw const FormatException();
+        devices.add(device);
+      }
+      return Result.success(devices);
     } on Object {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.integrityCheckFailed),
@@ -911,21 +959,75 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
     List<PeerPublicDevice> devices,
   ) async {
     await database.ensureUserAnchor(userId);
-    await (database.delete(
+    final previous = await (database.select(
       database.devices,
-    )..where((entry) => entry.userId.equals(userId))).go();
+    )..where((entry) => entry.userId.equals(userId))).get();
+    final remaining = {for (final row in previous) row.deviceId: row};
+    final session = await database
+        .select(database.accountSessions)
+        .getSingleOrNull();
+    final sessionDevice = session?.deviceIdCiphertext;
+    final localId =
+        session != null &&
+            sessionDevice != null &&
+            utf8.decode(session.userIdCiphertext) == userId
+        ? utf8.decode(sessionDevice)
+        : null;
+    // Older enrollment rows have a rotation day but no current-device flag.
+    bool hasMaintenanceState(Device row) =>
+        row.isCurrentDevice ||
+        row.deviceId == localId ||
+        row.lastSignedPrekeyRotationUnixDay > 0;
     for (final device in devices) {
-      await database
-          .into(database.devices)
-          .insert(
-            DevicesCompanion.insert(
-              deviceId: device.deviceId,
-              userId: userId,
-              publicBundle: _encodeDevice(device),
-              revocationState: device.isUnsigned ? 1 : 0,
-              bundleVersion: Value(device.bundleVersion),
-            ),
-          );
+      final old = remaining.remove(device.deviceId);
+      final bundle = Value(_encodeDevice(device));
+      final state = device.isUnsigned ? 1 : 0;
+      if (old == null) {
+        // A plain insert rejects duplicate IDs and IDs owned by another user.
+        await database
+            .into(database.devices)
+            .insert(
+              DevicesCompanion.insert(
+                deviceId: device.deviceId,
+                userId: userId,
+                publicBundle: bundle,
+                revocationState: state,
+                bundleVersion: Value(device.bundleVersion),
+              ),
+            );
+      } else {
+        await (database.update(
+          database.devices,
+        )..where((d) => d.deviceId.equals(device.deviceId))).write(
+          DevicesCompanion(
+            publicBundle: bundle,
+            revocationState: Value(state),
+            // Native prekey commit advances the local version atomically
+            // with the secret. The refreshed version is in publicBundle.
+            bundleVersion: hasMaintenanceState(old) && old.bundleVersion != null
+                ? const Value.absent()
+                : Value(device.bundleVersion),
+          ),
+        );
+      }
+    }
+    for (final old in remaining.values) {
+      final local = hasMaintenanceState(old);
+      if (old.ownerListing || local) {
+        await (database.update(
+          database.devices,
+        )..where((d) => d.deviceId.equals(old.deviceId))).write(
+          DevicesCompanion(
+            publicBundle: const Value(null),
+            revocationState: const Value(1),
+            bundleVersion: local ? const Value.absent() : const Value(null),
+          ),
+        );
+      } else {
+        await (database.delete(
+          database.devices,
+        )..where((d) => d.deviceId.equals(old.deviceId))).go();
+      }
     }
   }
 
@@ -1433,27 +1535,270 @@ ORDER BY peer_user_id
   Future<void> clearVerificationClaimReplyRequested({
     required String peerUserId,
     required Uint8List rawNoticeBytes,
+    String? subjectUserId,
   }) async {
     final activeSubject = await _resolveActiveSubjectContext();
     if (activeSubject == null) {
       return;
     }
-    final peerId = peerUserId.toLowerCase();
-    final existing = await readVerificationClaim(peerId);
-    if (existing == null ||
-        !existing.replyRequested ||
-        !_same(existing.rawNoticeBytes, rawNoticeBytes)) {
+    if (subjectUserId != null &&
+        activeSubject.userId != subjectUserId.toLowerCase()) {
       return;
     }
+    final peerId = peerUserId.toLowerCase();
     await (database.update(database.peerVerificationClaims)..where(
           (entry) =>
               entry.subjectUserId.equals(activeSubject.userId) &
-              entry.peerUserId.equals(peerId),
+              entry.peerUserId.equals(peerId) &
+              entry.rawNoticeBytes.equals(rawNoticeBytes) &
+              entry.replyRequested.equals(true),
         ))
         .write(
           const PeerVerificationClaimsCompanion(replyRequested: Value(false)),
         );
   }
+
+  @override
+  Future<Result<PendingInitialVerificationNotice?>>
+  writeVerifiedTrustWithInitialNotice({
+    required ContactTrustRecord trust,
+    String? operationId,
+    String? eventId,
+  }) async {
+    try {
+      return await database.writeTransaction(() async {
+        final activeSubject = await _resolveActiveSubjectContext();
+        if (activeSubject == null) {
+          return const Result.failure(
+            StorageFailure(StorageFailureKind.unavailable),
+          );
+        }
+        final peerId = normalizeCanonicalContactUuid(trust.userId);
+        if (peerId == null ||
+            peerId == activeSubject.userId ||
+            trust.state != ContactTrustState.verified ||
+            trust.confirmedMasterPublic == null ||
+            trust.attestation == null) {
+          return const Result.failure(
+            ValidationFailure(ValidationFailureKind.invalidInput),
+          );
+        }
+        if ((operationId == null) != (eventId == null)) {
+          return const Result.failure(
+            ValidationFailure(ValidationFailureKind.invalidInput),
+          );
+        }
+        await _writeTrustInsideTransaction(trust);
+        final isBlocked = (await readBlockedPeer(peerId))?.blocked ?? false;
+        final forkResult = await hasAnyDeviceLogFork();
+        final hasGlobalFork = forkResult is! Success<bool> || forkResult.value;
+        final claim = await readVerificationClaim(peerId);
+        final carriedOver = await readCarriedOverConfirmation(peerId);
+        final nowMs = (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch;
+        final evaluated = await _evaluatePeerDirectTrust(
+          localIdentity: activeSubject.identity,
+          isBlocked: isBlocked,
+          storedTrust: trust,
+          hasGlobalFork: hasGlobalFork,
+          claim: claim,
+          carriedOver: carriedOver,
+          nowMs: nowMs,
+        );
+        final replyRequested =
+            evaluated.directTrustState != DirectConversationTrustState.mutual;
+        Uint8List? capturedClaimBytes;
+        if (!replyRequested &&
+            claim != null &&
+            claim.replyRequested &&
+            claim.subjectUserId.toLowerCase() == activeSubject.userId &&
+            claim.peerUserId.toLowerCase() == peerId) {
+          capturedClaimBytes = claim.rawNoticeBytes;
+        }
+        final notice = PendingInitialVerificationNotice(
+          subjectUserId: activeSubject.userId,
+          subjectMasterPublic: activeSubject.masterPublic,
+          peerUserId: peerId,
+          confirmedMasterPublic: trust.confirmedMasterPublic!,
+          replyRequested: replyRequested,
+          operationId: operationId,
+          eventId: eventId,
+          capturedClaimRawNoticeBytes: capturedClaimBytes,
+        );
+        await database
+            .into(database.localPreferences)
+            .insertOnConflictUpdate(
+              LocalPreferencesCompanion.insert(
+                preferenceKey: '$_pendingInitialNoticePrefix$peerId',
+                valueCiphertext: _encodePendingInitialNotice(notice),
+                valueVersion: _formatVersion,
+              ),
+            );
+        return Result.success(notice);
+      });
+    } on Object {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
+
+  @override
+  Future<PendingInitialVerificationNotice?>
+  readPendingInitialVerificationNotice(String peerUserId) async {
+    final peerId = normalizeCanonicalContactUuid(peerUserId);
+    if (peerId == null) {
+      return null;
+    }
+    final activeSubject = await _resolveActiveSubjectContext();
+    if (activeSubject == null) {
+      return null;
+    }
+    final row =
+        await (database.select(database.localPreferences)..where(
+              (entry) => entry.preferenceKey.equals(
+                '$_pendingInitialNoticePrefix$peerId',
+              ),
+            ))
+            .getSingleOrNull();
+    if (row == null) {
+      return null;
+    }
+    return _validatedPendingInitialNotice(
+      peerId: peerId,
+      bytes: row.valueCiphertext,
+      activeSubject: activeSubject,
+    );
+  }
+
+  @override
+  Future<List<PendingInitialVerificationNotice>>
+  readAllPendingInitialVerificationNotices() async {
+    final activeSubject = await _resolveActiveSubjectContext();
+    if (activeSubject == null) {
+      return const [];
+    }
+    final rows =
+        await (database.select(database.localPreferences)
+              ..where(
+                (entry) =>
+                    entry.preferenceKey.like('$_pendingInitialNoticePrefix%'),
+              )
+              ..orderBy([(entry) => OrderingTerm.asc(entry.preferenceKey)]))
+            .get();
+    final notices = <PendingInitialVerificationNotice>[];
+    for (final row in rows) {
+      final peerId = row.preferenceKey.substring(
+        _pendingInitialNoticePrefix.length,
+      );
+      final notice = _validatedPendingInitialNotice(
+        peerId: peerId,
+        bytes: row.valueCiphertext,
+        activeSubject: activeSubject,
+      );
+      if (notice != null) {
+        notices.add(notice);
+      }
+    }
+    return List<PendingInitialVerificationNotice>.unmodifiable(notices);
+  }
+
+  @override
+  Future<Result<void>> updatePendingInitialVerificationNoticeOperation({
+    required String peerUserId,
+    required String operationId,
+    required String eventId,
+    required Uint8List confirmedMasterPublic,
+  }) async {
+    try {
+      return await database.writeTransaction(() async {
+        final peerId = normalizeCanonicalContactUuid(peerUserId);
+        final activeSubject = await _resolveActiveSubjectContext();
+        if (peerId == null || activeSubject == null) {
+          return const Result.failure(
+            StorageFailure(StorageFailureKind.unavailable),
+          );
+        }
+        final key = '$_pendingInitialNoticePrefix$peerId';
+        final row = await (database.select(
+          database.localPreferences,
+        )..where((entry) => entry.preferenceKey.equals(key))).getSingleOrNull();
+        if (row == null) {
+          return const Result.failure(
+            ValidationFailure(ValidationFailureKind.conflict),
+          );
+        }
+        final existing = _validatedPendingInitialNotice(
+          peerId: peerId,
+          bytes: row.valueCiphertext,
+          activeSubject: activeSubject,
+        );
+        if (existing == null ||
+            !_same(existing.confirmedMasterPublic, confirmedMasterPublic)) {
+          return const Result.failure(
+            ValidationFailure(ValidationFailureKind.conflict),
+          );
+        }
+        final updated = PendingInitialVerificationNotice(
+          subjectUserId: existing.subjectUserId,
+          subjectMasterPublic: existing.subjectMasterPublic,
+          peerUserId: existing.peerUserId,
+          confirmedMasterPublic: existing.confirmedMasterPublic,
+          replyRequested: existing.replyRequested,
+          operationId: operationId,
+          eventId: eventId,
+          capturedClaimRawNoticeBytes: existing.capturedClaimRawNoticeBytes,
+        );
+        await database
+            .into(database.localPreferences)
+            .insertOnConflictUpdate(
+              LocalPreferencesCompanion.insert(
+                preferenceKey: key,
+                valueCiphertext: _encodePendingInitialNotice(updated),
+                valueVersion: _formatVersion,
+              ),
+            );
+        return const Result.success(null);
+      });
+    } on Object {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
+
+  @override
+  Future<void> clearPendingInitialVerificationNotice({
+    required String peerUserId,
+    String? operationId,
+    Uint8List? confirmedMasterPublic,
+  }) => database.writeTransaction(() async {
+    final peerId = peerUserId.toLowerCase();
+    final key = '$_pendingInitialNoticePrefix$peerId';
+    final row = await (database.select(
+      database.localPreferences,
+    )..where((entry) => entry.preferenceKey.equals(key))).getSingleOrNull();
+    if (row == null) {
+      return;
+    }
+    final existing = _decodePendingInitialNotice(peerId, row.valueCiphertext);
+    if (existing != null) {
+      final activeSubject = await _resolveActiveSubjectContext();
+      if (activeSubject != null &&
+          existing.subjectUserId != activeSubject.userId) {
+        return;
+      }
+      if (operationId != null && existing.operationId != operationId) {
+        return;
+      }
+      if (confirmedMasterPublic != null &&
+          !_same(existing.confirmedMasterPublic, confirmedMasterPublic)) {
+        return;
+      }
+    }
+    await (database.delete(
+      database.localPreferences,
+    )..where((entry) => entry.preferenceKey.equals(key))).go();
+  });
 
   Future<
     ({
@@ -2430,6 +2775,107 @@ WHERE kind = ? AND peer_user_id IS NOT NULL AND peer_user_id <> ?
             )
           : null,
     );
+  }
+
+  Uint8List _encodePendingInitialNotice(
+    PendingInitialVerificationNotice notice,
+  ) => Uint8List.fromList(
+    utf8.encode(
+      jsonEncode({
+        'format': _formatVersion,
+        'subject_user_id': notice.subjectUserId,
+        'subject_master_public': base64Encode(notice.subjectMasterPublic),
+        'peer_user_id': notice.peerUserId,
+        'confirmed_master_public': base64Encode(notice.confirmedMasterPublic),
+        'reply_requested': notice.replyRequested,
+        if (notice.operationId != null) 'operation_id': notice.operationId,
+        if (notice.eventId != null) 'event_id': notice.eventId,
+        if (notice.capturedClaimRawNoticeBytes != null)
+          'captured_claim_raw': base64Encode(
+            notice.capturedClaimRawNoticeBytes!,
+          ),
+      }),
+    ),
+  );
+
+  PendingInitialVerificationNotice? _decodePendingInitialNotice(
+    String expectedPeerId,
+    Uint8List bytes,
+  ) {
+    try {
+      final json = jsonDecode(utf8.decode(bytes));
+      if (json is! Map<String, Object?> || json['format'] != _formatVersion) {
+        return null;
+      }
+      final subjectUserId = normalizeCanonicalContactUuid(
+        json['subject_user_id'] as String?,
+      );
+      final peerUserId = normalizeCanonicalContactUuid(
+        json['peer_user_id'] as String?,
+      );
+      final subjectMasterPublic = _decodeFixed(
+        json['subject_master_public'],
+        32,
+      );
+      final confirmedMasterPublic = _decodeFixed(
+        json['confirmed_master_public'],
+        32,
+      );
+      final replyRequested = json['reply_requested'];
+      final operationId = json['operation_id'];
+      final eventId = json['event_id'];
+      final capturedClaimRaw = _decodeFixed(json['captured_claim_raw'], 140);
+      if (subjectUserId == null ||
+          peerUserId == null ||
+          peerUserId != expectedPeerId.toLowerCase() ||
+          peerUserId == subjectUserId ||
+          subjectMasterPublic == null ||
+          confirmedMasterPublic == null ||
+          replyRequested is! bool ||
+          (operationId != null &&
+              (operationId is! String || operationId.isEmpty)) ||
+          (eventId != null && (eventId is! String || eventId.isEmpty)) ||
+          ((operationId == null) != (eventId == null))) {
+        return null;
+      }
+      if (replyRequested && capturedClaimRaw != null) {
+        return null;
+      }
+      return PendingInitialVerificationNotice(
+        subjectUserId: subjectUserId,
+        subjectMasterPublic: subjectMasterPublic,
+        peerUserId: peerUserId,
+        confirmedMasterPublic: confirmedMasterPublic,
+        replyRequested: replyRequested,
+        operationId: operationId as String?,
+        eventId: eventId as String?,
+        capturedClaimRawNoticeBytes: capturedClaimRaw,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  PendingInitialVerificationNotice? _validatedPendingInitialNotice({
+    required String peerId,
+    required Uint8List bytes,
+    required ({
+      String userId,
+      Uint8List masterPublic,
+      LocalAccountIdentity identity,
+    })
+    activeSubject,
+  }) {
+    final decoded = _decodePendingInitialNotice(peerId, bytes);
+    if (decoded == null) {
+      return null;
+    }
+    if (decoded.subjectUserId != activeSubject.userId ||
+        decoded.peerUserId == activeSubject.userId ||
+        !_same(decoded.subjectMasterPublic, activeSubject.masterPublic)) {
+      return null;
+    }
+    return decoded;
   }
 
   Uint8List? _decodeFixed(Object? value, int length) {

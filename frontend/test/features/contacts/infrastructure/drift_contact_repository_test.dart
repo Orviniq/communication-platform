@@ -18,6 +18,7 @@ import 'package:communication_platform/features/contacts/domain/contact_model.da
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_sync.dart';
 import 'package:communication_platform/features/devices/domain/linked_device_model.dart';
+import 'package:communication_platform/features/devices/infrastructure/drift_linked_device_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
     hide ContactEntries, BlockedPeers;
 import 'package:communication_platform/features/pairwise/infrastructure/drift_pairwise_transport_store.dart';
@@ -26,6 +27,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/contact_control_harness.dart';
+import '../../../support/device_projection_fixtures.dart';
 
 void main() {
   late LocalDatabase database;
@@ -37,6 +39,163 @@ void main() {
   });
 
   tearDown(() => database.close());
+
+  Future<List<String>> cachedIds() async =>
+      ((await repository.readDevices(_own) as Success<List<PeerPublicDevice>>)
+              .value)
+          .map((d) => d.deviceId)
+          .toList();
+
+  test(
+    'only proven legacy placeholders of the active account are skipped',
+    () async {
+      await seedDeviceSession(database, _own, _device);
+      await repository.replaceDevices(_own, [cachedDevice(_device)]);
+      for (final (id, listed) in [(_extra, true), (_gone, false)]) {
+        await database
+            .into(database.devices)
+            .insert(
+              DevicesCompanion.insert(
+                deviceId: id,
+                userId: _own,
+                publicBundle: Value(Uint8List(0)),
+                revocationState: 0,
+                ownerListing: Value(listed),
+                createdDate: const Value('2026-10-01'),
+                etagCiphertext: Value(utf8.encode('"old"')),
+              ),
+            );
+      }
+      expect(await cachedIds(), [_device]);
+      final retired = database.update(database.devices)
+        ..where((d) => d.deviceId.equals(_gone));
+      Future<void> expectCorrupt(String user) async {
+        expect(
+          await repository.readDevices(user),
+          isA<FailureResult<List<PeerPublicDevice>>>().having(
+            (r) => r.failure,
+            'failure',
+            const SecurityFailure(SecurityFailureKind.integrityCheckFailed),
+          ),
+        );
+      }
+
+      await database.ensureUserAnchor(_peer);
+      await retired.write(const DevicesCompanion(userId: Value(_peer)));
+      await expectCorrupt(_peer);
+      await retired.write(
+        const DevicesCompanion(userId: Value(_own), bundleVersion: Value(2)),
+      );
+      await expectCorrupt(_own);
+      await retired.write(
+        const DevicesCompanion(
+          bundleVersion: Value(null),
+          etagCiphertext: Value(null),
+        ),
+      );
+      await expectCorrupt(_own);
+      await retired.write(
+        DevicesCompanion(publicBundle: Value(Uint8List.fromList([255]))),
+      );
+      await expectCorrupt(_own);
+    },
+  );
+
+  for (final listingFirst in [true, false]) {
+    test(
+      'independent listing and contact snapshots, listingFirst=$listingFirst',
+      () async {
+        await seedDeviceSession(database, _own, _device);
+        final linked = DriftLinkedDeviceRepository(database);
+        Future<void> list(List<String> ids) async {
+          expect(
+            await linked.replaceOwnDevices(
+              userId: _own,
+              etag: '"list"',
+              devices: [
+                for (final id in ids) listedDevice(id, current: id == _device),
+              ],
+            ),
+            isA<Success<void>>(),
+          );
+        }
+
+        Future<void> verify(List<String> ids) => database.writeTransaction(
+          () => repository.applyOwnDeviceVerificationInsideTransaction(
+            trust: _verifiedTrust(_own),
+            devices: [for (final id in ids) cachedDevice(id)],
+          ),
+        );
+        for (final (listing, contacts) in <(List<String>, List<String>)>[
+          ([_device, _extra], [_device, _other]),
+          ([_extra], [_other]),
+          ([], [_other]),
+          ([_device, _extra], []),
+          ([], []),
+        ]) {
+          if (listingFirst) {
+            await list(listing);
+            await verify(contacts);
+          } else {
+            await verify(contacts);
+            await list(listing);
+          }
+          expect(await cachedIds(), unorderedEquals(contacts));
+          expect(
+            (await linked.watchOwnDevices(_own).first).map((d) => d.deviceId),
+            unorderedEquals(listing),
+          );
+          expect(
+            (await database.select(database.devices).get())
+                .where((d) => d.isCurrentDevice)
+                .map((d) => d.deviceId),
+            listing.contains(_device) ? [_device] : isEmpty,
+          );
+        }
+      },
+    );
+  }
+
+  test('a foreign ID rolls back each writer and its earlier rows', () async {
+    await repository.replaceDevices(_peer, [cachedDevice(_gone)]);
+    await repository.replaceDevices(_own, [cachedDevice(_device)]);
+    final linked = DriftLinkedDeviceRepository(database);
+    expect(
+      await linked.replaceOwnDevices(
+        userId: _own,
+        etag: '"before"',
+        devices: [listedDevice(_device, current: true)],
+      ),
+      isA<Success<void>>(),
+    );
+    expect(
+      await repository.replaceDevices(_own, [
+        cachedDevice(_other),
+        cachedDevice(_gone),
+      ]),
+      isA<FailureResult<void>>(),
+    );
+    expect(
+      await linked.replaceOwnDevices(
+        userId: _own,
+        etag: '"after"',
+        devices: [listedDevice(_extra), listedDevice(_gone)],
+      ),
+      isA<FailureResult<void>>(),
+    );
+    expect(await cachedIds(), [_device]);
+    expect(
+      (await database.select(database.devices).get()).map(
+        (d) => (d.deviceId, d.userId),
+      ),
+      unorderedEquals([(_gone, _peer), (_device, _own)]),
+    );
+    expect((await linked.watchOwnDevices(_own).first).single.deviceId, _device);
+    expect(
+      (await linked.readOwnDevicesEtag(_own) as Success<String?>).value,
+      '"before"',
+    );
+  });
 
   test(
     'offline cache never presents a profile ahead of verified identity proof',

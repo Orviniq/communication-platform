@@ -268,7 +268,8 @@ class Devices extends Table {
   TextColumn get deviceId => text()();
   TextColumn get userId =>
       text().references(Users, #userId, onDelete: KeyAction.cascade)();
-  BlobColumn get publicBundle => blob()();
+  // Null when only the own listing or local maintenance state needs this row.
+  BlobColumn get publicBundle => blob().nullable()();
   BlobColumn get etagCiphertext => blob().nullable()();
   BlobColumn get labelCiphertext => blob().nullable()();
   TextColumn get decryptedLabel => text().nullable()();
@@ -287,6 +288,20 @@ class Devices extends Table {
 
   @override
   Set<Column<Object>> get primaryKey => {deviceId};
+}
+
+extension DeviceListingProvenance on Device {
+  // The legacy listing writer left both fields on retired placeholders.
+  bool get isLegacyListingPlaceholder {
+    if (publicBundle?.isEmpty != true ||
+        bundleVersion != null ||
+        etagCiphertext?.isNotEmpty != true) {
+      return false;
+    }
+    final date = DateTime.tryParse(createdDate ?? '');
+    return date != null &&
+        date.toIso8601String().substring(0, 10) == createdDate;
+  }
 }
 
 /// Exact own-account log append retained before its non-idempotent POST.
@@ -1499,7 +1514,7 @@ final class LocalDatabase extends _$LocalDatabase {
   LocalDatabase(super.executor, {StorageMigrationHooks? migrationHooks})
     : _migrationHooks = migrationHooks ?? const StorageMigrationHooks();
 
-  static const currentSchemaVersion = 30;
+  static const currentSchemaVersion = 31;
   final StorageMigrationHooks _migrationHooks;
 
   @override
@@ -2251,6 +2266,9 @@ final class LocalDatabase extends _$LocalDatabase {
         }
         if (from < 30) {
           await _migratePeerVerificationClaimsToSubjectBound(migrator);
+        }
+        if (from < 31) {
+          await migrator.alterTable(TableMigration(devices));
         }
         await _migrationHooks.afterUpgrade(from, to);
       });
