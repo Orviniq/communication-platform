@@ -1351,10 +1351,7 @@ ORDER BY held_sender_user_id
         return AcknowledgementBatch(
           envelopeIds: ids,
           attempt: attempt,
-          heldSenders: {
-            for (final row in rows)
-              if (row.heldSenderUserId case final sender?) sender,
-          },
+          heldSenders: {for (final row in rows) ?row.heldSenderUserId},
         );
       });
       return Result.success(batch);
