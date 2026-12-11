@@ -103,8 +103,10 @@ BackendFailure mapBackendFailure({
     _ when statusCode == 403 => BackendFailureCode.forbidden,
     _ when statusCode == 404 => BackendFailureCode.notFound,
     _ when statusCode == 405 => BackendFailureCode.methodNotAllowed,
-    _ when statusCode == 429 => BackendFailureCode.throttled,
-    _ when statusCode == 500 => BackendFailureCode.serverError,
+    // A proxy may reply without a code. An explicit unknown code carries no
+    // known backoff or outage semantics, even at one of these statuses.
+    null when statusCode == 429 => BackendFailureCode.throttled,
+    null when statusCode == 500 => BackendFailureCode.serverError,
     _ => BackendFailureCode.unknown,
   };
   // The wait belongs to the one code that publishes one. Carrying it on any

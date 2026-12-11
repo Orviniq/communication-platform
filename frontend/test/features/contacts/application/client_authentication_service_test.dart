@@ -1164,6 +1164,86 @@ void main() {
   });
 
   group('the conditional identity read', () {
+    const temporaryFailures = <String, Failure>{
+      'offline': TransportFailure(TransportFailureKind.offline),
+      'timeout': TransportFailure(TransportFailureKind.timeout),
+      'connection rejected': TransportFailure(
+        TransportFailureKind.connectionRejected,
+      ),
+      'throttled': BackendFailure(
+        BackendFailureCode.throttled,
+        retryAfter: Duration(seconds: 30),
+      ),
+      'unavailable': BackendFailure(BackendFailureCode.unavailable),
+      'storage full': BackendFailure(BackendFailureCode.storageFull),
+      'server error': BackendFailure(BackendFailureCode.serverError),
+    };
+    const rejectedFailures = <String, Failure>{
+      'TLS trust rejected': TransportFailure(
+        TransportFailureKind.trustRejected,
+      ),
+      'malformed response': SecurityFailure(
+        SecurityFailureKind.malformedServerResponse,
+      ),
+      'unknown backend code': BackendFailure(BackendFailureCode.unknown),
+    };
+
+    for (final MapEntry(:key, :value) in temporaryFailures.entries) {
+      test('$key preserves verified trust and its conditional reads', () async {
+        final harness = _Harness();
+        final trust = _verifiedTrust(harness.remote);
+        harness.local
+          ..trust = trust
+          ..devices = harness.remote.devices;
+        harness.remote
+          ..identityReadFailure = value
+          ..notModified = true;
+
+        final failed = await harness.service.resolveLiveDevices(
+          userId: _peerUserId,
+        );
+
+        expect(_failureOf(failed), same(value));
+        expect(harness.local.trust, same(trust));
+        expect(harness.remote.deviceCalls, 0);
+
+        harness.remote.identityReadFailure = null;
+        final recovered = await harness.service.resolveLiveDevices(
+          userId: _peerUserId,
+        );
+
+        expect(recovered, isA<Success<AuthenticatedPeer>>());
+        expect(harness.local.trust?.state, ContactTrustState.verified);
+        expect(harness.remote.identityEtags, [
+          trust.identityEtag,
+          trust.identityEtag,
+        ]);
+        expect(harness.remote.identityNotModifiedAnswers, 1);
+        expect(harness.remote.etags, [trust.etag]);
+        expect(harness.local.trust?.peerStateEtag, trust.peerStateEtag);
+      });
+    }
+
+    for (final MapEntry(:key, :value) in rejectedFailures.entries) {
+      test('$key blocks a previously verified identity', () async {
+        final harness = _Harness()..remote.identityReadFailure = value;
+        harness.local.trust = _verifiedTrust(harness.remote);
+
+        final failed = await harness.service.resolveLiveDevices(
+          userId: _peerUserId,
+        );
+
+        expect(_failureOf(failed), same(value));
+        expect(
+          harness.local.trust?.state,
+          ContactTrustState.identityUnavailable,
+        );
+        expect(harness.local.trust?.identityEtag, isNull);
+        expect(harness.local.trust?.etag, isNull);
+        expect(harness.local.trust?.peerStateEtag, isNull);
+      });
+    }
+
     test(
       'sends the tag stored beside the identity, and a 304 keeps both',
       () async {
@@ -1685,6 +1765,19 @@ Map<String, Result<AuthenticatedPeer>> _resolved(
 Failure _failureOf(Result<AuthenticatedPeer>? result) =>
     (result! as FailureResult<AuthenticatedPeer>).failure;
 
+ContactTrustRecord _verifiedTrust(_Remote remote) => ContactTrustRecord(
+  userId: _peerUserId,
+  state: ContactTrustState.verified,
+  identity: remote.identity,
+  confirmedMasterPublic: remote.identity.masterPublic,
+  attestation: UserSigningAttestation(_bytes(64, 5)),
+  identityEtag: remote.identityTag,
+  etag: '"devices-v1"',
+  peerStateEtag: remote.peerStateTag,
+  logHeadSequence: 0,
+  logHeadHash: _bytes(32, 11),
+);
+
 PeerPublicDevice _unsignedDevice() => PeerPublicDevice(
   deviceId: _peerDeviceId,
   identityPublic: _bytes(64, 7),
@@ -1911,6 +2004,7 @@ final class _Observer implements PeerVerificationObserver {
 
 final class _Remote implements PeerIdentityRemotePort {
   PeerIdentityPublic identity = _identity();
+  Failure? identityReadFailure;
   List<PeerPublicDevice> devices = [_device()];
 
   /// The batched read's tag over the state above. A request carrying it is
@@ -1958,6 +2052,9 @@ final class _Remote implements PeerIdentityRemotePort {
   }) async {
     identityCalls += 1;
     identityEtags.add(etag);
+    if (identityReadFailure case final failure?) {
+      return Result.failure(failure);
+    }
     // There is no tag for a row that does not exist.
     if (unpublished.contains(userId)) {
       return const Result.failure(BackendFailure(BackendFailureCode.notFound));

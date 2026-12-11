@@ -170,6 +170,22 @@ void main() {
       expect(mapped(451, null), BackendFailureCode.unknown);
     });
 
+    test('an explicit unknown code does not establish a temporary failure', () {
+      for (final status in [429, 500, 503]) {
+        final failure = mapBackendFailure(
+          statusCode: status,
+          wireCode: 'future_error',
+          retryAfter: const Duration(seconds: 30),
+        );
+        expect(
+          failure.code,
+          BackendFailureCode.unknown,
+          reason: 'HTTP $status',
+        );
+        expect(failure.retryAfter, isNull);
+      }
+    });
+
     test('a throttled answer keeps its wait even with no code', () {
       // A proxy that answered the status without the envelope still published
       // a wait, and honouring it is the whole point of reading the header.
