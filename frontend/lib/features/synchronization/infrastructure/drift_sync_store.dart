@@ -95,6 +95,37 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
   /// idle process has no open window to wait out.
   final Duration projectionWindow;
 
+  static const _retryCandidates = '''
+    SELECT next_attempt_at AS candidate FROM inbox_envelopes
+      WHERE processing_state IN (0, 1, 2, 3) AND next_attempt_at IS NOT NULL
+    UNION ALL
+    SELECT next_attempt_at AS candidate FROM outbox_operations
+      WHERE attempt_state IN (0, 1, 2) AND next_attempt_at IS NOT NULL
+    UNION ALL
+    SELECT next_attempt_at AS candidate FROM pending_send_preparations
+      WHERE state = 0 AND next_attempt_at IS NOT NULL
+    UNION ALL
+    SELECT reconnect_at AS candidate FROM sync_checkpoint
+      WHERE reconnect_at IS NOT NULL
+''';
+
+  @override
+  Future<Result<DateTime?>> readNextRetryAfter(DateTime deadline) async {
+    try {
+      final row = await database
+          .customSelect(
+            'SELECT MIN(candidate) AS next_retry FROM ($_retryCandidates) WHERE candidate > ?',
+            variables: [Variable.withDateTime(deadline)],
+          )
+          .getSingle();
+      return Result.success(row.readNullable<DateTime>('next_retry'));
+    } on Object {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
+
   @override
   Stream<SyncProjection> watchProjection() async* {
     await _ensureCheckpoint();
@@ -118,17 +149,7 @@ SELECT
     SELECT operation_id FROM room_outbound_objects WHERE delivery_state = 1
   )) AS outbox_depth,
   (SELECT MIN(candidate) FROM (
-    SELECT next_attempt_at AS candidate FROM inbox_envelopes
-      WHERE processing_state IN (0, 1, 2, 3) AND next_attempt_at IS NOT NULL
-    UNION ALL
-    SELECT next_attempt_at AS candidate FROM outbox_operations
-      WHERE attempt_state IN (0, 1, 2) AND next_attempt_at IS NOT NULL
-    UNION ALL
-    SELECT next_attempt_at AS candidate FROM pending_send_preparations
-      WHERE state = 0 AND next_attempt_at IS NOT NULL
-    UNION ALL
-    SELECT reconnect_at AS candidate FROM sync_checkpoint
-      WHERE reconnect_at IS NOT NULL
+    $_retryCandidates
   )) AS next_retry_at
 FROM sync_checkpoint c
 WHERE c.singleton_id = 1
@@ -279,17 +300,7 @@ SELECT
     SELECT operation_id FROM room_outbound_objects WHERE delivery_state = 1
   )) AS outbox_depth,
   (SELECT MIN(candidate) FROM (
-    SELECT next_attempt_at AS candidate FROM inbox_envelopes
-      WHERE processing_state IN (0, 1, 2, 3) AND next_attempt_at IS NOT NULL
-    UNION ALL
-    SELECT next_attempt_at AS candidate FROM outbox_operations
-      WHERE attempt_state IN (0, 1, 2) AND next_attempt_at IS NOT NULL
-    UNION ALL
-    SELECT next_attempt_at AS candidate FROM pending_send_preparations
-      WHERE state = 0 AND next_attempt_at IS NOT NULL
-    UNION ALL
-    SELECT reconnect_at AS candidate FROM sync_checkpoint
-      WHERE reconnect_at IS NOT NULL
+    $_retryCandidates
   )) AS next_retry_at
 FROM sync_checkpoint c
 WHERE c.singleton_id = 1
@@ -1337,7 +1348,11 @@ ORDER BY held_sender_user_id
             nextAttemptAt: const Value(null),
           ),
         );
-        return AcknowledgementBatch(envelopeIds: ids, attempt: attempt);
+        return AcknowledgementBatch(
+          envelopeIds: ids,
+          attempt: attempt,
+          heldSenders: {for (final row in rows) ?row.heldSenderUserId},
+        );
       });
       return Result.success(batch);
     } on Object {

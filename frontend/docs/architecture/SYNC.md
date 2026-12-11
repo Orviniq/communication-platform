@@ -102,7 +102,10 @@ database the moment `synchronize()` returns ([ADR-049](decisions/049-background-
 A cycle is asked for by an event — a socket hint, a growing durable outbox, a deferred
 platform wake-up — or by a *time*: the supervisor arms a wake-up on the projection's
 `nextRetryAt`, which is the earliest due time across the inbox, the outbox, owed
-preparations and the reconnect schedule.
+preparations and the reconnect schedule. A deadline already due when the conflated
+projection arrives gets one wake. The supervisor remembers the time covered by that wake.
+While the minimum stays unchanged it looks past that time for the next distinct deadline.
+Replacing or clearing the deadline invalidates the previous timer.
 
 "Growing durable outbox" means the projection's `outbox_depth`, which counts **outbound
 operations that have not reached the wire, once each** — owed preparations included, since

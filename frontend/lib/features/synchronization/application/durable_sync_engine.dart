@@ -705,8 +705,7 @@ final class DurableSyncEngine {
   /// Once per cycle, before the first inbox pass, so a released envelope is
   /// inspected in the same cycle. The sweep covers what the verification's own
   /// release cannot: a process that died between the trust write and the
-  /// release, a hold recorded just after a verification, and a row whose
-  /// acknowledgement landed after the release. It decides nothing: the
+  /// release or a hold left by an interrupted cycle. It decides nothing: the
   /// inspection after it runs the whole peer refresh again.
   ///
   /// Returns failure only when the store itself could not be written. A trust
@@ -719,36 +718,37 @@ final class DurableSyncEngine {
     }
     progress.quarantined += (expired as Success<int>).value;
 
-    final trust = _heldSenderTrust;
-    if (trust == null) {
-      return const Result.success(null);
-    }
+    if (_heldSenderTrust == null) return const Result.success(null);
     final sendersResult = await _store.readReleasableHeldSenders();
     if (sendersResult case FailureResult(failure: final failure)) {
       return Result.failure(failure);
     }
-    final senders = (sendersResult as Success<List<String>>).value;
-    if (senders.isEmpty) {
-      return const Result.success(null);
+    final released = await _releaseVerifiedHeldSenders(
+      (sendersResult as Success<List<String>>).value,
+    );
+    if (released case FailureResult(failure: final failure)) {
+      return Result.failure(failure);
     }
+    return const Result.success(null);
+  }
+
+  Future<Result<int>> _releaseVerifiedHeldSenders(List<String> senders) async {
+    final trust = _heldSenderTrust;
+    if (trust == null || senders.isEmpty) return const Result.success(0);
     final verifiedResult = await trust.verifiedAmong(senders);
-    if (verifiedResult case FailureResult()) {
-      return const Result.success(null);
-    }
-    final verified = (verifiedResult as Success<Set<String>>).value;
-    for (final sender in senders) {
-      if (!verified.contains(sender)) {
-        continue;
-      }
+    if (verifiedResult case FailureResult()) return const Result.success(0);
+    var moved = 0;
+    for (final sender in (verifiedResult as Success<Set<String>>).value) {
       final released = await _store.releaseHeldEnvelopes(
         senderUserId: sender,
-        dueAt: now,
+        dueAt: _clock.now(),
       );
       if (released case FailureResult(failure: final failure)) {
         return Result.failure(failure);
       }
+      moved += (released as Success<int>).value;
     }
-    return const Result.success(null);
+    return Result.success(moved);
   }
 
   /// Keeps one envelope for a verification of its claimed sender.
@@ -893,6 +893,20 @@ final class DurableSyncEngine {
         return Result.failure(failure);
       }
       progress.acknowledged += batch.envelopeIds.length;
+      if (batch.heldSenders.isNotEmpty) {
+        // Verification may have found no releasable rows while this ACK was in flight.
+        final released = await _releaseVerifiedHeldSenders(
+          batch.heldSenders.toList(),
+        );
+        if (released case FailureResult(failure: final failure)) {
+          return Result.failure(failure);
+        }
+        if ((released as Success<int>).value > 0) {
+          final inspected = await _processInbox(progress);
+          if (inspected is FailureResult<void>) return inspected;
+          await _runPostInboxWork();
+        }
+      }
     }
     return const Result.success(null);
   }

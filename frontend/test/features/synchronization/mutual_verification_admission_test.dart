@@ -40,8 +40,10 @@ import 'package:communication_platform/features/pairwise/infrastructure/native_p
 import 'package:communication_platform/features/pairwise/infrastructure/pairwise_verification_notice_dispatcher.dart';
 import 'package:communication_platform/features/synchronization/application/durable_sync_engine.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
+import 'package:communication_platform/features/synchronization/application/sync_lifecycle_supervisor.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
+import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/pairwise_opaque_envelope_inspector.dart';
 import 'package:communication_platform/features/voice/application/ports/room_ports.dart';
 import 'package:communication_platform/features/voice/application/room_inbound_coordinator.dart';
@@ -52,6 +54,8 @@ import '../../support/application_event_harness.dart';
 import '../../support/device_projection_fixtures.dart';
 import '../../support/local_send_harness.dart';
 import '../../support/volatile_pairwise_harness.dart';
+
+import 'sync_lifecycle_supervisor_test.dart' as lifecycle;
 
 void main() {
   group('Mutual verification inbound probe, allowlist, drops & gates', () {
@@ -133,6 +137,7 @@ void main() {
         staleDeviceRefresh: const _NoopStaleRefresh(),
         clock: clock,
         jitter: const _ZeroJitter(),
+        heldSenderTrust: ContactHeldSenderTrust(contacts),
         postInboxCommitWork: _PostWork(authService, sync),
       );
     }
@@ -368,8 +373,9 @@ void main() {
         );
         expect(first.isMutual, isFalse);
 
-        const retryAfter = Duration(seconds: 30);
-        final dueAt = clock.now().add(retryAfter);
+        final dueAt = clock.now().add(const Duration(seconds: 1));
+        clock.current = clock.now().add(const Duration(milliseconds: 950));
+        const retryAfter = Duration(seconds: 1);
         remote.nextIdentityFailure = const BackendFailure(
           BackendFailureCode.throttled,
           retryAfter: retryAfter,
@@ -390,8 +396,25 @@ void main() {
           ),
         );
 
-        final failed = await engine.synchronize() as Success<SyncRunReport>;
-        expect(failed.value.failedInspections, 1);
+        final delay = lifecycle.ManualDelay();
+        final supervisor = SyncLifecycleSupervisor(
+          engine: engine,
+          store: sync,
+          realtime: lifecycle.FakeRealtimeSyncPort(),
+          network: lifecycle.FakeNetworkPort(NetworkAvailability.available),
+          lifecycle: lifecycle.FakeLifecyclePort(
+            ApplicationExecutionState.foreground,
+          ),
+          polling: lifecycle.FakePollingPort(),
+          clock: clock,
+          jitter: const _ZeroJitter(),
+          delay: delay,
+        );
+        addTearDown(supervisor.dispose);
+        final projected = supervisor.projections.firstWhere(
+          (p) => p.nextRetryAt != null,
+        );
+        await supervisor.start();
         final inbox = device.database.select(device.database.inboxEnvelopes);
         final waiting = await inbox.getSingle();
         expect(waiting.envelopeId, envelopeId);
@@ -409,22 +432,21 @@ void main() {
           DirectConversationTrustState.awaitingPeer,
         );
 
-        clock.current = dueAt.subtract(const Duration(seconds: 1));
-        await engine.synchronize();
-        expect((await inbox.getSingle()).attemptCount, 1);
-        expect(mutual.isCompleted, isFalse);
-
         clock.current = dueAt;
-        final retried = await engine.synchronize() as Success<SyncRunReport>;
-        expect(retried.value.inspectedEnvelopes, 1);
-        expect(retried.value.acknowledgedEnvelopes, 1);
+        expect((await projected).nextRetryAt?.toUtc(), dueAt);
+        delay.elapse(const Duration(seconds: 1));
+        await Future.any([
+          mutual.future,
+          Future<void>.delayed(const Duration(seconds: 2)),
+        ]);
+        expect(observed.last, DirectConversationTrustState.mutual);
+        await supervisor.waitForActiveCycle();
         expect(syncRemote.acked, [envelopeId]);
         final claim = (await contacts.readVerificationClaim(peerUserId))!;
         expect(claim.subjectMasterPublic, orderedEquals(ownMaster));
         expect(claim.fromSnapshot, isFalse);
         expect(syncRemote.sentBatches, isEmpty);
 
-        await mutual.future;
         expect(
           observed,
           everyElement(
@@ -573,6 +595,119 @@ void main() {
         expect(crypto.unverifiedNoticeProbeCalls, 1);
       },
     );
+
+    for (final verifyDuringAck in [true, false]) {
+      test(
+        'hold acknowledgement after verification=$verifyDuringAck',
+        () async {
+          // Keep outbound notice fan-out out of this inbound ordering fixture.
+          final verifier = ClientAuthenticationService(
+            remote: remote,
+            local: contacts,
+            crypto: const _IdentityCrypto(),
+            clock: clock,
+            verificationObserver: SyncHeldEnvelopeRelease(
+              store: () async => sync,
+              clock: clock,
+            ),
+          );
+          configureInbox(
+            ContactPairwiseLiveDeviceResolverAdapter(
+              delegate: verifier,
+              currentUserId: localUserId,
+            ),
+          );
+          final sessionId = _fill(0x5a, 16);
+          final notice = await encodeKind3Notice(
+            signerId: peerUserId,
+            signerSigning: peerSigning,
+            subjectId: localUserId,
+            subjectMaster: ownMaster,
+            replyRequested: false,
+          );
+          final ids = [
+            for (final i in [1, 2]) protocolUuidString(sequentialId(i)),
+          ];
+          syncRemote.drainQueue.addAll([
+            SyncEnvelope(
+              id: ids.first,
+              sequence: 1,
+              exactCiphertext: initialFromPeer(notice, sessionId: sessionId),
+            ),
+            SyncEnvelope(
+              id: ids.last,
+              sequence: 2,
+              exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+                sessionId: sessionId,
+                messageNumber: 1,
+                recipientDeviceId: localDeviceId,
+                inner: await encodeDmMessage(2),
+              ),
+            ),
+          ]);
+          final started = Completer<void>();
+          final resume = Completer<void>();
+          syncRemote.beforeAck = () {
+            started.complete();
+            return resume.future;
+          };
+          final run = engine.synchronize();
+          await started.future;
+          try {
+            expect((await sync.watchHeldSenders().first).single.count, 2);
+            expect(await contacts.readVerificationClaim(peerUserId), isNotNull);
+            expect(
+              await device.database
+                  .select(device.database.pairwiseSessions)
+                  .get(),
+              isEmpty,
+            );
+            expect(
+              await device.database
+                  .select(device.database.pairwiseConsumedPrekeys)
+                  .get(),
+              isEmpty,
+            );
+            if (verifyDuringAck) {
+              expect(
+                await verifier.confirmOutOfBand(
+                  userId: peerUserId,
+                  exactMasterPublic: peerMaster,
+                ),
+                isA<Success<ContactTrustRecord>>(),
+              );
+              expect((await sync.watchHeldSenders().first).single.count, 2);
+            }
+          } finally {
+            resume.complete();
+          }
+          expect(await run, isA<Success<SyncRunReport>>());
+          expect(syncRemote.acked, ids);
+          final held = await sync.watchHeldSenders().first;
+          if (verifyDuringAck) {
+            expect(held, isEmpty);
+            expect(
+              await device.database.select(device.database.messages).get(),
+              hasLength(1),
+            );
+            expect(
+              await device.database
+                  .select(device.database.pairwiseConsumedPrekeys)
+                  .get(),
+              hasLength(1),
+            );
+          } else {
+            expect(held.single.count, 2);
+            expect(
+              await device.database
+                  .select(device.database.pairwiseConsumedPrekeys)
+                  .get(),
+              isEmpty,
+            );
+          }
+        },
+      );
+    }
 
     test(
       '§5.3 blocked unverified sender skips op-22 probe; stale master drops silently',
@@ -1383,6 +1518,7 @@ final class _PostWork implements PostInboxCommitWorkPort {
 }
 
 final class _InboxRemote implements SyncRemotePort {
+  Future<void> Function()? beforeAck;
   final drainQueue = <SyncEnvelope>[];
   final acked = <String>[];
   final sentBatches = <OutboxBatch>[];
@@ -1403,6 +1539,7 @@ final class _InboxRemote implements SyncRemotePort {
 
   @override
   Future<Result<int>> acknowledge(List<String> envelopeIds) async {
+    await beforeAck?.call();
     acked.addAll(envelopeIds);
     return Result.success(envelopeIds.length);
   }

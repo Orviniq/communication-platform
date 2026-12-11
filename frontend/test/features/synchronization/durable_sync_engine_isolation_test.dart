@@ -302,6 +302,10 @@ final class CountingStore implements DurableSyncStore {
   bool failInspectionRetry = false;
 
   @override
+  Future<Result<DateTime?>> readNextRetryAfter(DateTime deadline) =>
+      _inner.readNextRetryAfter(deadline);
+
+  @override
   Future<Result<SyncProjection>> readProjection() {
     projectionReads += 1;
     return _inner.readProjection();
