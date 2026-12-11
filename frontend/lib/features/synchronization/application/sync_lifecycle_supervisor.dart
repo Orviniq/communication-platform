@@ -95,6 +95,10 @@ final class SyncLifecycleSupervisor {
 
   /// The durable retry time this session is currently waiting out, if any.
   DateTime? _retryWakeAt;
+  DateTime? _observedMinimum;
+  DateTime? _servicedThrough;
+  int _retryRead = 0;
+  Object? _retryTimer;
 
   Stream<SyncProjection> get projections => _projections.stream;
 
@@ -194,40 +198,38 @@ final class SyncLifecycleSupervisor {
 
   /// Wakes the engine when durable work becomes due again.
   ///
-  /// Rows waiting out a backoff are the only work in this system that nothing
-  /// else announces. A socket hint means an inbound envelope and a growing
-  /// outbox means a new send — both are events, and both already have a
-  /// trigger. A retry is a *time*, and it had none: the only thing that
-  /// happened to re-run the engine on one was reconnect backoff firing on every
-  /// failed cycle, which is to say, the bug. Taking that accidental wake-up away
-  /// without putting a deliberate one in its place would leave a deferred
-  /// envelope, or a batch in retry-wait, sitting until something unrelated woke
-  /// the session.
-  ///
-  /// `nextRetryAt` is the earliest due time across the inbox, the outbox and
-  /// the reconnect schedule, so one timer covers all three. It cannot spin: it
-  /// arms only for a time in the future, only when that time is earlier than
-  /// whatever it is already waiting for, and the cycle it eventually runs
-  /// either finishes the work or pushes the due time further out.
-  Future<void> _armRetryWake(DateTime? dueAt) async {
-    if (_disposed || dueAt == null) {
-      return;
+  /// Remember the deadline served even after its timer fires. Phase writes can
+  /// repeat the same minimum while a store cannot retire it. In that case look
+  /// beyond it for the next distinct deadline, including one inserted later.
+  Future<void> _armRetryWake(DateTime? minimum) async {
+    if (_disposed) return;
+    final read = ++_retryRead;
+    if (_observedMinimum != minimum) {
+      _observedMinimum = minimum;
+      _servicedThrough = null;
     }
-    final delay = dueAt.difference(_clock.now());
-    if (delay <= Duration.zero) {
-      return;
+    var dueAt = minimum;
+    final served = _servicedThrough;
+    if (served != null) {
+      final next = await _store.readNextRetryAfter(served);
+      if (_disposed || read != _retryRead || next is! Success<DateTime?>) {
+        return;
+      }
+      dueAt = next.value;
     }
-    final pending = _retryWakeAt;
-    if (pending != null && !dueAt.isBefore(pending)) {
-      return;
-    }
+    if (dueAt == _retryWakeAt) return;
     _retryWakeAt = dueAt;
-    await _delay.wait(delay);
-    if (_disposed || _retryWakeAt != dueAt) {
-      return;
-    }
+    final timer = _retryTimer = Object();
+    if (dueAt == null) return;
+    final delay = dueAt.difference(_clock.now());
+    await _delay.wait(delay.isNegative ? Duration.zero : delay);
+    if (_disposed || timer != _retryTimer) return;
     _retryWakeAt = null;
+    final now = _clock.now();
+    _servicedThrough = dueAt.isAfter(now) ? dueAt : now;
+    ++_retryRead;
     await _requestCycle();
+    if (timer == _retryTimer) unawaited(_armRetryWake(_observedMinimum));
   }
 
   Future<void> _recordHintAndDrain() async {

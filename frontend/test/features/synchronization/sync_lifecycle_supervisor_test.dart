@@ -14,6 +14,7 @@ import 'package:communication_platform/features/synchronization/application/sync
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/gateway_realtime_sync_adapter.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -242,6 +243,116 @@ void main() {
 
       await supervisor.dispose();
       await database.close();
+    },
+  );
+
+  test(
+    'late retry wakes once and a stalled minimum leaves later work reachable',
+    () async {
+      final database = LocalDatabase(NativeDatabase.memory());
+      addTearDown(database.close);
+      final store = DriftSyncStore(database, projectionWindow: Duration.zero);
+      final clock = AdvancingClock();
+      final start = clock.now();
+      final delay = ManualDelay();
+      final remote = CountingRemote();
+      final network = FakeNetworkPort(NetworkAvailability.available);
+      final supervisor = SyncLifecycleSupervisor(
+        engine: DurableSyncEngine(
+          store: store,
+          remote: remote,
+          inspector: const RetainingInspector(),
+          staleDeviceRefresh: const NoopStaleRefresh(),
+          clock: clock,
+          jitter: const ZeroJitter(),
+        ),
+        store: store,
+        realtime: FakeRealtimeSyncPort(),
+        network: network,
+        lifecycle: FakeLifecyclePort(ApplicationExecutionState.foreground),
+        polling: FakePollingPort(),
+        clock: clock,
+        jitter: const ZeroJitter(),
+        delay: delay,
+      );
+      addTearDown(supervisor.dispose);
+      // With no preparation port this row stays owed across every cycle.
+      await database
+          .into(database.pendingSendPreparations)
+          .insert(
+            PendingSendPreparationsCompanion.insert(
+              operationId: 'pending',
+              eventId: 'event',
+              localUserId: 'local',
+              localDeviceId: 'device',
+              peerUserId: 'peer',
+            ),
+          );
+      Future<void> setMinimum(DateTime due) async {
+        final projected = supervisor.projections.firstWhere(
+          (p) => p.nextRetryAt == due.toLocal(),
+        );
+        await database
+            .update(database.pendingSendPreparations)
+            .write(PendingSendPreparationsCompanion(nextAttemptAt: Value(due)));
+        await projected;
+      }
+
+      Future<void> advance(Duration duration) async {
+        clock.value = clock.value.add(duration);
+        delay.elapse(duration);
+        await pumpEvents();
+        await supervisor.waitForActiveCycle();
+        await pumpEvents();
+      }
+
+      await supervisor.start();
+      await advance(Duration.zero);
+      final baseline = remote.drains;
+      // Replace a future timer with a minimum already overdue when first seen.
+      await setMinimum(start.add(const Duration(seconds: 10)));
+      await setMinimum(start);
+      await advance(const Duration(milliseconds: 250));
+      expect(remote.drains, baseline + 1);
+      for (var i = 0; i < 3; i++) {
+        await store.markConnectionPhase(SyncConnectionPhase.online);
+        await advance(const Duration(seconds: 1));
+      }
+      expect(remote.drains, baseline + 1);
+
+      // A later inbox deadline sits behind the unchanged, unserviceable minimum.
+      final later = start.add(const Duration(seconds: 6));
+      await database
+          .into(database.inboxEnvelopes)
+          .insert(
+            InboxEnvelopesCompanion.insert(
+              envelopeId: '00000000-0000-4000-8000-000000000001',
+              processingState: InboxProcessingState.received.index,
+              sequence: 1,
+              envelopeCiphertext: Uint8List(1024),
+              nextAttemptAt: Value(later),
+            ),
+          );
+      await pumpEvents();
+      await advance(const Duration(seconds: 3));
+      expect(await database.select(database.inboxEnvelopes).get(), isEmpty);
+      expect(remote.drains, baseline + 2);
+      await advance(const Duration(seconds: 4));
+      expect(remote.drains, baseline + 2);
+
+      network.set(NetworkAvailability.unavailable);
+      await pumpEvents();
+      await setMinimum(start.add(const Duration(seconds: 9)));
+      await advance(const Duration(seconds: 1));
+      expect(remote.drains, baseline + 2);
+      network.set(NetworkAvailability.available);
+      await advance(Duration.zero);
+      expect(remote.drains, greaterThan(baseline + 2));
+      await setMinimum(start.add(const Duration(minutes: 1)));
+      await supervisor.dispose();
+      final beforeDispose = remote.drains;
+      await advance(const Duration(minutes: 2));
+      expect(remote.drains, beforeDispose);
     },
   );
 
@@ -477,7 +588,7 @@ void main() {
     late List<String> log;
     late _OrderedRealtime realtime;
     late FakeLifecyclePort lifecycle;
-    late _ManualDelay delay;
+    late ManualDelay delay;
 
     SyncLifecycleSupervisor supervisor(SocketFarewellPort farewell) {
       final clock = SupervisorClock();
@@ -508,7 +619,7 @@ void main() {
       log = [];
       realtime = _OrderedRealtime(log);
       lifecycle = FakeLifecyclePort(ApplicationExecutionState.foreground);
-      delay = _ManualDelay();
+      delay = ManualDelay();
     });
 
     tearDown(() => database.close());
@@ -987,7 +1098,7 @@ final class _Farewell implements SocketFarewellPort {
 
 /// Waits that end only when the test moves time past them. Time adds up:
 /// a wait begun at 0 for 200 ms ends once the elapsed total reaches 200 ms.
-final class _ManualDelay implements DelayPort {
+final class ManualDelay implements DelayPort {
   final waited = <Duration>[];
   final _pending = <(Duration, Completer<void>)>[];
   var _elapsed = Duration.zero;

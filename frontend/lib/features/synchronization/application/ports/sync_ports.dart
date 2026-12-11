@@ -17,6 +17,9 @@ abstract interface class DurableSyncStore implements Port {
 
   Future<Result<SyncProjection>> readProjection();
 
+  /// Next distinct deadline behind a minimum already serviced by the supervisor.
+  Future<Result<DateTime?>> readNextRetryAfter(DateTime deadline);
+
   Future<Result<void>> queuePreparedOperation({
     required String operationId,
     required String eventId,

@@ -336,10 +336,13 @@ final class AcknowledgementBatch {
   AcknowledgementBatch({
     required List<String> envelopeIds,
     required this.attempt,
-  }) : envelopeIds = List.unmodifiable(envelopeIds);
+    Set<String> heldSenders = const {},
+  }) : envelopeIds = List.unmodifiable(envelopeIds),
+       heldSenders = Set.unmodifiable(heldSenders);
 
   final List<String> envelopeIds;
   final int attempt;
+  final Set<String> heldSenders;
 }
 
 final class SyncProjection {
