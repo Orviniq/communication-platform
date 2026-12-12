@@ -137,26 +137,12 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
   @override
   Stream<SyncProjection> watchProjection() async* {
     await _ensureCheckpoint();
-    // Invalidate on changes to either queue or to initial-notice eligibility.
-    // Each emission reads both sources in the same snapshot as readProjection.
-    final changes = database.customSelect(
-      'SELECT 1',
-      readsFrom: {
-        database.syncCheckpoints,
-        database.inboxEnvelopes,
-        database.outboxOperations,
-        database.pendingSendPreparations,
-        database.groupOutboundObjects,
-        database.roomOutboundObjects,
-        database.localPreferences,
-        database.accountSessions,
-        database.secureSecrets,
-        database.blockedPeers,
-        database.securityPostures,
-      },
-    );
     yield* _conflated(
-      changes.watchSingle().asyncMap((_) => _readProjection()),
+      _projectionQuery().watchSingle().asyncMap(
+        (row) => row.read<bool>('has_initial_notices')
+            ? _readProjection()
+            : _projectionFromRow(row),
+      ),
       // Growth of the durable outbox is never held back. It is the one
       // transition in this projection that somebody is waiting on — a message
       // the user has already sent, whose only route out of this process is a
@@ -276,8 +262,8 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
     }
   }
 
-  Future<SyncProjection> _readProjection() => database.transaction(() async {
-    final row = await database.customSelect('''
+  Selectable<QueryRow> _projectionQuery() => database.customSelect(
+    '''
 SELECT
   c.highest_contiguous_acked_sequence,
   c.pruned_through,
@@ -285,6 +271,9 @@ SELECT
   c.connection_phase,
   c.reconnect_at,
   c.last_successful_sync_at,
+  EXISTS (SELECT 1 FROM local_preferences
+    WHERE preference_key GLOB '${DriftContactRepository.pendingInitialNoticePrefix}*'
+  ) AS has_initial_notices,
   (SELECT COUNT(*) FROM inbox_envelopes WHERE processing_state NOT IN (4, 5)) AS inbox_depth,
   (SELECT COUNT(*) FROM (
     SELECT operation_id FROM outbox_operations WHERE attempt_state IN (0, 1, 2)
@@ -300,7 +289,25 @@ SELECT
   )) AS next_retry_at
 FROM sync_checkpoint c
 WHERE c.singleton_id = 1
-''').getSingle();
+''',
+    readsFrom: {
+      database.syncCheckpoints,
+      database.inboxEnvelopes,
+      database.outboxOperations,
+      database.pendingSendPreparations,
+      database.groupOutboundObjects,
+      database.roomOutboundObjects,
+      database.localPreferences,
+      database.accountSessions,
+      database.secureSecrets,
+      database.blockedPeers,
+      database.securityPostures,
+    },
+  );
+
+  Future<SyncProjection> _readProjection() => database.transaction(() async {
+    final row = await _projectionQuery().getSingle();
+    if (!row.read<bool>('has_initial_notices')) return _projectionFromRow(row);
     final notices = await _readScheduledInitialNotices();
     var owedNotices = notices.length;
     if (notices.any((notice) => notice.operationId != null)) {
@@ -2428,8 +2435,8 @@ WHERE chat.kind = ${ConversationKind.direct.index}
 
   SyncProjection _projectionFromRow(
     QueryRow row, {
-    required int owedNotices,
-    required DateTime? nextRetryAt,
+    int owedNotices = 0,
+    DateTime? nextRetryAt,
   }) => SyncProjection(
     connectionPhase: _connectionPhase(row.read<int>('connection_phase')),
     queueGapState: row.read<int>('queue_gap_state') == 0
@@ -2441,7 +2448,7 @@ WHERE chat.kind = ${ConversationKind.direct.index}
     prunedThrough: row.read<int>('pruned_through'),
     inboxDepth: row.read<int>('inbox_depth'),
     outboxDepth: row.read<int>('outbox_depth') + owedNotices,
-    nextRetryAt: nextRetryAt,
+    nextRetryAt: nextRetryAt ?? row.readNullable<DateTime>('next_retry_at'),
     lastSuccessfulSyncAt: row.readNullable<DateTime>('last_successful_sync_at'),
   );
 

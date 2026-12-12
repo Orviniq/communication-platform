@@ -47,7 +47,7 @@ final class DriftContactRepository implements ContactLocalPort {
   });
 
   static const _trustPrefix = 'contact.trust.v1.';
-  static const _pendingInitialNoticePrefix =
+  static const pendingInitialNoticePrefix =
       'contact.pending_initial_notice.v1.';
   static const _identitySecretId = 'account-cross-signing-state-v1';
   static const _formatVersion = 1;
@@ -876,7 +876,7 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
     ContactTrustRecord trust,
   ) async {
     final peerId = trust.userId.toLowerCase();
-    final key = '$_pendingInitialNoticePrefix$peerId';
+    final key = '$pendingInitialNoticePrefix$peerId';
     if (trust.state != ContactTrustState.verified ||
         trust.confirmedMasterPublic == null) {
       await (database.delete(
@@ -1645,7 +1645,7 @@ ORDER BY peer_user_id
             .into(database.localPreferences)
             .insertOnConflictUpdate(
               LocalPreferencesCompanion.insert(
-                preferenceKey: '$_pendingInitialNoticePrefix$peerId',
+                preferenceKey: '$pendingInitialNoticePrefix$peerId',
                 valueCiphertext: _encodePendingInitialNotice(notice),
                 valueVersion: _formatVersion,
               ),
@@ -1673,7 +1673,7 @@ ORDER BY peer_user_id
     final row =
         await (database.select(database.localPreferences)..where(
               (entry) => entry.preferenceKey.equals(
-                '$_pendingInitialNoticePrefix$peerId',
+                '$pendingInitialNoticePrefix$peerId',
               ),
             ))
             .getSingleOrNull();
@@ -1694,7 +1694,7 @@ ORDER BY peer_user_id
         await (database.select(database.localPreferences)
               ..where(
                 (entry) =>
-                    entry.preferenceKey.like('$_pendingInitialNoticePrefix%'),
+                    entry.preferenceKey.like('$pendingInitialNoticePrefix%'),
               )
               ..orderBy([(entry) => OrderingTerm.asc(entry.preferenceKey)]))
             .get();
@@ -1706,7 +1706,7 @@ ORDER BY peer_user_id
     final notices = <PendingInitialVerificationNotice>[];
     for (final row in rows) {
       final peerId = row.preferenceKey.substring(
-        _pendingInitialNoticePrefix.length,
+        pendingInitialNoticePrefix.length,
       );
       final notice = _validatedPendingInitialNotice(
         peerId: peerId,
@@ -1755,7 +1755,7 @@ ORDER BY peer_user_id
             )) {
           return const Result.success(false);
         }
-        final key = '$_pendingInitialNoticePrefix${expected.peerUserId}';
+        final key = '$pendingInitialNoticePrefix${expected.peerUserId}';
         if (replacement == null) {
           final captured = expected.capturedClaimRawNoticeBytes;
           if (satisfiedClaimSubjectUserId != null && captured != null) {
