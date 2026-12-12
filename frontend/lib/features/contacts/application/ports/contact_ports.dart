@@ -225,6 +225,7 @@ abstract interface class ContactLocalPort implements Port {
   Future<Result<PendingInitialVerificationNotice?>>
   writeVerifiedTrustWithInitialNotice({
     required ContactTrustRecord trust,
+    LocalAccountIdentity? expectedOwner,
     String? operationId,
     String? eventId,
   });
@@ -235,17 +236,10 @@ abstract interface class ContactLocalPort implements Port {
   Future<List<PendingInitialVerificationNotice>>
   readAllPendingInitialVerificationNotices();
 
-  Future<Result<void>> updatePendingInitialVerificationNoticeOperation({
-    required String peerUserId,
-    required String operationId,
-    required String eventId,
-    required Uint8List confirmedMasterPublic,
-  });
-
-  Future<void> clearPendingInitialVerificationNotice({
-    required String peerUserId,
-    String? operationId,
-    Uint8List? confirmedMasterPublic,
+  Future<Result<bool>> replacePendingInitialVerificationNotice({
+    required PendingInitialVerificationNotice expected,
+    required PendingInitialVerificationNotice? replacement,
+    String? satisfiedClaimSubjectUserId,
   });
 
   Future<List<ContactTrustRecord>> readAllTrustRecords();
@@ -307,6 +301,7 @@ abstract interface class VerificationNoticeDispatchPort implements Port {
     required String peerUserId,
     required Uint8List noticeBytes,
     required bool includeOwnDevices,
+    Future<Result<void>> Function()? canCommit,
   });
 }
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
@@ -48,6 +49,7 @@ import 'package:communication_platform/features/synchronization/infrastructure/p
 import 'package:communication_platform/features/voice/application/ports/room_ports.dart';
 import 'package:communication_platform/features/voice/application/room_inbound_coordinator.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/application_event_harness.dart';
@@ -75,6 +77,7 @@ void main() {
     late PairwiseOpaqueEnvelopeInspector inspector;
     late DurableSyncEngine engine;
     late Set<String> authorizedGroups;
+    Directory? restartDirectory;
 
     final ownMaster = _fill(0xa1, 32);
     final ownSigning = _fill(0xa2, 32);
@@ -87,48 +90,62 @@ void main() {
     var nextSequence = 1;
     var nextMsgNumber = 1;
 
-    void configureInbox(PairwiseLiveDeviceResolverPort liveDevices) {
-      inspector = PairwiseOpaqueEnvelopeInspector(
-        localDeviceId: localDeviceId,
-        store: device.store,
-        liveDevices: liveDevices,
-        crypto: crypto,
-        applicationProtocol: protocol,
-        deviceControlCrypto: deviceControl,
-        contactControlCrypto: controlCrypto,
-        isBlocked: (id) async =>
-            (await contacts.readBlockedPeer(id))?.blocked ?? false,
-        contacts: contacts,
-        identityCrypto: const _IdentityCrypto(),
-        peerIdentityRemote: remote,
-        ownDeviceVerification: authService,
-        isAuthorizedGroupContext:
-            ({
-              required String conversationId,
-              required String senderUserId,
-            }) async => authorizedGroups.contains(conversationId),
-        conversationResolver: DriftApplicationConversationResolver(
-          database: device.database,
-          protocol: protocol,
-          groupMembership: _GroupMembership(authorizedGroups),
-        ),
-        currentUserId: localUserId,
+    PairwiseOpaqueEnvelopeInspector buildInspector({
+      required VolatileDevice target,
+      required DriftContactRepository repository,
+      required DriftSyncStore syncStore,
+      required PairwiseLiveDeviceResolverPort liveDevices,
+      required ClientAuthenticationService authentication,
+    }) => PairwiseOpaqueEnvelopeInspector(
+      localDeviceId: target.deviceId,
+      store: target.store,
+      liveDevices: liveDevices,
+      crypto: crypto,
+      applicationProtocol: protocol,
+      deviceControlCrypto: deviceControl,
+      contactControlCrypto: controlCrypto,
+      isBlocked: (id) async =>
+          (await repository.readBlockedPeer(id))?.blocked ?? false,
+      contacts: repository,
+      identityCrypto: const _IdentityCrypto(),
+      peerIdentityRemote: remote,
+      ownDeviceVerification: authentication,
+      isAuthorizedGroupContext:
+          ({
+            required String conversationId,
+            required String senderUserId,
+          }) async => authorizedGroups.contains(conversationId),
+      conversationResolver: DriftApplicationConversationResolver(
+        database: target.database,
+        protocol: protocol,
+        groupMembership: _GroupMembership(authorizedGroups),
+      ),
+      currentUserId: target.userId,
+      clock: clock,
+      groupInbound: GroupInboundCoordinator(
+        repository: const _UnusedGroups(),
+        crypto: const _UnusedGroups(),
+        liveDevices: const _UnusedGroups(),
         clock: clock,
-        groupInbound: GroupInboundCoordinator(
-          repository: const _UnusedGroups(),
-          crypto: const _UnusedGroups(),
-          liveDevices: const _UnusedGroups(),
-          clock: clock,
-          localUserId: localUserId,
-        ),
-        roomInbound: RoomInboundCoordinator(
-          repository: const _UnusedRooms(),
-          crypto: const _UnusedRooms(),
-          liveDevices: const _UnusedRooms(),
-          clock: clock,
-          localUserId: localUserId,
-        ),
-        heldSessions: sync,
+        localUserId: target.userId,
+      ),
+      roomInbound: RoomInboundCoordinator(
+        repository: const _UnusedRooms(),
+        crypto: const _UnusedRooms(),
+        liveDevices: const _UnusedRooms(),
+        clock: clock,
+        localUserId: target.userId,
+      ),
+      heldSessions: syncStore,
+    );
+
+    void configureInbox(PairwiseLiveDeviceResolverPort liveDevices) {
+      inspector = buildInspector(
+        target: device,
+        repository: contacts,
+        syncStore: sync,
+        liveDevices: liveDevices,
+        authentication: authService,
       );
       engine = DurableSyncEngine(
         store: sync,
@@ -141,6 +158,54 @@ void main() {
         postInboxCommitWork: _PostWork(authService, sync),
       );
     }
+
+    void configureAuthentication() {
+      authService = ClientAuthenticationService(
+        remote: remote,
+        local: contacts,
+        crypto: const _IdentityCrypto(),
+        controlCrypto: controlCrypto,
+        applicationProtocol: protocol,
+        noticeDispatch: PairwiseVerificationNoticeDispatcher(
+          coordinator: () async => fanout,
+          local: contacts,
+        ),
+        clock: clock,
+      );
+      fanout = PairwiseFanoutCoordinator(
+        store: device.store,
+        liveDevices: ContactPairwiseLiveDeviceResolverAdapter(
+          delegate: authService,
+          currentUserId: localUserId,
+        ),
+        claims: ContactSelectivePairwiseClaimAdapter(
+          delegate: authService,
+          currentUserId: localUserId,
+        ),
+        crypto: NativePairwiseOutboundPreparation(crypto),
+        clock: clock,
+        isDirectMutual: (id) async =>
+            (await contacts.readDirectConversationTrustState(id)) ==
+            DirectConversationTrustState.mutual,
+      );
+    }
+
+    SyncLifecycleSupervisor makeSupervisor(
+      lifecycle.ManualDelay delay, {
+      lifecycle.FakeRealtimeSyncPort? realtime,
+    }) => SyncLifecycleSupervisor(
+      engine: engine,
+      store: sync,
+      realtime: realtime ?? lifecycle.FakeRealtimeSyncPort(),
+      network: lifecycle.FakeNetworkPort(NetworkAvailability.available),
+      lifecycle: lifecycle.FakeLifecyclePort(
+        ApplicationExecutionState.foreground,
+      ),
+      polling: lifecycle.FakePollingPort(),
+      clock: clock,
+      jitter: const _ZeroJitter(),
+      delay: delay,
+    );
 
     setUp(() async {
       nextSequence = 1;
@@ -208,34 +273,7 @@ void main() {
         },
       );
 
-      authService = ClientAuthenticationService(
-        remote: remote,
-        local: contacts,
-        crypto: const _IdentityCrypto(),
-        controlCrypto: controlCrypto,
-        applicationProtocol: protocol,
-        noticeDispatch: PairwiseVerificationNoticeDispatcher(
-          coordinator: () async => fanout,
-          local: contacts,
-        ),
-        clock: clock,
-      );
-      fanout = PairwiseFanoutCoordinator(
-        store: device.store,
-        liveDevices: ContactPairwiseLiveDeviceResolverAdapter(
-          delegate: authService,
-          currentUserId: localUserId,
-        ),
-        claims: ContactSelectivePairwiseClaimAdapter(
-          delegate: authService,
-          currentUserId: localUserId,
-        ),
-        crypto: NativePairwiseOutboundPreparation(crypto),
-        clock: clock,
-        isDirectMutual: (id) async =>
-            (await contacts.readDirectConversationTrustState(id)) ==
-            DirectConversationTrustState.mutual,
-      );
+      configureAuthentication();
       senders = _InboundResolver(
         localDeviceId: localDeviceId,
         ownMaster: ownMaster,
@@ -246,7 +284,11 @@ void main() {
       configureInbox(senders);
     });
 
-    tearDown(() => device.close());
+    tearDown(() async {
+      await device.close();
+      await restartDirectory?.delete(recursive: true);
+      restartDirectory = null;
+    });
 
     Future<Uint8List> encodeKind3Notice({
       required String signerId,
@@ -1182,8 +1224,90 @@ void main() {
     );
 
     test(
-      'initial-send recovery after interrupted confirmOutOfBand reaches MUTUAL on both sides without manual action',
+      'a supervised retry prepares the second verification notice without an inbound hint',
       () async {
+        final firstDevice = await VolatileDevice.open(
+          userId: peerUserId,
+          deviceId: peerDeviceId,
+        );
+        addTearDown(firstDevice.close);
+        await _seedIdentity(
+          firstDevice.database,
+          master: peerMaster,
+          signing: peerSigning,
+          userId: peerUserId,
+          deviceId: peerDeviceId,
+        );
+        final firstContacts = DriftContactRepository(
+          firstDevice.database,
+          crypto: const _IdentityCrypto(),
+          clock: clock.now,
+        );
+        final firstAuth = ClientAuthenticationService(
+          remote: remote,
+          local: firstContacts,
+          crypto: const _IdentityCrypto(),
+          clock: clock,
+        );
+        expect(
+          await firstAuth.confirmOutOfBand(
+            userId: localUserId,
+            exactMasterPublic: ownMaster,
+          ),
+          isA<Success<ContactTrustRecord>>(),
+        );
+        final firstChatOpen = Completer<void>();
+        final firstChatMutual = Completer<void>();
+        final firstChat = firstContacts.watchContact(localUserId).listen((
+          projection,
+        ) {
+          switch (projection?.directTrustState) {
+            case DirectConversationTrustState.awaitingPeer
+                when !firstChatOpen.isCompleted:
+              firstChatOpen.complete();
+            case DirectConversationTrustState.mutual
+                when !firstChatMutual.isCompleted:
+              firstChatMutual.complete();
+            default:
+              break;
+          }
+        });
+        addTearDown(firstChat.cancel);
+        await firstChatOpen.future.timeout(const Duration(seconds: 3));
+        final firstSync = DriftSyncStore(firstDevice.database, clock: clock);
+        final firstRemote = _InboxRemote();
+        final firstEngine = DurableSyncEngine(
+          store: firstSync,
+          remote: firstRemote,
+          inspector: buildInspector(
+            target: firstDevice,
+            repository: firstContacts,
+            syncStore: firstSync,
+            liveDevices: ContactPairwiseLiveDeviceResolverAdapter(
+              delegate: firstAuth,
+              currentUserId: peerUserId,
+            ),
+            authentication: firstAuth,
+          ),
+          staleDeviceRefresh: const _NoopStaleRefresh(),
+          clock: clock,
+          jitter: const _ZeroJitter(),
+        );
+
+        final additionalDevices = [
+          for (var n = 0; n < 10; n++)
+            protocolUuidString(sequentialId(120 + n)),
+        ];
+        remote.devicesByUser[peerUserId]!.addAll([
+          for (var n = 0; n < additionalDevices.length; n++)
+            _signedDevice(additionalDevices[n], identity: 0x30 + n),
+        ]);
+        final intendedPeerTargets =
+            remote.devicesByUser[peerUserId]!
+                .map((device) => device.deviceId)
+                .toList()
+              ..sort();
+
         // Peer B requests a reply before Peer A confirms.
         final peerNotice = await encodeKind3Notice(
           signerId: peerUserId,
@@ -1213,8 +1337,18 @@ void main() {
           isTrue,
         );
 
-        // Interrupt dispatch after the trust write (batched peer read fails during fanout).
-        remote.failBatchedPeerStates = true;
+        final delay = lifecycle.ManualDelay();
+        final supervisor = makeSupervisor(delay);
+        addTearDown(supervisor.dispose);
+        await supervisor.start();
+        final scheduled = supervisor.projections.firstWhere(
+          (value) => value.nextRetryAt != null,
+        );
+
+        // Interrupt preparation after the local trust write.
+        remote.batchedPeerStateFailure = const TransportFailure(
+          TransportFailureKind.offline,
+        );
         final confirmed = await authService.confirmOutOfBand(
           userId: peerUserId,
           exactMasterPublic: peerMaster,
@@ -1228,22 +1362,39 @@ void main() {
           (await contacts.readVerificationClaim(peerUserId))!.replyRequested,
           isTrue,
         );
+        final obligation = (await contacts.readPendingInitialVerificationNotice(
+          peerUserId,
+        ))!;
         expect(
-          await contacts.readPendingInitialVerificationNotice(peerUserId),
-          isNotNull,
+          await device.database.select(device.database.outboxOperations).get(),
+          isEmpty,
         );
         expect(syncRemote.sentBatches, isEmpty);
 
-        // Restore dispatch and run eligible sync work without another manual action.
-        remote.failBatchedPeerStates = false;
-        await engine.synchronize();
+        final projection =
+            await sync.readProjection() as Success<SyncProjection>;
+        final dueAt = clock.now().add(const Duration(seconds: 1));
+        expect(projection.value.nextRetryAt?.toUtc(), dueAt);
+        expect(
+          (await scheduled.timeout(const Duration(seconds: 3))).nextRetryAt,
+          projection.value.nextRetryAt,
+        );
+        remote.batchedPeerStateFailure = null;
+        clock.current = dueAt;
+        delay.elapse(const Duration(seconds: 1));
+        await Future<void>.delayed(Duration.zero);
+        await supervisor.waitForActiveCycle();
 
         expect(syncRemote.sentBatches, hasLength(1));
+        final batch = syncRemote.sentBatches.single;
+        expect(batch.operationId, obligation.operationId);
+        expect(batch.eventId, obligation.eventId);
         expect(
           syncRemote.sentBatches.single.targets.map((t) => t.recipientDeviceId),
           unorderedEquals([
-            peerDeviceId,
-            secondPeerDeviceId,
+            ...intendedPeerTargets.take(
+              PairwiseFanoutCoordinator.maximumNoticePeerDevices,
+            ),
             secondLocalDeviceId,
           ]),
         );
@@ -1301,36 +1452,260 @@ void main() {
         expect(protocolUuidString(decodedForPeer.subjectUserId), peerUserId);
         expect(decodedForPeer.subjectMasterPublic, orderedEquals(peerMaster));
 
-        final peerSideTrust = ContactTrustRecord(
-          userId: localUserId,
-          state: ContactTrustState.verified,
-          identity: remote.identities[localUserId]!,
-          confirmedMasterPublic: ownMaster,
+        // Deliver the persisted fan-out ciphertext through the receiver's inbox.
+        final receivedId = protocolUuidString(sequentialId(150));
+        firstRemote.drainQueue.add(
+          SyncEnvelope(
+            id: receivedId,
+            sequence: 1,
+            exactCiphertext: peerCopy.exactCiphertext,
+          ),
         );
-        final peerSideClaim = PeerVerificationClaim(
-          peerUserId: localUserId,
-          signerUserId: localUserId,
-          subjectUserId: peerUserId,
-          subjectMasterPublic: peerMaster,
-          signature: decodedForPeer.signature,
-          rawNoticeBytes: encodeKind3VerificationNoticeBytes(decodedForPeer),
-          replyRequested: decodedForPeer.replyRequested,
-          receivedAtMs: clock.now().millisecondsSinceEpoch,
+        await firstEngine.synchronize();
+        expect(firstRemote.acked, [receivedId]);
+        await firstChatMutual.future.timeout(const Duration(seconds: 3));
+        final persisted = await device.database
+            .select(device.database.outboxOperations)
+            .get();
+        expect(persisted, hasLength(batch.targets.length));
+        for (final row in persisted) {
+          expect(row.operationId, batch.operationId);
+          expect(row.eventId, batch.eventId);
+          final copy = batch.targets.singleWhere(
+            (target) => target.recipientDeviceId == row.recipientDeviceId,
+          );
+          expect(
+            copy.exactCiphertext,
+            orderedEquals(row.exactRecipientCiphertext),
+          );
+        }
+        delay.elapse(const Duration(minutes: 20));
+        await supervisor.waitForActiveCycle();
+        expect(syncRemote.sentBatches, hasLength(1));
+      },
+    );
+
+    test(
+      'a reopened store wakes a legacy obligation, honors retry-after and ignores early hints',
+      () async {
+        await seedVerifiedPeer();
+        final legacyEvent = protocolBytesToHex(sequentialId(201));
+        final legacyOperation = 'verify-notice:$legacyEvent';
+        final stored =
+            (await contacts.readTrust(peerUserId)
+                    as Success<ContactTrustRecord?>)
+                .value!;
+        expect(
+          await contacts.writeVerifiedTrustWithInitialNotice(
+            trust: stored,
+            operationId: legacyOperation,
+            eventId: legacyEvent,
+          ),
+          isA<Success<PendingInitialVerificationNotice?>>(),
+        );
+
+        final temp = await Directory.systemTemp.createTemp(
+          'initial-notice-restart',
+        );
+        restartDirectory = temp;
+        final file = File('${temp.path}/protected.sqlite');
+        await device.database.customStatement('VACUUM INTO ?', [file.path]);
+        final reopened = await VolatileDevice.open(
+          userId: localUserId,
+          deviceId: localDeviceId,
+          existingDatabase: LocalDatabase(NativeDatabase(file)),
+        );
+        await device.close();
+        device = reopened;
+        contacts = DriftContactRepository(
+          device.database,
+          crypto: const _IdentityCrypto(),
+          clock: clock.now,
+        );
+        sync = DriftSyncStore(device.database, clock: clock);
+        configureAuthentication();
+        configureInbox(senders);
+        final legacy = (await contacts.readPendingInitialVerificationNotice(
+          peerUserId,
+        ))!;
+        expect(legacy.operationId, legacyOperation);
+        expect(legacy.nextAttemptAt, isNull);
+        expect(legacy.attempt, 0);
+
+        // A different active account cannot see or schedule the old obligation.
+        await _seedIdentity(
+          device.database,
+          master: peerMaster,
+          signing: peerSigning,
+          userId: peerUserId,
+          deviceId: peerDeviceId,
         );
         expect(
-          evaluateDirectConversationTrustState(
-            isBlocked: false,
-            trust: peerSideTrust,
-            claim: peerSideClaim,
-            ownMasterPublic: peerMaster,
-            ownUserId: peerUserId,
-            claimSignatureValid: true,
-            nowMs: clock.now().millisecondsSinceEpoch,
-          ),
-          DirectConversationTrustState.mutual,
+          await contacts.readPendingInitialVerificationNotice(peerUserId),
+          isNull,
+        );
+        expect((await sync.watchProjection().first).outboxDepth, 0);
+        expect(
+          (await sync.readProjection() as Success<SyncProjection>)
+              .value
+              .outboxDepth,
+          0,
+        );
+        await _seedIdentity(
+          device.database,
+          master: ownMaster,
+          signing: ownSigning,
+        );
+        expect((await sync.watchProjection().first).outboxDepth, 1);
+
+        final delay = lifecycle.ManualDelay();
+        final realtime = lifecycle.FakeRealtimeSyncPort();
+        final supervisor = makeSupervisor(delay, realtime: realtime);
+        addTearDown(supervisor.dispose);
+        const wait = Duration(seconds: 9);
+        remote.batchedPeerStateFailure = const BackendFailure(
+          BackendFailureCode.throttled,
+          retryAfter: wait,
+        );
+        final firstDeadline = clock.now().add(wait);
+        final scheduled = supervisor.projections.firstWhere(
+          (value) => value.nextRetryAt == firstDeadline,
+        );
+        await supervisor.start();
+        expect(
+          (await scheduled.timeout(const Duration(seconds: 3))).outboxDepth,
+          1,
+        );
+        expect(remote.batchedPeerStateReads, 1);
+        expect(
+          (await sync.readNextRetryAfter(clock.now()) as Success<DateTime?>)
+              .value,
+          firstDeadline,
+        );
+        expect(
+          (await sync.readNextRetryAfter(firstDeadline) as Success<DateTime?>)
+              .value,
+          isNull,
+        );
+
+        realtime.hint();
+        await Future<void>.delayed(Duration.zero);
+        await supervisor.waitForActiveCycle();
+        expect(remote.batchedPeerStateReads, 1);
+
+        final secondDeadline = firstDeadline.add(wait);
+        final rescheduled = supervisor.projections.firstWhere(
+          (value) => value.nextRetryAt == secondDeadline,
+        );
+        clock.current = firstDeadline;
+        delay.elapse(wait);
+        await rescheduled.timeout(const Duration(seconds: 3));
+        final backedOff = (await contacts.readPendingInitialVerificationNotice(
+          peerUserId,
+        ))!;
+        expect(backedOff.attempt, 2);
+        expect(backedOff.nextAttemptAt, secondDeadline);
+        expect(backedOff.operationId, legacyOperation);
+        expect(syncRemote.sentBatches, isEmpty);
+
+        // Blocking suppresses both depth and the wake, even if a hint arrives.
+        final blocked = supervisor.projections.firstWhere(
+          (value) => value.outboxDepth == 0,
+        );
+        await device.database.writeTransaction(
+          () => contacts.applyBlockedPeerRecordsInsideTransaction([
+            BlockedPeerRecord(
+              targetUserId: protocolUuidBytes(peerUserId),
+              revision: 1,
+              authorDeviceId: protocolUuidBytes(localDeviceId),
+              blocked: true,
+            ),
+          ], ownUserId: localUserId),
+        );
+        expect(
+          (await blocked.timeout(const Duration(seconds: 3))).nextRetryAt,
+          isNull,
+        );
+        expect(
+          (await sync.readProjection() as Success<SyncProjection>)
+              .value
+              .nextRetryAt,
+          isNull,
+        );
+        remote.batchedPeerStateFailure = null;
+        clock.current = secondDeadline;
+        delay.elapse(wait);
+        realtime.hint();
+        await Future<void>.delayed(Duration.zero);
+        await supervisor.waitForActiveCycle();
+        expect(remote.batchedPeerStateReads, 2);
+        expect(
+          await device.database.select(device.database.outboxOperations).get(),
+          isEmpty,
         );
       },
     );
+
+    for (final changeKey in [false, true]) {
+      test(
+        'competing cycle during initial preparation, changed key=$changeKey',
+        () async {
+          final preparationStarted = Completer<void>();
+          final resumePreparation = Completer<void>();
+          remote.beforeClaim = () async {
+            if (!preparationStarted.isCompleted) preparationStarted.complete();
+            await resumePreparation.future;
+          };
+          final confirmation = authService.confirmOutOfBand(
+            userId: peerUserId,
+            exactMasterPublic: peerMaster,
+          );
+          await preparationStarted.future.timeout(const Duration(seconds: 3));
+          final pending = (await contacts.readPendingInitialVerificationNotice(
+            peerUserId,
+          ))!;
+          final cycle = engine.synchronize();
+          try {
+            if (changeKey) {
+              await contacts.writeTrust(
+                ContactTrustRecord(
+                  userId: peerUserId,
+                  state: ContactTrustState.masterKeyChanged,
+                  identity: remote.identities[peerUserId]!,
+                  confirmedMasterPublic: peerMaster,
+                ),
+              );
+            }
+          } finally {
+            resumePreparation.complete();
+          }
+          expect(await confirmation, isA<Success<ContactTrustRecord>>());
+          await cycle;
+          await engine.synchronize();
+          final targets = await device.database
+              .select(device.database.outboxOperations)
+              .get();
+          if (changeKey) {
+            expect(targets, isEmpty);
+            expect(syncRemote.sentBatches, isEmpty);
+          } else {
+            expect(targets, hasLength(3));
+            expect(targets.map((target) => target.operationId).toSet(), {
+              pending.operationId,
+            });
+            expect(targets.map((target) => target.eventId).toSet(), {
+              pending.eventId,
+            });
+            expect(syncRemote.sentBatches, hasLength(1));
+          }
+          expect(remote.batchedPeerStateReads, 1);
+          expect(
+            await contacts.readPendingInitialVerificationNotice(peerUserId),
+            isNull,
+          );
+        },
+      );
+    }
 
     test(
       'peer-only reply recovery retries after interrupted dispatch without duplicating on subsequent sync',
@@ -1368,7 +1743,9 @@ void main() {
             ),
           ),
         );
-        remote.failBatchedPeerStates = true;
+        remote.batchedPeerStateFailure = const TransportFailure(
+          TransportFailureKind.offline,
+        );
         await engine.synchronize();
 
         expect(
@@ -1382,7 +1759,7 @@ void main() {
         expect(syncRemote.sentBatches, hasLength(1));
 
         // Restore dispatch and run sync -> peer-only reply sends once and clears replyRequested.
-        remote.failBatchedPeerStates = false;
+        remote.batchedPeerStateFailure = null;
         await engine.synchronize();
         expect(syncRemote.sentBatches, hasLength(2));
         expect(
@@ -1440,16 +1817,16 @@ Future<void> _seedIdentity(
   LocalDatabase db, {
   required Uint8List master,
   required Uint8List signing,
+  String userId = localUserId,
+  String deviceId = localDeviceId,
 }) async {
   await db
       .into(db.accountSessions)
       .insertOnConflictUpdate(
         AccountSessionsCompanion.insert(
           singletonId: const Value(1),
-          userIdCiphertext: Uint8List.fromList(utf8.encode(localUserId)),
-          deviceIdCiphertext: Value(
-            Uint8List.fromList(utf8.encode(localDeviceId)),
-          ),
+          userIdCiphertext: Uint8List.fromList(utf8.encode(userId)),
+          deviceIdCiphertext: Value(Uint8List.fromList(utf8.encode(deviceId))),
           scope: 1,
           tokenMetadataCiphertext: Uint8List(0),
           serverProfileCiphertext: Uint8List.fromList(utf8.encode('alice')),
@@ -1458,7 +1835,7 @@ Future<void> _seedIdentity(
   final pkg = BytesBuilder(copy: false)
     ..add('CPIDV001'.codeUnits)
     ..addByte(0)
-    ..add(protocolUuidBytes(localUserId))
+    ..add(protocolUuidBytes(userId))
     ..add(master)
     ..add(_fill(0xa3, 32))
     ..add(signing)
@@ -1599,7 +1976,7 @@ final class _IdentityCrypto implements IdentityCryptoPort {
   }) async => Result.success(
     UserSigningAttestation(
       _sig(
-        protocolUuidBytes(localUserId),
+        localIdentity.userId,
         localIdentity.userSigningPub,
         peerUserId,
         peerMasterPublic,
@@ -1792,7 +2169,9 @@ final class _PeerRemote implements PeerIdentityRemotePort {
 
   final Map<String, PeerIdentityPublic> identities;
   final Map<String, List<PeerPublicDevice>> devicesByUser;
-  var failBatchedPeerStates = false;
+  Failure? batchedPeerStateFailure;
+  var batchedPeerStateReads = 0;
+  Future<void> Function()? beforeClaim;
   Failure? nextIdentityFailure;
 
   @override
@@ -1843,41 +2222,48 @@ final class _PeerRemote implements PeerIdentityRemotePort {
   @override
   Future<Result<Map<String, PeerStateRead>>> fetchPeerStates(
     List<PeerStateQuery> peers,
-  ) async => failBatchedPeerStates
-      ? const Result.failure(TransportFailure(TransportFailureKind.offline))
-      : Result.success({
-          for (final q in peers)
-            q.userId: PeerStateUpdated(
-              identity: identities[q.userId],
-              identityEtag: '"id-1"',
-              devices: devicesByUser[q.userId]!,
-              logHeadSequence: 0,
-              etag: '"state-1"',
-            ),
-        });
+  ) async {
+    batchedPeerStateReads++;
+    if (batchedPeerStateFailure case final failure?) {
+      return Result.failure(failure);
+    }
+    return Result.success({
+      for (final q in peers)
+        q.userId: PeerStateUpdated(
+          identity: identities[q.userId],
+          identityEtag: '"id-1"',
+          devices: devicesByUser[q.userId]!,
+          logHeadSequence: 0,
+          etag: '"state-1"',
+        ),
+    });
+  }
 
   @override
   Future<Result<List<ClaimedPrekeyBundle>>> claimPrekeyBundles({
     required String userId,
     required List<String> deviceIds,
-  }) async => Result.success([
-    for (final id in deviceIds)
-      ClaimedPrekeyBundle(
-        deviceId: id,
-        registrationId: 7,
-        identityPublic: devicesByUser[userId]!
-            .firstWhere((d) => d.deviceId == id)
-            .identityPublic,
-        signedPrekeyId: 1,
-        signedPrekeyPublic: _fill(0x27, 32),
-        signedPrekeySignature: _fill(0x28, 64),
-        crossSignature: _fill(0x44, 64),
-        bundleVersion: 1,
-        pqSignedPrekeyId: 2,
-        pqSignedPrekeyPublic: _fill(0x29, 1184),
-        pqSignedPrekeySignature: _fill(0x2a, 64),
-      ),
-  ]);
+  }) async {
+    await beforeClaim?.call();
+    return Result.success([
+      for (final id in deviceIds)
+        ClaimedPrekeyBundle(
+          deviceId: id,
+          registrationId: 7,
+          identityPublic: devicesByUser[userId]!
+              .firstWhere((d) => d.deviceId == id)
+              .identityPublic,
+          signedPrekeyId: 1,
+          signedPrekeyPublic: _fill(0x27, 32),
+          signedPrekeySignature: _fill(0x28, 64),
+          crossSignature: _fill(0x44, 64),
+          bundleVersion: 1,
+          pqSignedPrekeyId: 2,
+          pqSignedPrekeyPublic: _fill(0x29, 1184),
+          pqSignedPrekeySignature: _fill(0x2a, 64),
+        ),
+    ]);
+  }
 }
 
 final class _InboundResolver implements PairwiseLiveDeviceResolverPort {

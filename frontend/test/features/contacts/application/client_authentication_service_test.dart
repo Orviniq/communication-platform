@@ -596,6 +596,7 @@ void main() {
 
         // Retry via post-inbox work sends the initial batch (peer + own devices),
         // satisfies the captured claim, spends zero daily quota, and triggers no second reply.
+        harness.clock.current = obligation.nextAttemptAt!;
         final recovered = await harness.service.processPostInboxNotices(
           queueGapPending: false,
         );
@@ -991,6 +992,7 @@ void main() {
           ));
           throw StateError('crash after prepare');
         };
+        harness.clock.current = savedObligation.nextAttemptAt!;
         await restarted.processPostInboxNotices(queueGapPending: false);
         expect(restartedDispatches.sent, hasLength(1));
         expect(
@@ -1000,6 +1002,10 @@ void main() {
 
         // Second retry reuses exact same operationId & eventId, includes own devices,
         // retires obligation, and leaves daily quota unspent.
+        harness.clock.current =
+            (await harness.local.readPendingInitialVerificationNotice(
+              _peerUserId,
+            ))!.nextAttemptAt!;
         expect(
           await restarted.processPostInboxNotices(queueGapPending: false),
           isTrue,
@@ -1899,7 +1905,12 @@ final class _NoticeDispatch implements VerificationNoticeDispatchPort {
     required String peerUserId,
     required Uint8List noticeBytes,
     required bool includeOwnDevices,
+    Future<Result<void>> Function()? canCommit,
   }) async {
+    final allowed = await canCommit?.call();
+    if (allowed case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
     final callback = onSend;
     if (callback != null) {
       final result = await callback((
@@ -2311,6 +2322,7 @@ final class _Local implements ContactLocalPort {
   Future<Result<PendingInitialVerificationNotice?>>
   writeVerifiedTrustWithInitialNotice({
     required ContactTrustRecord trust,
+    LocalAccountIdentity? expectedOwner,
     String? operationId,
     String? eventId,
   }) async {
@@ -2355,52 +2367,29 @@ final class _Local implements ContactLocalPort {
       pendingInitialNotices.values.toList(growable: false);
 
   @override
-  Future<Result<void>> updatePendingInitialVerificationNoticeOperation({
-    required String peerUserId,
-    required String operationId,
-    required String eventId,
-    required Uint8List confirmedMasterPublic,
+  Future<Result<bool>> replacePendingInitialVerificationNotice({
+    required PendingInitialVerificationNotice expected,
+    required PendingInitialVerificationNotice? replacement,
+    String? satisfiedClaimSubjectUserId,
   }) async {
-    final peerId = peerUserId.toLowerCase();
-    final existing = pendingInitialNotices[peerId];
-    if (existing == null ||
-        !_bytesEqual(existing.confirmedMasterPublic, confirmedMasterPublic)) {
-      return const Result.failure(
-        ValidationFailure(ValidationFailureKind.conflict),
-      );
+    final peerId = expected.peerUserId;
+    if (!identical(pendingInitialNotices[peerId], expected)) {
+      return const Result.success(false);
     }
-    pendingInitialNotices[peerId] = PendingInitialVerificationNotice(
-      subjectUserId: existing.subjectUserId,
-      subjectMasterPublic: existing.subjectMasterPublic,
-      peerUserId: existing.peerUserId,
-      confirmedMasterPublic: existing.confirmedMasterPublic,
-      replyRequested: existing.replyRequested,
-      operationId: operationId,
-      eventId: eventId,
-      capturedClaimRawNoticeBytes: existing.capturedClaimRawNoticeBytes,
-    );
-    return const Result.success(null);
-  }
-
-  @override
-  Future<void> clearPendingInitialVerificationNotice({
-    required String peerUserId,
-    String? operationId,
-    Uint8List? confirmedMasterPublic,
-  }) async {
-    final peerId = peerUserId.toLowerCase();
-    final existing = pendingInitialNotices[peerId];
-    if (existing == null) {
-      return;
+    if (replacement == null) {
+      final captured = expected.capturedClaimRawNoticeBytes;
+      if (satisfiedClaimSubjectUserId != null && captured != null) {
+        await clearVerificationClaimReplyRequested(
+          peerUserId: peerId,
+          rawNoticeBytes: captured,
+          subjectUserId: satisfiedClaimSubjectUserId,
+        );
+      }
+      pendingInitialNotices.remove(peerId);
+    } else {
+      pendingInitialNotices[peerId] = replacement;
     }
-    if (operationId != null && existing.operationId != operationId) {
-      return;
-    }
-    if (confirmedMasterPublic != null &&
-        !_bytesEqual(existing.confirmedMasterPublic, confirmedMasterPublic)) {
-      return;
-    }
-    pendingInitialNotices.remove(peerId);
+    return const Result.success(true);
   }
 
   static bool _bytesEqual(List<int> left, List<int> right) {

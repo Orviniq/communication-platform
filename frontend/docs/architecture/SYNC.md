@@ -282,6 +282,15 @@ Both differences from §H are tracked in [Frontend status](../STATUS.md#platform
 
 ## Owed send preparations
 
+An initial verification notice becomes owed work in the same transaction as
+out-of-band confirmation. The delivery projection includes eligible initial
+notices and their preparation deadlines, including obligations from older
+builds that have no deadline and can run at startup. A transient preparation
+failure records the next attempt using the shared retry policy and honors
+`Retry-After`. Other cycle triggers leave the obligation waiting until it is
+due. See [ADR-106](decisions/106-mutual-verification-and-admission.md) for
+verification and fan-out rules.
+
 A send arrives at the engine as a row in `pending_send_preparations`: its event is
 committed and projected, and its per-recipient ciphertext is owed. The engine decides when
 that work runs and what a failure costs; it owns none of what the work does, which is

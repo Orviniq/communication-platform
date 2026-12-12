@@ -150,6 +150,7 @@ final class PairwiseFanoutCoordinator {
     required String peerUserId,
     required Uint8List openedOpaquePayload,
     bool includeOwnDevices = true,
+    Future<Result<void>> Function()? canCommit,
   }) async {
     if (!_isUuid(currentUserId) ||
         !_isUuid(currentDeviceId) ||
@@ -181,6 +182,10 @@ final class PairwiseFanoutCoordinator {
           ValidationFailure(ValidationFailureKind.conflict),
         );
       }
+      final allowed = await canCommit?.call();
+      if (allowed case FailureResult(:final failure)) {
+        return Result.failure(failure);
+      }
       return Result.success(existing);
     }
     return _prepare(
@@ -195,6 +200,7 @@ final class PairwiseFanoutCoordinator {
       requirePeerDevices: false,
       maxPeerDevicesPerPeer: maximumNoticePeerDevices,
       maxOwnOtherDevices: maximumNoticeOwnOtherDevices,
+      canCommit: canCommit,
     );
   }
 
@@ -265,6 +271,7 @@ final class PairwiseFanoutCoordinator {
     bool requirePeerDevices = true,
     int? maxPeerDevicesPerPeer,
     int? maxOwnOtherDevices,
+    Future<Result<void>> Function()? canCommit,
   }) async {
     final singlePeer = peerUserIds.length == 1;
     final peerOrder = peerUserIds.toList(growable: false)..sort();
@@ -364,6 +371,10 @@ final class PairwiseFanoutCoordinator {
         return const Result.failure(
           ValidationFailure(ValidationFailureKind.invalidInput),
         );
+      }
+      final allowed = await canCommit?.call();
+      if (allowed case FailureResult(:final failure)) {
+        return Result.failure(failure);
       }
       if (settleWithoutTargets) {
         final settled = await store.settleSendPreparation(operationId);
@@ -477,6 +488,7 @@ final class PairwiseFanoutCoordinator {
         expectedDeviceStateVersion: deviceStateVersions.single,
         openedLocalPayload: openedOpaquePayload,
         targets: preparedTargets,
+        canCommit: canCommit,
       ),
     );
     if (commit case FailureResult(failure: final failure)) {

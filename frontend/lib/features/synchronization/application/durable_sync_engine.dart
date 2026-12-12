@@ -91,7 +91,7 @@ final class SyncRetryPolicy {
   Duration delayFor({
     required int attempt,
     required Failure failure,
-    required JitterSource jitter,
+    JitterSource? jitter,
   }) {
     if (failure case BackendFailure(
       code: BackendFailureCode.throttled,
@@ -108,7 +108,9 @@ final class SyncRetryPolicy {
     if (capMilliseconds <= 0) {
       return Duration.zero;
     }
-    return Duration(milliseconds: jitter.nextInt(capMilliseconds + 1));
+    return Duration(
+      milliseconds: jitter?.nextInt(capMilliseconds + 1) ?? capMilliseconds,
+    );
   }
 }
 

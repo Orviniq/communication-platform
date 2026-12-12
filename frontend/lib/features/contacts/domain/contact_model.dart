@@ -246,6 +246,8 @@ final class PendingInitialVerificationNotice {
     required this.replyRequested,
     this.operationId,
     this.eventId,
+    this.attempt = 0,
+    this.nextAttemptAt,
     Uint8List? capturedClaimRawNoticeBytes,
   }) : subjectMasterPublic = Uint8List.fromList(
          subjectMasterPublic,
@@ -266,7 +268,27 @@ final class PendingInitialVerificationNotice {
   final bool replyRequested;
   final String? operationId;
   final String? eventId;
+  final int attempt;
+  final DateTime? nextAttemptAt;
   final Uint8List? capturedClaimRawNoticeBytes;
+
+  PendingInitialVerificationNotice withPreparation({
+    String? operationId,
+    String? eventId,
+    int? attempt,
+    DateTime? nextAttemptAt,
+  }) => PendingInitialVerificationNotice(
+    subjectUserId: subjectUserId,
+    subjectMasterPublic: subjectMasterPublic,
+    peerUserId: peerUserId,
+    confirmedMasterPublic: confirmedMasterPublic,
+    replyRequested: replyRequested,
+    operationId: operationId ?? this.operationId,
+    eventId: eventId ?? this.eventId,
+    attempt: attempt ?? this.attempt,
+    nextAttemptAt: nextAttemptAt ?? this.nextAttemptAt,
+    capturedClaimRawNoticeBytes: capturedClaimRawNoticeBytes,
+  );
 
   @override
   String toString() => 'PendingInitialVerificationNotice(<redacted>)';
