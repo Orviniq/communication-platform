@@ -3,11 +3,16 @@
 import 'dart:async';
 
 import 'package:communication_platform/core/application/ports/time_source.dart';
+import 'package:communication_platform/core/application/sync_retry_policy.dart'
+    show SyncRetryPolicy;
 import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
+
+export 'package:communication_platform/core/application/sync_retry_policy.dart'
+    show SyncRetryPolicy;
 
 final class SyncEngineLimits {
   const SyncEngineLimits({
@@ -77,39 +82,6 @@ final class SyncEngineLimits {
   /// pass that inspects one envelope a thousand times and never reaches the
   /// second. A floor is what makes "leave it for later" mean later.
   final Duration minimumInspectionRetry;
-}
-
-final class SyncRetryPolicy {
-  const SyncRetryPolicy({
-    this.baseDelay = const Duration(seconds: 1),
-    this.maximumDelay = const Duration(minutes: 15),
-  });
-
-  final Duration baseDelay;
-  final Duration maximumDelay;
-
-  Duration delayFor({
-    required int attempt,
-    required Failure failure,
-    required JitterSource jitter,
-  }) {
-    if (failure case BackendFailure(
-      code: BackendFailureCode.throttled,
-      retryAfter: final retryAfter?,
-    )) {
-      return retryAfter;
-    }
-    final exponent = (attempt - 1).clamp(0, 20);
-    final multiplier = 1 << exponent;
-    final uncapped = baseDelay.inMilliseconds * multiplier;
-    final capMilliseconds = uncapped > maximumDelay.inMilliseconds
-        ? maximumDelay.inMilliseconds
-        : uncapped;
-    if (capMilliseconds <= 0) {
-      return Duration.zero;
-    }
-    return Duration(milliseconds: jitter.nextInt(capMilliseconds + 1));
-  }
 }
 
 /// Crash-safe coordinator for the durable queue only.

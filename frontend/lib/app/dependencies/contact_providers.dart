@@ -22,6 +22,7 @@ import 'package:communication_platform/features/pairwise/infrastructure/drift_pa
 import 'package:communication_platform/features/pairwise/infrastructure/pairwise_verification_notice_dispatcher.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
+import 'package:communication_platform/features/synchronization/infrastructure/sync_platform_adapters.dart';
 import 'package:communication_platform/shared/infrastructure/crypto/crypto_core_runtime.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -571,6 +572,7 @@ peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
         local: local,
       ),
       clock: ref.watch(timeSourceProvider),
+      noticeRetryJitter: FullJitterSource(),
     );
   },
 );

@@ -5,6 +5,7 @@ import 'package:communication_platform/core/application/ports/application_protoc
 import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
+import 'package:communication_platform/core/application/sync_retry_policy.dart';
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
@@ -38,6 +39,7 @@ final class ClientAuthenticationService
     this.applicationProtocol,
     this.noticeDispatch,
     this.clock,
+    this.noticeRetryJitter,
   });
 
   static final Expando<Map<String, Completer<void>>> _noticeLocks =
@@ -55,6 +57,7 @@ final class ClientAuthenticationService
   final ApplicationProtocolPort? applicationProtocol;
   final VerificationNoticeDispatchPort? noticeDispatch;
   final TimeSource? clock;
+  final JitterSource? noticeRetryJitter;
 
   @override
   Future<Result<AuthenticatedPeer>> refreshPeer({
@@ -580,24 +583,20 @@ final class ClientAuthenticationService
       logHeadSequence: peer.trust.logHeadSequence,
       logHeadHash: peer.trust.logHeadHash,
     );
-    String? eventId;
-    String? operationId;
-    if (applicationProtocol case final protocol?) {
-      try {
-        final generated = await protocol.generateEventId();
-        if (generated case Success(:final value)) {
-          eventId = protocolBytesToHex(value);
-          operationId = 'verify-notice:$eventId';
+    final written = await _withPeerNoticeLock(normalizedUserId, () async {
+      final written = await local.writeVerifiedTrustWithInitialNotice(
+        trust: trust,
+        expectedOwner: localIdentity,
+      );
+      if (written case Success(:final value?)) {
+        if (controlCrypto != null &&
+            applicationProtocol != null &&
+            noticeDispatch != null) {
+          await _attemptInitialNotice(value);
         }
-      } on Object {
-        // Best effort: trust stays written and retry generates an operation ID.
       }
-    }
-    final written = await local.writeVerifiedTrustWithInitialNotice(
-      trust: trust,
-      operationId: operationId,
-      eventId: eventId,
-    );
+      return written;
+    });
     if (written case FailureResult(failure: final failure)) {
       return Result.failure(failure);
     }
@@ -616,33 +615,6 @@ final class ClientAuthenticationService
         await onMutualCompleted?.call(normalizedUserId);
       } on Object {
         // Reconciliation and periodic grants recover missed triggers.
-      }
-    }
-    // Best effort (§5.12): verification and the initial-notice retry
-    // obligation stay persisted even if dispatch is unavailable, fails, or
-    // throws so post-inbox recovery retries the same initial batch.
-    if (obligation != null) {
-      try {
-        await _withPeerNoticeLock(normalizedUserId, () async {
-          final current = await local.readPendingInitialVerificationNotice(
-            normalizedUserId,
-          );
-          if (current == null ||
-              current.operationId != obligation.operationId ||
-              !_same(
-                current.confirmedMasterPublic,
-                obligation.confirmedMasterPublic,
-              )) {
-            return;
-          }
-          await _dispatchPendingInitialNotice(
-            obligation: current,
-            trust: trust,
-            localIdentity: localIdentity,
-          );
-        });
-      } on Object {
-        // Nothing to undo beyond the verification itself.
       }
     }
     return Result.success(trust);
@@ -755,93 +727,21 @@ final class ClientAuthenticationService
         (localIdentityResult as Success<LocalAccountIdentity>).value;
 
     final initialHandledWithPeerTarget = <String>{};
-    final initialFailedTransientPeers = <String>{};
     final pendingInitial = await local
         .readAllPendingInitialVerificationNotices();
     for (final item in pendingInitial) {
-      final peerId = item.peerUserId.toLowerCase();
-      await _withPeerNoticeLock(peerId, () async {
-        final obligation = await local.readPendingInitialVerificationNotice(
-          peerId,
+      await _withPeerNoticeLock(item.peerUserId, () async {
+        final pending = await local.readPendingInitialVerificationNotice(
+          item.peerUserId,
         );
-        if (obligation == null) {
+        if (pending == null ||
+            (pending.nextAttemptAt?.isAfter(_utcNow()) ?? false) ||
+            (await local.readBlockedPeer(item.peerUserId))?.blocked == true) {
           return;
         }
-        if (obligation.subjectUserId.toLowerCase() !=
-                localIdentity.userId.toLowerCase() ||
-            !_same(
-              obligation.subjectMasterPublic,
-              localIdentity.identityPackage.masterPub,
-            )) {
-          await local.clearPendingInitialVerificationNotice(
-            peerUserId: peerId,
-            operationId: obligation.operationId,
-            confirmedMasterPublic: obligation.confirmedMasterPublic,
-          );
-          return;
-        }
-        if ((await local.readBlockedPeer(peerId))?.blocked == true) {
-          return;
-        }
-        final trustResult = await local.readTrust(peerId);
-        if (trustResult case FailureResult()) {
-          return;
-        }
-        final trust = (trustResult as Success<ContactTrustRecord?>).value;
-        if (trust == null ||
-            trust.state != ContactTrustState.verified ||
-            trust.confirmedMasterPublic == null ||
-            trust.attestation == null ||
-            !_same(
-              trust.confirmedMasterPublic!,
-              obligation.confirmedMasterPublic,
-            )) {
-          await local.clearPendingInitialVerificationNotice(
-            peerUserId: peerId,
-            operationId: obligation.operationId,
-            confirmedMasterPublic: obligation.confirmedMasterPublic,
-          );
-          return;
-        }
-        final ownUuid = _uuidBytes(localIdentity.userId);
-        final peerUuid = _uuidBytes(peerId);
-        if (ownUuid == null || peerUuid == null) {
-          return;
-        }
-        final ownAttestation = await crypto.verifyUserAttestation(
-          signerUserId: ownUuid,
-          signerUserSigningPublic: localIdentity.identityPackage.userSigningPub,
-          peerUserId: peerUuid,
-          peerMasterPublic: trust.confirmedMasterPublic!,
-          attestation: trust.attestation!,
-        );
-        if (ownAttestation case FailureResult()) {
-          await local.clearPendingInitialVerificationNotice(
-            peerUserId: peerId,
-            operationId: obligation.operationId,
-            confirmedMasterPublic: obligation.confirmedMasterPublic,
-          );
-          return;
-        }
-        try {
-          final sent = await _dispatchPendingInitialNotice(
-            obligation: obligation,
-            trust: trust,
-            localIdentity: localIdentity,
-          );
-          switch (sent) {
-            case Success(:final value):
-              if (value.hasPeerTarget) {
-                initialHandledWithPeerTarget.add(peerId);
-              }
-            case FailureResult(:final failure)
-                when failure is TransportFailure || failure is StorageFailure:
-              initialFailedTransientPeers.add(peerId);
-            case FailureResult():
-              break;
-          }
-        } on Object {
-          initialFailedTransientPeers.add(peerId);
+        final sent = await _attemptInitialNotice(pending);
+        if (sent?.hasPeerTarget ?? false) {
+          initialHandledWithPeerTarget.add(item.peerUserId);
         }
       });
     }
@@ -854,7 +754,9 @@ final class ClientAuthenticationService
       final peerId = listedClaim.peerUserId.toLowerCase();
       await _withPeerNoticeLock(peerId, () async {
         final claim = await local.readVerificationClaim(peerId);
-        if (claim == null || !claim.replyRequested) {
+        if (claim == null ||
+            !claim.replyRequested ||
+            await local.readPendingInitialVerificationNotice(peerId) != null) {
           return;
         }
         if ((await local.readBlockedPeer(peerId))?.blocked == true) {
@@ -925,10 +827,6 @@ final class ClientAuthenticationService
       if (initialHandledWithPeerTarget.contains(peerId)) {
         continue;
       }
-      if (initialFailedTransientPeers.contains(peerId)) {
-        allGapHandled = false;
-        continue;
-      }
       await _withPeerNoticeLock(peerId, () async {
         if ((await local.readBlockedPeer(peerId))?.blocked == true) {
           return;
@@ -937,6 +835,10 @@ final class ClientAuthenticationService
           peerId,
         );
         if (directState != DirectConversationTrustState.awaitingPeer) {
+          return;
+        }
+        if (await local.readPendingInitialVerificationNotice(peerId) != null) {
+          allGapHandled = false;
           return;
         }
         final utcDay = MutualVerificationPolicy.utcDayOf(_utcNow());
@@ -982,66 +884,204 @@ final class ClientAuthenticationService
     return allGapHandled;
   }
 
-  Future<Result<VerificationNoticeDispatchResult>>
-  _dispatchPendingInitialNotice({
-    required PendingInitialVerificationNotice obligation,
-    required ContactTrustRecord trust,
-    required LocalAccountIdentity localIdentity,
-  }) async {
-    if (controlCrypto == null ||
-        applicationProtocol == null ||
-        noticeDispatch == null) {
-      return const Result.failure(
-        UnsupportedProtocolFailure(UnsupportedProtocolFailureKind.capability),
+  Future<VerificationNoticeDispatchResult?> _attemptInitialNotice(
+    PendingInitialVerificationNotice pending,
+  ) async {
+    Result<VerificationNoticeDispatchResult> result;
+    try {
+      // An account switch also makes the obligation invisible to the store.
+      final context = await _readInitialNoticeContext(pending);
+      if (context case FailureResult(:final failure)) {
+        result = Result.failure(failure);
+      } else {
+        final (
+          trust,
+          owner,
+        ) = (context as Success<(ContactTrustRecord, LocalAccountIdentity)>)
+            .value;
+        if (pending.operationId == null) {
+          final generated = await applicationProtocol!.generateEventId();
+          if (generated case FailureResult(:final failure)) {
+            await _handleInitialNoticeFailure(pending, failure);
+            return null;
+          }
+          final eventId = protocolBytesToHex(
+            (generated as Success<Uint8List>).value,
+          );
+          final assigned = pending.withPreparation(
+            operationId: 'verify-notice:$eventId',
+            eventId: eventId,
+          );
+          final persisted = await local.replacePendingInitialVerificationNotice(
+            expected: pending,
+            replacement: assigned,
+          );
+          if (persisted is! Success<bool> || !persisted.value) {
+            if (persisted case FailureResult(:final failure)) {
+              await _handleInitialNoticeFailure(pending, failure);
+            }
+            return null;
+          }
+          pending = assigned;
+        }
+        final attempt = pending;
+        result = await _dispatchKind3Notice(
+          trust: trust,
+          localIdentity: owner,
+          replyRequested: pending.replyRequested,
+          includeOwnDevices: true,
+          operationId: pending.operationId,
+          eventId: pending.eventId,
+          canCommit: () async {
+            final current = await local.readPendingInitialVerificationNotice(
+              attempt.peerUserId,
+            );
+            const changed = Result<void>.failure(
+              SecurityFailure(SecurityFailureKind.policyBlocked),
+            );
+            if (current?.operationId != attempt.operationId ||
+                current?.eventId != attempt.eventId) {
+              return changed;
+            }
+            final fresh = await _readInitialNoticeContext(attempt);
+            if (fresh case FailureResult(:final failure)) {
+              return Result.failure(failure);
+            }
+            final (
+              currentTrust,
+              currentOwner,
+            ) = (fresh as Success<(ContactTrustRecord, LocalAccountIdentity)>)
+                .value;
+            if (currentOwner.deviceId != owner.deviceId ||
+                !_same(
+                  currentTrust.attestation!.signature,
+                  trust.attestation!.signature,
+                )) {
+              return changed;
+            }
+            return const Result.success(null);
+          },
+        );
+        if (result case Success(:final value)) {
+          final cleared = await local.replacePendingInitialVerificationNotice(
+            expected: pending,
+            replacement: null,
+            satisfiedClaimSubjectUserId:
+                !pending.replyRequested && value.hasPeerTarget
+                ? pending.subjectUserId
+                : null,
+          );
+          if (cleared case FailureResult(:final failure)) {
+            result = Result<VerificationNoticeDispatchResult>.failure(failure);
+          } else {
+            return value;
+          }
+        }
+      }
+    } on Object {
+      result = const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
       );
     }
-    var operationId = obligation.operationId;
-    var eventId = obligation.eventId;
-    if (operationId == null || eventId == null) {
-      final generated = await applicationProtocol!.generateEventId();
-      if (generated case FailureResult(:final failure)) {
-        return Result.failure(failure);
-      }
-      eventId = protocolBytesToHex((generated as Success<Uint8List>).value);
-      operationId = 'verify-notice:$eventId';
-      final updated = await local
-          .updatePendingInitialVerificationNoticeOperation(
-            peerUserId: obligation.peerUserId,
-            operationId: operationId,
-            eventId: eventId,
-            confirmedMasterPublic: obligation.confirmedMasterPublic,
-          );
-      if (updated case FailureResult(:final failure)) {
-        return Result.failure(failure);
-      }
-    }
-    final sent = await _dispatchKind3Notice(
-      trust: trust,
-      localIdentity: localIdentity,
-      replyRequested: obligation.replyRequested,
-      includeOwnDevices: true,
-      operationId: operationId,
-      eventId: eventId,
+    await _handleInitialNoticeFailure(
+      pending,
+      (result as FailureResult<VerificationNoticeDispatchResult>).failure,
     );
-    if (sent case FailureResult(:final failure)) {
+    return null;
+  }
+
+  Future<Result<(ContactTrustRecord, LocalAccountIdentity)>>
+  _readInitialNoticeContext(PendingInitialVerificationNotice pending) async {
+    const ineligible = SecurityFailure(SecurityFailureKind.policyBlocked);
+    final fork = await local.hasAnyDeviceLogFork();
+    if (fork case FailureResult(:final failure)) return Result.failure(failure);
+    if ((fork as Success<bool>).value ||
+        (await local.readBlockedPeer(pending.peerUserId))?.blocked == true) {
+      return const Result.failure(ineligible);
+    }
+    final owner = await local.readLocalIdentity();
+    if (owner case FailureResult(:final failure)) {
       return Result.failure(failure);
     }
-    final outcome = (sent as Success<VerificationNoticeDispatchResult>).value;
-    if (!obligation.replyRequested &&
-        obligation.capturedClaimRawNoticeBytes != null &&
-        outcome.hasPeerTarget) {
-      await local.clearVerificationClaimReplyRequested(
-        peerUserId: obligation.peerUserId,
-        rawNoticeBytes: obligation.capturedClaimRawNoticeBytes!,
-        subjectUserId: localIdentity.userId.toLowerCase(),
+    final identity = (owner as Success<LocalAccountIdentity>).value;
+    if (identity.userId.toLowerCase() != pending.subjectUserId ||
+        !_same(
+          identity.identityPackage.masterPub,
+          pending.subjectMasterPublic,
+        )) {
+      return const Result.failure(ineligible);
+    }
+    final trustResult = await local.readTrust(pending.peerUserId);
+    if (trustResult case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    final trust = (trustResult as Success<ContactTrustRecord?>).value;
+    final confirmed = trust?.confirmedMasterPublic;
+    final attestation = trust?.attestation;
+    final ownUuid = _uuidBytes(identity.userId);
+    final peerUuid = _uuidBytes(pending.peerUserId);
+    if (trust == null ||
+        trust.state != ContactTrustState.verified ||
+        confirmed == null ||
+        attestation == null ||
+        ownUuid == null ||
+        peerUuid == null ||
+        !_same(confirmed, pending.confirmedMasterPublic)) {
+      return const Result.failure(ineligible);
+    }
+    final verified = await crypto.verifyUserAttestation(
+      signerUserId: ownUuid,
+      signerUserSigningPublic: identity.identityPackage.userSigningPub,
+      peerUserId: peerUuid,
+      peerMasterPublic: confirmed,
+      attestation: attestation,
+    );
+    if (verified case FailureResult(:final failure)) {
+      return Result.failure(failure);
+    }
+    return Result.success((trust, identity));
+  }
+
+  Future<void> _handleInitialNoticeFailure(
+    PendingInitialVerificationNotice pending,
+    Failure failure,
+  ) async {
+    final transient = switch (failure) {
+      TransportFailure(:final kind) =>
+        kind == TransportFailureKind.offline ||
+            kind == TransportFailureKind.timeout ||
+            kind == TransportFailureKind.connectionRejected,
+      StorageFailure() => true,
+      CancellationFailure(:final kind) =>
+        kind == CancellationFailureKind.lifecycleInterrupted,
+      BackendFailure(:final code) =>
+        code == BackendFailureCode.throttled ||
+            code == BackendFailureCode.unavailable ||
+            code == BackendFailureCode.serverError ||
+            code == BackendFailureCode.storageFull,
+      CryptoCoreFailure(:final code) =>
+        code == CryptoCoreFailureCode.entropyUnavailable ||
+            code == CryptoCoreFailureCode.resourceExhausted,
+      _ => false,
+    };
+    PendingInitialVerificationNotice? replacement;
+    if (transient) {
+      final attempt = pending.attempt + 1;
+      final delay = const SyncRetryPolicy().delayFor(
+        attempt: attempt,
+        failure: failure,
+        jitter: noticeRetryJitter,
+      );
+      const floor = Duration(seconds: 1);
+      replacement = pending.withPreparation(
+        attempt: attempt,
+        nextAttemptAt: _utcNow().add(delay < floor ? floor : delay),
       );
     }
-    await local.clearPendingInitialVerificationNotice(
-      peerUserId: obligation.peerUserId,
-      operationId: operationId,
-      confirmedMasterPublic: obligation.confirmedMasterPublic,
+    await local.replacePendingInitialVerificationNotice(
+      expected: pending,
+      replacement: replacement,
     );
-    return Result.success(outcome);
   }
 
   Future<T> _withPeerNoticeLock<T>(
@@ -1112,6 +1152,7 @@ final class ClientAuthenticationService
     String? operationPrefix,
     String? operationId,
     String? eventId,
+    Future<Result<void>> Function()? canCommit,
   }) async {
     final encoder = controlCrypto;
     final protocol = applicationProtocol;
@@ -1165,6 +1206,7 @@ final class ClientAuthenticationService
       peerUserId: trust.userId.toLowerCase(),
       noticeBytes: (encodedResult as Success<Uint8List>).value,
       includeOwnDevices: includeOwnDevices,
+      canCommit: canCommit,
     );
   }
 

@@ -578,10 +578,11 @@ final class VolatileDevice {
   static Future<VolatileDevice> open({
     required String userId,
     required String deviceId,
+    LocalDatabase? existingDatabase,
   }) async {
     // Every device of a test has a database of its own, on purpose.
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
-    final database = LocalDatabase(NativeDatabase.memory());
+    final database = existingDatabase ?? LocalDatabase(NativeDatabase.memory());
     await database
         .into(database.secureSecrets)
         .insert(
@@ -591,6 +592,7 @@ final class VolatileDevice {
             wrappedCiphertextOrOpaqueHandle: Uint8List.fromList([1, 2, 3, 4]),
             formatVersion: 2,
           ),
+          mode: InsertMode.insertOrIgnore,
         );
     return VolatileDevice._(
       userId: userId,

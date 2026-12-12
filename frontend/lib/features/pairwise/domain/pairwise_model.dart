@@ -4,6 +4,7 @@ import 'package:communication_platform/core/protocol/application_message_model.d
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/protocol/device_control_model.dart';
 import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
+import 'package:communication_platform/core/result/result.dart';
 
 /// Durable role assigned by the deterministic simultaneous-initiation rule.
 enum PairwiseSessionDisposition { primaryBidirectional, alternateReceiveOnly }
@@ -181,6 +182,7 @@ final class PairwiseSendCommit {
     required this.expectedDeviceStateVersion,
     required Uint8List openedLocalPayload,
     required List<PreparedPairwiseSendTarget> targets,
+    this.canCommit,
   }) : openedLocalPayload = Uint8List.fromList(openedLocalPayload),
        targets = List.unmodifiable(targets);
 
@@ -190,6 +192,9 @@ final class PairwiseSendCommit {
   final int expectedDeviceStateVersion;
   final Uint8List openedLocalPayload;
   final List<PreparedPairwiseSendTarget> targets;
+
+  /// Optional local authorization check inside the send transaction.
+  final Future<Result<void>> Function()? canCommit;
 }
 
 /// What a volatile seal commits: each target's next session state, and

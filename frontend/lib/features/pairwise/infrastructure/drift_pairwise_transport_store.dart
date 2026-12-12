@@ -352,6 +352,10 @@ final class DriftPairwiseTransportStore
     }
     try {
       await database.writeTransaction(() async {
+        final allowed = await commit.canCommit?.call();
+        if (allowed case FailureResult(:final failure)) {
+          throw _PairwiseSendRefused(failure);
+        }
         final existingRows = await (database.select(
           database.outboxOperations,
         )..where((row) => row.operationId.equals(commit.operationId))).get();
@@ -433,6 +437,8 @@ final class DriftPairwiseTransportStore
         await _settlePreparationInTransaction(commit.operationId);
       });
       return const Result.success(null);
+    } on _PairwiseSendRefused catch (rejected) {
+      return Result.failure(rejected.failure);
     } on _PairwiseConflict {
       return const Result.failure(
         ValidationFailure(ValidationFailureKind.conflict),
@@ -2773,3 +2779,9 @@ int _compareUuidBytes(String left, String right) {
 final RegExp _uuid = RegExp(
   r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
 );
+
+final class _PairwiseSendRefused implements Exception {
+  const _PairwiseSendRefused(this.failure);
+
+  final Failure failure;
+}

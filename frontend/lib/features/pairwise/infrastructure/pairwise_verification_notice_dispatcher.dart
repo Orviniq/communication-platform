@@ -25,6 +25,7 @@ final class PairwiseVerificationNoticeDispatcher
     required String peerUserId,
     required Uint8List noticeBytes,
     required bool includeOwnDevices,
+    Future<Result<void>> Function()? canCommit,
   }) async {
     final identityResult = await local.readLocalIdentity();
     if (identityResult case FailureResult(:final failure)) {
@@ -40,6 +41,7 @@ final class PairwiseVerificationNoticeDispatcher
       peerUserId: peerUserId,
       openedOpaquePayload: noticeBytes,
       includeOwnDevices: includeOwnDevices,
+      canCommit: canCommit,
     );
     final normalizedPeer = peerUserId.toLowerCase();
     return prepared.fold(

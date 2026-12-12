@@ -4,6 +4,9 @@ import 'package:communication_platform/core/application/ports/port.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
 
+export 'package:communication_platform/core/application/sync_retry_policy.dart'
+    show JitterSource;
+
 abstract interface class SyncRemotePort implements Port {
   Future<Result<DrainPage>> drain({required int limit});
 
@@ -238,10 +241,6 @@ abstract interface class DeviceMaintenancePort implements Port {
 /// never both and never neither.
 abstract interface class SendPreparationPort implements Port {
   Future<Result<void>> prepare(PendingSendPreparation preparation);
-}
-
-abstract interface class JitterSource implements Port {
-  int nextInt(int upperBoundExclusive);
 }
 
 abstract interface class NetworkAvailabilityPort implements Port {

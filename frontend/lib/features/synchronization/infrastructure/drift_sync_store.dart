@@ -112,13 +112,21 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
   @override
   Future<Result<DateTime?>> readNextRetryAfter(DateTime deadline) async {
     try {
-      final row = await database
-          .customSelect(
-            'SELECT MIN(candidate) AS next_retry FROM ($_retryCandidates) WHERE candidate > ?',
-            variables: [Variable.withDateTime(deadline)],
-          )
-          .getSingle();
-      return Result.success(row.readNullable<DateTime>('next_retry'));
+      return Result.success(
+        await database.transaction(() async {
+          final row = await database
+              .customSelect(
+                'SELECT MIN(candidate) AS next_retry FROM ($_retryCandidates) WHERE candidate > ?',
+                variables: [Variable.withDateTime(deadline)],
+              )
+              .getSingle();
+          return _earliestInitialNoticeRetry(
+            row.readNullable<DateTime>('next_retry'),
+            await _readScheduledInitialNotices(),
+            after: deadline,
+          );
+        }),
+      );
     } on Object {
       return const Result.failure(
         StorageFailure(StorageFailureKind.unavailable),
@@ -129,47 +137,12 @@ final class DriftSyncStore implements DurableSyncStore, HeldSessionLookupPort {
   @override
   Stream<SyncProjection> watchProjection() async* {
     await _ensureCheckpoint();
-    final query = database.customSelect(
-      '''
-SELECT
-  c.highest_contiguous_acked_sequence,
-  c.pruned_through,
-  c.queue_gap_state,
-  c.connection_phase,
-  c.reconnect_at,
-  c.last_successful_sync_at,
-  (SELECT COUNT(*) FROM inbox_envelopes WHERE processing_state NOT IN (4, 5)) AS inbox_depth,
-  (SELECT COUNT(*) FROM (
-    SELECT operation_id FROM outbox_operations WHERE attempt_state IN (0, 1, 2)
-    UNION
-    SELECT operation_id FROM pending_send_preparations WHERE state = 0
-    UNION
-    SELECT operation_id FROM group_outbound_objects WHERE delivery_state = 1
-    UNION
-    SELECT operation_id FROM room_outbound_objects WHERE delivery_state = 1
-  )) AS outbox_depth,
-  (SELECT MIN(candidate) FROM (
-    $_retryCandidates
-  )) AS next_retry_at
-FROM sync_checkpoint c
-WHERE c.singleton_id = 1
-''',
-      // A signed group or room change is owed work as well. It waits in its
-      // own table until the post-inbox dispatch routes it into the pairwise
-      // outbox, and that dispatch runs only inside a cycle, so a change made on
-      // this device needs the depth to rise or it waits for an unrelated
-      // wake-up before it leaves.
-      readsFrom: {
-        database.syncCheckpoints,
-        database.inboxEnvelopes,
-        database.outboxOperations,
-        database.pendingSendPreparations,
-        database.groupOutboundObjects,
-        database.roomOutboundObjects,
-      },
-    );
     yield* _conflated(
-      query.watchSingle().map(_projectionFromRow),
+      _projectionQuery().watchSingle().asyncMap(
+        (row) => row.read<bool>('has_initial_notices')
+            ? _readProjection()
+            : _projectionFromRow(row),
+      ),
       // Growth of the durable outbox is never held back. It is the one
       // transition in this projection that somebody is waiting on — a message
       // the user has already sent, whose only route out of this process is a
@@ -281,7 +254,16 @@ WHERE c.singleton_id = 1
   Future<Result<SyncProjection>> readProjection() async {
     try {
       await _ensureCheckpoint();
-      final row = await database.customSelect('''
+      return Result.success(await _readProjection());
+    } on Object {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
+
+  Selectable<QueryRow> _projectionQuery() => database.customSelect(
+    '''
 SELECT
   c.highest_contiguous_acked_sequence,
   c.pruned_through,
@@ -289,6 +271,9 @@ SELECT
   c.connection_phase,
   c.reconnect_at,
   c.last_successful_sync_at,
+  EXISTS (SELECT 1 FROM local_preferences
+    WHERE preference_key GLOB '${DriftContactRepository.pendingInitialNoticePrefix}*'
+  ) AS has_initial_notices,
   (SELECT COUNT(*) FROM inbox_envelopes WHERE processing_state NOT IN (4, 5)) AS inbox_depth,
   (SELECT COUNT(*) FROM (
     SELECT operation_id FROM outbox_operations WHERE attempt_state IN (0, 1, 2)
@@ -304,13 +289,75 @@ SELECT
   )) AS next_retry_at
 FROM sync_checkpoint c
 WHERE c.singleton_id = 1
-''').getSingle();
-      return Result.success(_projectionFromRow(row));
-    } on Object {
-      return const Result.failure(
-        StorageFailure(StorageFailureKind.unavailable),
-      );
+''',
+    readsFrom: {
+      database.syncCheckpoints,
+      database.inboxEnvelopes,
+      database.outboxOperations,
+      database.pendingSendPreparations,
+      database.groupOutboundObjects,
+      database.roomOutboundObjects,
+      database.localPreferences,
+      database.accountSessions,
+      database.secureSecrets,
+      database.blockedPeers,
+      database.securityPostures,
+    },
+  );
+
+  Future<SyncProjection> _readProjection() => database.transaction(() async {
+    final row = await _projectionQuery().getSingle();
+    if (!row.read<bool>('has_initial_notices')) return _projectionFromRow(row);
+    final notices = await _readScheduledInitialNotices();
+    var owedNotices = notices.length;
+    if (notices.any((notice) => notice.operationId != null)) {
+      // A crash can leave an obligation after committing exact ciphertext.
+      // Keep its deadline but count the logical operation only once.
+      final outbox = database.outboxOperations;
+      final active =
+          await (database.selectOnly(outbox, distinct: true)
+                ..addColumns([outbox.operationId])
+                ..where(
+                  outbox.attemptState.isIn([0, 1, 2]) &
+                      outbox.operationId.like('verify-notice:%'),
+                ))
+              .map((row) => row.read(outbox.operationId))
+              .get();
+      final prepared = active.toSet();
+      owedNotices -= notices
+          .where((notice) => prepared.contains(notice.operationId))
+          .length;
     }
+    return _projectionFromRow(
+      row,
+      owedNotices: owedNotices,
+      nextRetryAt: _earliestInitialNoticeRetry(
+        row.readNullable<DateTime>('next_retry_at'),
+        notices,
+      ),
+    );
+  });
+
+  Future<List<PendingInitialVerificationNotice>>
+  _readScheduledInitialNotices() => DriftContactRepository(
+    database,
+    ownershipGuard: ownershipGuard,
+  ).readScheduledInitialVerificationNotices();
+
+  DateTime? _earliestInitialNoticeRetry(
+    DateTime? earliest,
+    List<PendingInitialVerificationNotice> notices, {
+    DateTime? after,
+  }) {
+    for (final notice in notices) {
+      final due = notice.nextAttemptAt;
+      if (due != null &&
+          (after == null || due.isAfter(after)) &&
+          (earliest == null || due.isBefore(earliest))) {
+        earliest = due;
+      }
+    }
+    return earliest;
   }
 
   @override
@@ -2386,7 +2433,11 @@ WHERE chat.kind = ${ConversationKind.direct.index}
 
   Future<SyncCheckpoint> _checkpointInTransaction() => _checkpoint();
 
-  SyncProjection _projectionFromRow(QueryRow row) => SyncProjection(
+  SyncProjection _projectionFromRow(
+    QueryRow row, {
+    int owedNotices = 0,
+    DateTime? nextRetryAt,
+  }) => SyncProjection(
     connectionPhase: _connectionPhase(row.read<int>('connection_phase')),
     queueGapState: row.read<int>('queue_gap_state') == 0
         ? QueueGapState.clear
@@ -2396,8 +2447,8 @@ WHERE chat.kind = ${ConversationKind.direct.index}
     ),
     prunedThrough: row.read<int>('pruned_through'),
     inboxDepth: row.read<int>('inbox_depth'),
-    outboxDepth: row.read<int>('outbox_depth'),
-    nextRetryAt: row.readNullable<DateTime>('next_retry_at'),
+    outboxDepth: row.read<int>('outbox_depth') + owedNotices,
+    nextRetryAt: nextRetryAt ?? row.readNullable<DateTime>('next_retry_at'),
     lastSuccessfulSyncAt: row.readNullable<DateTime>('last_successful_sync_at'),
   );
 
