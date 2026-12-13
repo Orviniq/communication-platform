@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:communication_platform/app/dependencies/contact_providers.dart';
+import 'package:communication_platform/app/dependencies/core_providers.dart';
+import 'package:communication_platform/app/dependencies/messaging_providers.dart';
+import 'package:communication_platform/app/dependencies/server_config_limits.dart';
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
 import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
@@ -33,12 +37,14 @@ import 'package:communication_platform/features/local_storage/infrastructure/dat
 import 'package:communication_platform/features/messaging/application/ports/conversation_ports.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_application_conversation_resolver.dart';
+import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_orchestration_ports.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/contact_selective_pairwise_claim_adapter.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/native_pairwise_outbound_preparation.dart';
 import 'package:communication_platform/features/pairwise/infrastructure/pairwise_verification_notice_dispatcher.dart';
+import 'package:communication_platform/features/server_config/application/server_config_snapshot.dart';
 import 'package:communication_platform/features/synchronization/application/durable_sync_engine.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
 import 'package:communication_platform/features/synchronization/application/sync_lifecycle_supervisor.dart';
@@ -48,8 +54,10 @@ import 'package:communication_platform/features/synchronization/infrastructure/h
 import 'package:communication_platform/features/synchronization/infrastructure/pairwise_opaque_envelope_inspector.dart';
 import 'package:communication_platform/features/voice/application/ports/room_ports.dart';
 import 'package:communication_platform/features/voice/application/room_inbound_coordinator.dart';
+import 'package:communication_platform/shared/infrastructure/crypto/crypto_core_runtime.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderContainer;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/application_event_harness.dart';
@@ -159,17 +167,19 @@ void main() {
       );
     }
 
-    void configureAuthentication() {
+    void configureAuthentication({VerificationNoticeDispatchPort? dispatch}) {
       authService = ClientAuthenticationService(
         remote: remote,
         local: contacts,
         crypto: const _IdentityCrypto(),
         controlCrypto: controlCrypto,
         applicationProtocol: protocol,
-        noticeDispatch: PairwiseVerificationNoticeDispatcher(
-          coordinator: () async => fanout,
-          local: contacts,
-        ),
+        noticeDispatch:
+            dispatch ??
+            PairwiseVerificationNoticeDispatcher(
+              coordinator: () async => fanout,
+              local: contacts,
+            ),
         clock: clock,
       );
       fanout = PairwiseFanoutCoordinator(
@@ -188,6 +198,40 @@ void main() {
             (await contacts.readDirectConversationTrustState(id)) ==
             DirectConversationTrustState.mutual,
       );
+    }
+
+    Future<void> useComposedNoticeDispatcher() async {
+      final coordinator = pairwiseFanoutCoordinatorProvider((
+        userId: localUserId,
+        deviceId: localDeviceId,
+      ));
+      final container = ProviderContainer(
+        overrides: [
+          contactLocalProvider.overrideWith((ref) => contacts),
+          cryptoCoreFactoryProvider.overrideWithValue(
+            () => const UnsupportedCryptoCore(),
+          ),
+          authenticatedRestClientProvider.overrideWithValue(
+            DioRestClient(serverOrigin: Uri.parse('https://chat.example.test')),
+          ),
+          serverConfigSnapshotProvider.overrideWithValue(
+            const FixedServerConfig.fallback(),
+          ),
+          // Preserve delivery's dependency on authentication while using the
+          // fixture's peer directory and ratchets for the outbox transaction.
+          coordinator.overrideWith((ref) async {
+            await ref.watch(peerAuthenticationServiceProvider.future);
+            return fanout;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      final service = await container.read(
+        peerAuthenticationServiceProvider.future,
+      );
+      configureAuthentication(dispatch: service.noticeDispatch!);
+      configureInbox(senders);
+      await container.read(coordinator.future);
     }
 
     SyncLifecycleSupervisor makeSupervisor(
@@ -1060,6 +1104,49 @@ void main() {
     );
 
     test(
+      'a warm coordinator queues the initial notice and a peer-only manual resend',
+      () async {
+        await useComposedNoticeDispatcher();
+        expect(
+          await authService.confirmOutOfBand(
+            userId: peerUserId,
+            exactMasterPublic: peerMaster,
+          ),
+          isA<Success<ContactTrustRecord>>(),
+        );
+        expect(
+          await contacts.readPendingInitialVerificationNotice(peerUserId),
+          isNull,
+        );
+        await engine.synchronize();
+        expect(
+          syncRemote.sentBatches.single.targets.map((t) => t.recipientDeviceId),
+          unorderedEquals([
+            peerDeviceId,
+            secondPeerDeviceId,
+            secondLocalDeviceId,
+          ]),
+        );
+        expect(
+          await authService.sendManualVerificationNotice(peerUserId),
+          isA<Success<void>>(),
+        );
+        await engine.synchronize();
+        expect(syncRemote.sentBatches, hasLength(2));
+        expect(
+          syncRemote.sentBatches.last.targets.map((t) => t.recipientDeviceId),
+          unorderedEquals([peerDeviceId, secondPeerDeviceId]),
+        );
+        expect(
+          (await contacts.readPeerNoticeState(
+            peerUserId,
+          ))?.lastDailyNoticeUtcDay,
+          MutualVerificationPolicy.utcDayOf(clock.now()),
+        );
+      },
+    );
+
+    test(
       'confirmOutOfBand sends notice to peer + own other devices in one OutboxBatch, queued DM settles failed on fallback, and queue gap resends respecting quota',
       () async {
         // confirmOutOfBand fans out to both peer devices AND own second device in ONE HTTP OutboxBatch.
@@ -1226,6 +1313,7 @@ void main() {
     test(
       'a supervised retry prepares the second verification notice without an inbound hint',
       () async {
+        await useComposedNoticeDispatcher();
         final firstDevice = await VolatileDevice.open(
           userId: peerUserId,
           deviceId: peerDeviceId,
