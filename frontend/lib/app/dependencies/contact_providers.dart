@@ -555,8 +555,10 @@ peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
         coordinator: () async {
           final identity = await local.readLocalIdentity();
           requireSession();
+          // Fanout watches this service. Resolve it from the same scope at
+          // dispatch time without making this provider depend on its consumer.
           final coordinator = switch (identity) {
-            Success(:final value) => await ref.read(
+            Success(:final value) => await ref.container.read(
               pairwiseFanoutCoordinatorProvider((
                 userId: value.userId,
                 deviceId: value.deviceId,
