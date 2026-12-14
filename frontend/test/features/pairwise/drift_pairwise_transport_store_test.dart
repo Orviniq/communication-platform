@@ -464,6 +464,140 @@ void main() {
     );
   });
 
+  test('only advancement of the same ready primary defers a receive', () async {
+    await inspectEnvelope(DriftSyncStore(database), 52);
+    Future<Failure> refused({
+      int expected = 1,
+      int session = 500,
+      int device = 500,
+      String peer = 'sender-user',
+    }) async {
+      final result = await store.commitPreparedReceive(
+        receiveCommit(
+          envelopeNumber: 52,
+          stateMarker: 3,
+          replayMarker: bytes(32, 9),
+          expectedStateVersion: expected,
+          sessionNumber: session,
+          remoteDeviceNumber: device,
+          senderUserId: peer,
+        ),
+      );
+      return (result as FailureResult<bool>).failure;
+    }
+
+    const conflict = ValidationFailure(ValidationFailureKind.conflict);
+    expect(await refused(), conflict); // Missing session.
+    final sessions = database.pairwiseSessions;
+    await database
+        .into(sessions)
+        .insert(
+          PairwiseSessionsCompanion.insert(
+            localDeviceId: uuid(900),
+            remoteUserId: const Value('sender-user'),
+            remoteDeviceId: uuid(500),
+            sessionId: Value(sessionId(500)),
+            opaqueCryptoStateHandle: bytes(32, 2),
+            stateVersion: 3,
+          ),
+        );
+    expect(await refused(), isA<CancellationFailure>());
+    expect(
+      await refused(expected: 0),
+      const ValidationFailure(ValidationFailureKind.invalidInput),
+    );
+    expect(await refused(expected: 4), conflict);
+    expect(await refused(peer: 'other'), conflict);
+    expect(await refused(session: 501), conflict);
+    expect(await refused(device: 501), conflict); // Session ID collision.
+    for (final change in [
+      PairwiseSessionsCompanion(
+        disposition: Value(
+          PairwiseSessionDisposition.alternateReceiveOnly.index,
+        ),
+      ),
+      for (final state in PairwiseRepairState.values.where(
+        (s) => s != PairwiseRepairState.ready,
+      ))
+        PairwiseSessionsCompanion(
+          disposition: Value(
+            PairwiseSessionDisposition.primaryBidirectional.index,
+          ),
+          repairState: Value(state.index),
+        ),
+      PairwiseSessionsCompanion(
+        repairState: Value(PairwiseRepairState.ready.index),
+        repairAuthorization: Value(bytes(88, 1)),
+      ),
+      const PairwiseSessionsCompanion(
+        repairAuthorization: Value(null),
+        sessionId: Value(null),
+      ),
+    ]) {
+      await database.update(sessions).write(change);
+      expect(await refused(), conflict);
+    }
+    expect(
+      (await database.select(database.pairwiseReplayMarkers).get()).length,
+      0,
+    );
+    expect(
+      (await database.select(database.inboxEnvelopes).getSingle())
+          .readyToAcknowledge,
+      isFalse,
+    );
+  });
+
+  test('stale sends and volatile opens remain validation conflicts', () async {
+    final transition = receiveCommit(
+      envelopeNumber: 52,
+      stateMarker: 2,
+      replayMarker: bytes(32, 9),
+      expectedStateVersion: 1,
+      senderUserId: 'peer-user',
+      remoteDeviceNumber: 50,
+    ).sessionTransition;
+    await store.commitPreparedSend(sendCommit(targets: [50]));
+    final seal = PairwiseVolatileSealCommit(
+      currentDeviceId: uuid(900),
+      expectedDeviceStateVersion: 1,
+      transitions: [transition],
+    );
+    expect(await store.commitVolatileSeal(seal) is Success<void>, isTrue);
+    final send = PairwiseSendCommit(
+      operationId: 'stale',
+      eventId: 'stale',
+      currentDeviceId: uuid(900),
+      expectedDeviceStateVersion: 1,
+      openedLocalPayload: bytes(16, 2),
+      targets: [
+        PreparedPairwiseSendTarget(
+          recipientUserId: transition.remoteUserId,
+          recipientDeviceId: transition.remoteDeviceId,
+          exactCiphertext: envelope(50),
+          sessionTransition: transition,
+        ),
+      ],
+    );
+    for (final result in [
+      await store.commitPreparedSend(send),
+      await store.commitVolatileSeal(seal),
+      await store.commitVolatileOpen(
+        PairwiseVolatileOpenCommit(sessionTransition: transition),
+      ),
+    ]) {
+      expect(
+        (result as FailureResult<void>).failure,
+        const ValidationFailure(ValidationFailureKind.conflict),
+      );
+    }
+    expect(
+      (await database.select(database.pairwiseSessions).getSingle())
+          .stateVersion,
+      2,
+    );
+  });
+
   test(
     'replay marker rejection does not advance state or ready the envelope',
     () async {

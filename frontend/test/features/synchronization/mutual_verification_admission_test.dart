@@ -57,6 +57,7 @@ import 'package:communication_platform/features/voice/application/room_inbound_c
 import 'package:communication_platform/shared/infrastructure/crypto/crypto_core_runtime.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderContainer;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -147,7 +148,10 @@ void main() {
       heldSessions: syncStore,
     );
 
-    void configureInbox(PairwiseLiveDeviceResolverPort liveDevices) {
+    void configureInbox(
+      PairwiseLiveDeviceResolverPort liveDevices, {
+      _ReceiveBarrier? barrier,
+    }) {
       inspector = buildInspector(
         target: device,
         repository: contacts,
@@ -158,7 +162,9 @@ void main() {
       engine = DurableSyncEngine(
         store: sync,
         remote: syncRemote,
-        inspector: inspector,
+        inspector: barrier == null
+            ? inspector
+            : (barrier..delegate = inspector),
         staleDeviceRefresh: const _NoopStaleRefresh(),
         clock: clock,
         jitter: const _ZeroJitter(),
@@ -428,6 +434,382 @@ void main() {
       );
       senders.verifiedUsers.add(peerUserId);
     }
+
+    Future<PairwiseSession> advanceSender({required bool durable}) async {
+      final before = (await device.sessionWith(peerDeviceId))!;
+      final context = await device.store.readInboundContext(
+        localDeviceId: localDeviceId,
+        sessionId: before.sessionId,
+      );
+      final current =
+          (context as Success<PairwiseInboundPreparationContext>).value;
+      final payload = Uint8List(16);
+      final encrypted = await crypto.encrypt(
+        deviceState: current.deviceState.opaqueState,
+        unixDay:
+            clock.now().millisecondsSinceEpoch ~/ Duration.millisecondsPerDay,
+        recipientDeviceId: protocolUuidBytes(peerDeviceId),
+        session: PairwiseSessionState(
+          sessionId: before.sessionId!,
+          opaqueState: before.opaqueCryptoStateHandle,
+          skippedKeyCount: before.skippedKeyCount,
+        ),
+        innerPayload: payload,
+        otherSessionsSkippedKeys: current.otherSessionsSkippedKeyCount,
+      );
+      final prepared = (encrypted as Success<PreparedPairwiseEnvelope>).value;
+      final transition = PairwiseSessionTransition(
+        localDeviceId: localDeviceId,
+        remoteUserId: peerUserId,
+        remoteDeviceId: peerDeviceId,
+        sessionId: before.sessionId!,
+        nextOpaqueState: prepared.nextSession.opaqueState,
+        expectedStateVersion: before.stateVersion,
+        nextStateVersion: before.stateVersion + 1,
+        nextSkippedKeyCount: before.skippedKeyCount,
+        disposition: PairwiseSessionDisposition.primaryBidirectional,
+        repairState: PairwiseRepairState.ready,
+      );
+      final result = durable
+          ? await device.store.commitPreparedSend(
+              PairwiseSendCommit(
+                operationId: 'send-${before.stateVersion}',
+                eventId: 'event-${before.stateVersion}',
+                currentDeviceId: localDeviceId,
+                expectedDeviceStateVersion: current.deviceState.stateVersion,
+                openedLocalPayload: payload,
+                targets: [
+                  PreparedPairwiseSendTarget(
+                    recipientUserId: peerUserId,
+                    recipientDeviceId: peerDeviceId,
+                    exactCiphertext: prepared.ciphertext,
+                    sessionTransition: transition,
+                  ),
+                ],
+              ),
+            )
+          : await device.store.commitVolatileSeal(
+              PairwiseVolatileSealCommit(
+                currentDeviceId: localDeviceId,
+                expectedDeviceStateVersion: current.deviceState.stateVersion,
+                transitions: [transition],
+              ),
+            );
+      expect(result is Success<void>, isTrue);
+      final winner = (await device.sessionWith(peerDeviceId))!;
+      expect(winner.stateVersion, before.stateVersion + 1);
+      return winner;
+    }
+
+    test('released signed notice survives a concurrent durable send', () async {
+      final db = device.database;
+      final session = _fill(0x5a, 16);
+      final target = protocolUuidString(sequentialId(2));
+      final notice = await encodeKind3Notice(
+        signerId: peerUserId,
+        signerSigning: peerSigning,
+        subjectId: localUserId,
+        subjectMaster: ownMaster,
+        replyRequested: false,
+      );
+      syncRemote.drainQueue.addAll([
+        SyncEnvelope(
+          id: protocolUuidString(sequentialId(1)),
+          sequence: 1,
+          exactCiphertext: initialFromPeer(await encodeDmMessage(1)),
+        ),
+        SyncEnvelope(
+          id: target,
+          sequence: 2,
+          exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+            sessionId: session,
+            messageNumber: 1,
+            recipientDeviceId: localDeviceId,
+            inner: notice,
+          ),
+        ),
+      ]);
+      Future<InboxEnvelope> row() => (db.select(
+        db.inboxEnvelopes,
+      )..where((r) => r.envelopeId.equals(target))).getSingle();
+      final held = (await engine.synchronize() as Success<SyncRunReport>).value;
+      expect(held.heldEnvelopes, 2);
+      expect(syncRemote.acked.length, 2);
+      final original = await row();
+      expect(original.processingState, InboxProcessingState.held.index);
+      await seedVerifiedPeer();
+      await sync.releaseHeldEnvelopes(
+        senderUserId: peerUserId,
+        dueAt: clock.now(),
+      );
+
+      late PairwiseSession winner;
+      final barrier = _ReceiveBarrier(target, (attempt) async {
+        if (attempt == 1) winner = await advanceSender(durable: true);
+      });
+      configureInbox(senders, barrier: barrier);
+      final stale =
+          (await engine.synchronize() as Success<SyncRunReport>).value;
+      expect(barrier.calls, 1);
+      expect(stale.quarantinedEnvelopes, 0);
+      expect(stale.failedInspections, 1);
+      expect(syncRemote.acked.length, 2);
+      final waiting = await row();
+      expect(waiting.processingState, InboxProcessingState.received.index);
+      expect(waiting.readyToAcknowledge, isFalse);
+      expect(waiting.inspectionFailures, original.inspectionFailures);
+      expect(waiting.heldAt == original.heldAt, isTrue);
+      expect(waiting.heldSenderUserId == original.heldSenderUserId, isTrue);
+      expect(waiting.heldInitial, isFalse);
+      expect(listEquals(waiting.heldSessionId, original.heldSessionId), isTrue);
+      expect(
+        listEquals(waiting.envelopeCiphertext, original.envelopeCiphertext),
+        isTrue,
+      );
+      expect(waiting.nextAttemptAt!.isAfter(clock.now()), isTrue);
+      expect(await device.sessionWith(peerDeviceId) == winner, isTrue);
+      expect(await contacts.readVerificationClaim(peerUserId) == null, isTrue);
+      expect((await db.select(db.pairwiseConsumedPrekeys).get()).length, 1);
+      expect((await db.select(db.pairwiseReplayMarkers).get()).length, 1);
+      expect((await db.select(db.inboxEventDeduplications).get()).length, 1);
+
+      clock.current = waiting.nextAttemptAt!.toUtc();
+      final retry =
+          (await engine.synchronize() as Success<SyncRunReport>).value;
+      expect(barrier.calls, 2);
+      expect(retry.inspectedEnvelopes, 1);
+      expect(
+        (await row()).processingState,
+        InboxProcessingState.acknowledged.index,
+      );
+      expect((await row()).heldSenderUserId == null, isTrue);
+      expect(
+        await contacts.readDirectConversationTrustState(peerUserId),
+        DirectConversationTrustState.mutual,
+      );
+      expect((await db.select(db.pairwiseReplayMarkers).get()).length, 2);
+      expect((await db.select(db.inboxEventDeduplications).get()).length, 2);
+      expect((await db.select(db.pairwiseConsumedPrekeys).get()).length, 1);
+      expect(
+        (await device.sessionWith(peerDeviceId))!.stateVersion,
+        winner.stateVersion + 1,
+      );
+      expect(syncRemote.acked.length, 2);
+    });
+
+    for (final kind in [
+      ApplicationEventKind.messageCreate,
+      ApplicationEventKind.receiptDelivered,
+      ApplicationEventKind.receiptRead,
+    ]) {
+      test('reinspects ${kind.name} after repeated volatile sends', () async {
+        final db = device.database;
+        await seedVerifiedPeer();
+        final session = _fill(0x5a, 16);
+        final notice = await encodeKind3Notice(
+          signerId: peerUserId,
+          signerSigning: peerSigning,
+          subjectId: localUserId,
+          subjectMaster: ownMaster,
+          replyRequested: false,
+        );
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: protocolUuidString(sequentialId(1)),
+            sequence: 1,
+            exactCiphertext: initialFromPeer(notice),
+          ),
+        );
+        await engine.synchronize();
+        expect(
+          await contacts.readDirectConversationTrustState(peerUserId),
+          DirectConversationTrustState.mutual,
+        );
+
+        final text = kind == ApplicationEventKind.messageCreate;
+        final messageId = sequentialId(10);
+        if (!text) {
+          await applyCommit(
+            db,
+            applicationCommit(
+              eventId: messageId,
+              conversationId: peerDirectConvBytes,
+              kind: ApplicationEventKind.messageCreate,
+              senderUser: localUserId,
+              senderDevice: localDeviceId,
+              counter: 1,
+              body: MessageCreateBody(messageId: messageId, text: 'local'),
+              localOrigin: true,
+            ),
+          );
+        }
+        final event = applicationCommit(
+          eventId: sequentialId(11),
+          conversationId: peerDirectConvBytes,
+          kind: kind,
+          senderUser: peerUserId,
+          senderDevice: peerDeviceId,
+          counter: 2,
+          body: text
+              ? MessageCreateBody(messageId: sequentialId(11), text: 'inbound')
+              : ReceiptBody(messageIds: [messageId]),
+        );
+        final target = protocolUuidString(sequentialId(2));
+        final frame = FakeRatchetCrypto.regularEnvelope(
+          sessionId: session,
+          messageNumber: 1,
+          recipientDeviceId: localDeviceId,
+          inner:
+              (await protocol.encode(event.event) as Success<Uint8List>).value,
+        );
+        syncRemote.drainQueue.add(
+          SyncEnvelope(id: target, sequence: 2, exactCiphertext: frame),
+        );
+
+        const conflicts = 9;
+        late PairwiseSession winner;
+        final barrier = _ReceiveBarrier(target, (attempt) async {
+          if (attempt <= conflicts) {
+            winner = await advanceSender(durable: false);
+          }
+        });
+        configureInbox(senders, barrier: barrier);
+        for (var attempt = 1; attempt <= conflicts; attempt++) {
+          final run =
+              (await engine.synchronize() as Success<SyncRunReport>).value;
+          expect(run.failedInspections, 1);
+          expect(run.quarantinedEnvelopes, 0);
+          expect(barrier.calls, attempt);
+          expect(await device.sessionWith(peerDeviceId) == winner, isTrue);
+          final waiting = await (db.select(
+            db.inboxEnvelopes,
+          )..where((r) => r.envelopeId.equals(target))).getSingle();
+          expect(listEquals(waiting.envelopeCiphertext, frame), isTrue);
+          expect(waiting.inspectionFailures, 0);
+          expect(waiting.readyToAcknowledge, isFalse);
+          expect(
+            waiting.nextAttemptAt!.difference(clock.now()),
+            const Duration(seconds: 1),
+          );
+          expect(syncRemote.acked.contains(target), isFalse);
+          expect((await db.select(db.receipts).get()).length, 0);
+          expect((await db.select(db.pairwiseConsumedPrekeys).get()).length, 1);
+          if (attempt == 1) {
+            expect((await db.select(db.pairwiseReplayMarkers).get()).length, 1);
+            expect(
+              (await db.select(db.inboxEventDeduplications).get()).length,
+              1,
+            );
+            expect((await db.select(db.messages).get()).length, text ? 0 : 1);
+            expect(
+              (await db.select(db.storedApplicationEvents).get()).length,
+              text ? 0 : 1,
+            );
+
+            // The deferred head must not block another due session.
+            final other = _fill(0x62, 16);
+            await device.holdSession(
+              peerUserId: peerUserId,
+              peerDeviceId: secondPeerDeviceId,
+              sessionId: other,
+            );
+            final otherId = protocolUuidString(sequentialId(3));
+            syncRemote.drainQueue.add(
+              SyncEnvelope(
+                id: otherId,
+                sequence: 3,
+                exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+                  sessionId: other,
+                  messageNumber: 0,
+                  recipientDeviceId: localDeviceId,
+                  inner: await encodeDmMessage(
+                    12,
+                    senderDevice: secondPeerDeviceId,
+                  ),
+                ),
+              ),
+            );
+            final otherRun =
+                (await engine.synchronize() as Success<SyncRunReport>).value;
+            expect(otherRun.inspectedEnvelopes, 1);
+            expect(syncRemote.acked.contains(otherId), isTrue);
+            expect(barrier.calls, 1);
+          }
+          clock.current = waiting.nextAttemptAt!.toUtc();
+        }
+        final success =
+            (await engine.synchronize() as Success<SyncRunReport>).value;
+        expect(success.inspectedEnvelopes, 1);
+        expect(success.acknowledgedEnvelopes, 1);
+        await engine.synchronize();
+        expect(barrier.calls, conflicts + 1);
+        expect(syncRemote.acked.where((id) => id == target).length, 1);
+        expect((await db.select(db.quarantineRecords).get()).length, 0);
+        expect((await db.select(db.pairwiseReplayMarkers).get()).length, 3);
+        expect((await db.select(db.inboxEventDeduplications).get()).length, 3);
+        expect((await db.select(db.messages).get()).length, 2);
+        final received = (await device.sessionWith(peerDeviceId))!;
+        expect(received.stateVersion, winner.stateVersion + 1);
+        expect(
+          listEquals(
+            received.opaqueCryptoStateHandle,
+            FakeRatchetCrypto.sessionState(
+              remoteDeviceId: peerDeviceId,
+              sendCount: conflicts,
+              receiveCount: 2,
+            ),
+          ),
+          isTrue,
+        );
+        if (!text) {
+          final receipt = await db.select(db.receipts).getSingle();
+          expect(
+            receipt.receiptState,
+            kind == ApplicationEventKind.receiptRead
+                ? MessageReceiptState.read.index
+                : MessageReceiptState.delivered.index,
+          );
+        }
+      });
+    }
+
+    test('a regular notice with an invalid signature stays terminal', () async {
+      await seedVerifiedPeer();
+      final session = _fill(0x5a, 16);
+      await device.holdSession(
+        peerUserId: peerUserId,
+        peerDeviceId: peerDeviceId,
+        sessionId: session,
+      );
+      final before = await device.sessionWith(peerDeviceId);
+      final notice = await encodeKind3Notice(
+        signerId: peerUserId,
+        signerSigning: peerSigning,
+        subjectId: localUserId,
+        subjectMaster: ownMaster,
+        replyRequested: false,
+        badSignature: true,
+      );
+      syncRemote.drainQueue.add(
+        SyncEnvelope(
+          id: protocolUuidString(sequentialId(1)),
+          sequence: 1,
+          exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+            sessionId: session,
+            messageNumber: 0,
+            recipientDeviceId: localDeviceId,
+            inner: notice,
+          ),
+        ),
+      );
+      final report =
+          (await engine.synchronize() as Success<SyncRunReport>).value;
+      expect(report.quarantinedEnvelopes, 1);
+      expect(report.acknowledgedEnvelopes, 1);
+      expect(report.failedInspections, 0);
+      expect(await device.sessionWith(peerDeviceId) == before, isTrue);
+      expect(await contacts.readVerificationClaim(peerUserId) == null, isTrue);
+    });
 
     test(
       'retries a verification notice and unlocks the watched chat',
@@ -1940,6 +2322,33 @@ Future<void> _seedIdentity(
           formatVersion: 1,
         ),
       );
+}
+
+/// Pause between full inspection and commit so the send wins deterministically.
+final class _ReceiveBarrier implements OpaqueEnvelopeInspector {
+  _ReceiveBarrier(this.target, this.beforeCommit);
+
+  final String target;
+  final Future<void> Function(int) beforeCommit;
+  late final OpaqueEnvelopeInspector delegate;
+  int calls = 0;
+
+  @override
+  Future<Result<OpaqueEnvelopeOutcome>> inspect({
+    required String envelopeId,
+    required Uint8List exactCiphertext,
+  }) async {
+    final result = await delegate.inspect(
+      envelopeId: envelopeId,
+      exactCiphertext: exactCiphertext,
+    );
+    if (envelopeId == target &&
+        result is Success<OpaqueEnvelopeOutcome> &&
+        result.value is OpaqueEnvelopeInspection) {
+      await beforeCommit(++calls);
+    }
+    return result;
+  }
 }
 
 final class _MutableClock implements TimeSource {
