@@ -7,6 +7,9 @@ import uuid
 import pytest
 from django.utils import timezone
 
+from api.app import wrap
+from config.asgi import api_application
+from conftest import AsgiClient
 from devices.models import OneTimePrekey
 
 from .conftest import make_device, stock_prekeys
@@ -270,3 +273,41 @@ def test_a_claim_that_names_only_foreign_devices_consumes_nothing(
     assert response.json()["bundles"] == []
     assert OneTimePrekey.objects.filter(device=mine).count() == 2
     assert OneTimePrekey.objects.filter(device=peer_device).count() == 2
+
+
+def test_claim_accepts_above_json_cap_and_rejects_above_batch_cap_or_neighbor(
+    http, settings, active_user, device, bearer, peer, peer_device
+):
+    stock_prekeys(peer_device, 1, start=12)
+    headers = bearer(active_user, device)
+    above_json = b"{}".ljust(settings.BODY_CAP_JSON_BYTES + 1)
+
+    neighbor = http.post(
+        f"{claim_url(peer.id)}/extra",
+        content=above_json,
+        headers={**headers, "Content-Type": "application/json"},
+    )
+    accepted = http.post(
+        claim_url(peer.id),
+        content=above_json,
+        headers={**headers, "Content-Type": "application/json"},
+    )
+
+    assert neighbor.status_code == 404
+    assert neighbor.json()["code"] == "not_found"
+    assert accepted.status_code == 200
+    assert accepted.json()["bundles"][0]["otpk"]["key_id"] == 12
+
+    stock_prekeys(peer_device, 1, start=13)
+    settings.BODY_CAP_BATCH_BYTES = 64
+    capped = AsgiClient(wrap(api_application), api_application)
+
+    above_batch = capped.post(
+        claim_url(peer.id),
+        json={"device_ids": [str(peer_device.id), str(device.id)]},
+        headers=headers,
+    )
+
+    assert above_batch.status_code == 413
+    assert above_batch.json()["code"] == "payload_too_large"
+    assert OneTimePrekey.objects.filter(device=peer_device).count() == 1
