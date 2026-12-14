@@ -1026,7 +1026,16 @@ final class DriftPairwiseTransportStore
       return const Result.failure(
         CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
       );
-    } on _PairwiseConflict {
+    } on _PairwiseConflict catch (conflict) {
+      if (conflict is _PairwiseSessionAdvanced &&
+          commit.deviceStateTransition == null &&
+          commit.signedPrekeyId == null) {
+        // The transaction rolled back. Reinspect the stored regular envelope
+        // from scratch after backoff, without spending its failure budget.
+        return const Result.failure(
+          CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+        );
+      }
       return const Result.failure(
         ValidationFailure(ValidationFailureKind.conflict),
       );
@@ -2063,8 +2072,23 @@ final class DriftPairwiseTransportStore
     final expected = transition.expectedStateVersion;
     if (expected != null) {
       if (existing == null ||
-          existing.stateVersion != expected ||
           existing.remoteUserId != transition.remoteUserId) {
+        throw const _PairwiseConflict();
+      }
+      if (existing.stateVersion != expected) {
+        // The lookup binds both devices. Only a newer revision of the same
+        // ready primary can invalidate an otherwise usable preparation.
+        if (existing.stateVersion > expected &&
+            existing.disposition == transition.disposition.index &&
+            existing.sessionId != null &&
+            _bytesEqual(existing.sessionId!, transition.sessionId) &&
+            existing.opaqueCryptoStateHandle.isNotEmpty &&
+            existing.opaqueCryptoStateHandle.length <= 2 * 1024 * 1024 &&
+            existing.repairState == PairwiseRepairState.ready.index &&
+            existing.repairAuthorization == null &&
+            transition.repairState == PairwiseRepairState.ready) {
+          throw const _PairwiseSessionAdvanced();
+        }
         throw const _PairwiseConflict();
       }
       final updated =
@@ -2718,6 +2742,11 @@ SELECT
 
 final class _PairwiseConflict implements Exception {
   const _PairwiseConflict();
+}
+
+/// Stale sends and volatile operations still see an ordinary conflict.
+final class _PairwiseSessionAdvanced extends _PairwiseConflict {
+  const _PairwiseSessionAdvanced();
 }
 
 /// A prekey maintenance plan holds the device state. Still a conflict for a
