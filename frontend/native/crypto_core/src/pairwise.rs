@@ -1464,24 +1464,22 @@ fn ratchet_decrypt<P: CryptoProvider>(
     if header.session_id != state.session_id {
         return Err(CryptoError::AuthenticationFailed);
     }
-    if header.ratchet_public == state.remote_ratchet_public
-        && header.message_number < state.receive_count
+    // A delayed frame can belong to any retained chain. Check the ordered
+    // skipped keys before interpreting a different public key as a DH step.
+    if let Ok(position) = state
+        .skipped
+        .binary_search_by_key(&(header.ratchet_public, header.message_number), |key| {
+            (key.ratchet_public, key.message_number)
+        })
     {
-        let position = state.skipped.iter().position(|key| {
-            key.ratchet_public == header.ratchet_public
-                && key.message_number == header.message_number
-        });
-        let Some(position) = position else {
-            return Err(CryptoError::StateViolation);
-        };
         let inner = decrypt_envelope(
             provider,
             &recipient_device_id,
             &envelope,
             &state.skipped[position].message_key,
         )?;
-        state.skipped.remove(position);
         let payload_kind = inspect_repair_control(&mut state, &inner)?;
+        state.skipped.remove(position);
         return Ok(ReceiveOutcome::Prepared(DecryptedTransition {
             state,
             inner,
@@ -2979,6 +2977,345 @@ mod tests {
             RatchetState::decode(&provider, &alice, &forged),
             Err(CryptoError::AuthenticationFailed)
         ));
+    }
+
+    // Only the authenticated encoding survives between operations. Preparing a
+    // receive cannot update it until the caller explicitly saves the result.
+    struct RatchetPeer {
+        device: DeviceState,
+        stored: Zeroizing<Vec<u8>>,
+    }
+
+    impl RatchetPeer {
+        fn load(&self) -> RatchetState {
+            RatchetState::decode(&RustCryptoProvider::default(), &self.device, &self.stored)
+                .unwrap()
+        }
+
+        fn save(&mut self, state: &RatchetState) {
+            self.stored = Zeroizing::new(state.encode(&self.device).unwrap());
+            assert_eq!(self.load().skipped_count(), state.skipped_count());
+        }
+
+        fn send(&mut self, inner: &[u8]) -> Vec<u8> {
+            let state = self.load();
+            let recipient = state.remote_device_id;
+            let sent = ratchet_encrypt(&RustCryptoProvider::default(), state, recipient, inner, 0)
+                .unwrap();
+            self.save(&sent.state);
+            sent.envelope
+        }
+
+        fn prepare(&self, frame: &[u8], other_skipped: u32) -> CryptoResult<ReceiveOutcome> {
+            let state = self.load();
+            let recipient = state.local_device_id;
+            ratchet_decrypt(
+                &RustCryptoProvider::default(),
+                state,
+                recipient,
+                frame,
+                other_skipped,
+            )
+        }
+
+        fn receive(&mut self, frame: &[u8], expected: &[u8]) {
+            let Ok(ReceiveOutcome::Prepared(opened)) = self.prepare(frame, 0) else {
+                panic!("regular receive failed");
+            };
+            assert_eq!(opened.payload_kind, 0);
+            assert!(opened.inner == expected, "unexpected opened content");
+            assert!(
+                opened.replay_marker == RustCryptoProvider::default().sha256(frame).unwrap(),
+                "replay marker mismatch"
+            );
+            self.save(&opened.state);
+        }
+    }
+
+    fn ratchet_peers() -> (RatchetPeer, RatchetPeer) {
+        let provider = RustCryptoProvider::default();
+        let alice_package = prepare_device_with_provider(&provider, &ALICE_USER).unwrap();
+        let bob_package = prepare_device_with_provider(&provider, &BOB_USER).unwrap();
+        let alice = decode_device_state(&provider, &alice_package, DAY).unwrap();
+        let bob = decode_device_state(&provider, &bob_package, DAY).unwrap();
+        let mut signing_secret = SecretBytes::zeroed();
+        provider.random_bytes(signing_secret.expose_mut()).unwrap();
+        let bundle = claimed_bundle(&bob_package, BOB_DEVICE, *signing_secret.expose(), true);
+        let (sending, initial) = initiate(
+            &provider,
+            &alice,
+            ALICE_DEVICE,
+            BOB_DEVICE,
+            &PeerBundle::parse(&bundle).unwrap(),
+            None,
+            None,
+            &[],
+            &[0],
+            0,
+        )
+        .unwrap();
+        let probe = probe_initial(&provider, &bob, &BOB_DEVICE, &initial).unwrap();
+        let projection = sender_projection(&alice, &ALICE_DEVICE);
+        let accepted = accept_initial(
+            &provider,
+            bob,
+            BOB_DEVICE,
+            &initial,
+            probe.probe_token,
+            &AuthenticatedSenderProjection::parse(&projection).unwrap(),
+            &[],
+            &[],
+        )
+        .unwrap();
+        (
+            RatchetPeer {
+                stored: Zeroizing::new(sending.encode(&alice).unwrap()),
+                device: alice,
+            },
+            RatchetPeer {
+                stored: Zeroizing::new(accepted.session_state),
+                device: decode_device_state(&provider, &accepted.next_device_state, DAY).unwrap(),
+            },
+        )
+    }
+
+    fn advance_ratchet(sender: &mut RatchetPeer, receiver: &mut RatchetPeer) {
+        let old = receiver.load().remote_ratchet_public;
+        sender.receive(&receiver.send(&[5]), &[5]);
+        receiver.receive(&sender.send(&[6]), &[6]);
+        assert!(
+            receiver.load().remote_ratchet_public != old,
+            "expected DH change"
+        );
+    }
+
+    #[test]
+    fn skipped_keys_survive_a_receiving_ratchet_change() {
+        let (mut sender, mut receiver) = ratchet_peers();
+        let delayed = [1, 2, 3].map(|n| sender.send(&[n]));
+        receiver.receive(&sender.send(&[4]), &[4]);
+        assert_eq!(receiver.load().skipped_count(), 3);
+
+        // A successful preparation can lose a race with a send. Discard it.
+        assert!(matches!(
+            receiver.prepare(&delayed[1], 0),
+            Ok(ReceiveOutcome::Prepared(_))
+        ));
+        advance_ratchet(&mut sender, &mut receiver);
+        assert_eq!(receiver.load().skipped_count(), 3);
+
+        let prepared = delayed
+            .iter()
+            .filter(|frame| matches!(receiver.prepare(frame, 0), Ok(ReceiveOutcome::Prepared(_))))
+            .count();
+        assert_eq!(prepared, 3);
+        assert_eq!(receiver.load().skipped_count(), 3);
+
+        for (index, remaining) in [(1, 2), (2, 1), (0, 0)] {
+            let frame = &delayed[index];
+            let mut expected = receiver.load();
+            let RatchetHeader::Regular(header) = Envelope::parse(frame).unwrap().header else {
+                panic!("expected regular header");
+            };
+            expected.skipped.retain(|key| {
+                key.ratchet_public != header.ratchet_public
+                    || key.message_number != header.message_number
+            });
+            receiver.receive(frame, &[u8::try_from(index + 1).unwrap()]);
+            assert_eq!(receiver.load().skipped_count(), remaining);
+            assert!(
+                *receiver.stored == expected.encode(&receiver.device).unwrap(),
+                "unexpected ratchet change"
+            );
+            assert!(matches!(
+                receiver.prepare(frame, 0),
+                Err(CryptoError::StateViolation)
+            ));
+        }
+        advance_ratchet(&mut sender, &mut receiver);
+    }
+
+    #[test]
+    fn skipped_keys_distinguish_equal_numbers_across_multiple_chains() {
+        let (mut sender, mut receiver) = ratchet_peers();
+        // The first two gaps are filled from the previous-chain length on
+        // the next DH step. The third is on the current receiving chain.
+        let first = sender.send(&[1]);
+        advance_ratchet(&mut sender, &mut receiver);
+        let second = sender.send(&[2]);
+        advance_ratchet(&mut sender, &mut receiver);
+        let current = sender.send(&[3]);
+        receiver.receive(&sender.send(&[4]), &[4]);
+        let state = receiver.load();
+        assert_eq!(state.skipped_count(), 3);
+        assert!(state.skipped.iter().all(|key| key.message_number == 1));
+
+        receiver.receive(&current, &[3]);
+        assert_eq!(receiver.load().skipped_count(), 2);
+        assert!(matches!(
+            receiver.prepare(&current, 0),
+            Err(CryptoError::StateViolation)
+        ));
+        receiver.receive(&first, &[1]);
+        assert_eq!(receiver.load().skipped_count(), 1);
+        receiver.receive(&second, &[2]);
+        assert_eq!(receiver.load().skipped_count(), 0);
+        advance_ratchet(&mut sender, &mut receiver);
+    }
+
+    #[test]
+    fn skipped_key_rejects_invalid_inputs_without_consuming_state() {
+        let (mut sender, mut receiver) = ratchet_peers();
+        let delayed = sender.send(&[1]);
+        let other = sender.send(&[2]);
+        receiver.receive(&sender.send(&[3]), &[3]);
+        advance_ratchet(&mut sender, &mut receiver);
+        let before = receiver.stored.clone();
+
+        let mut bad_mac = before.clone();
+        *bad_mac.last_mut().unwrap() ^= 1;
+        let device = Zeroizing::new(encode_device_state(&receiver.device).unwrap());
+        for (recipient, stored) in [(BOB_DEVICE, &bad_mac), (ALICE_DEVICE, &before)] {
+            let mut input = Zeroizing::new(REQUEST_MAGIC.to_vec());
+            push_frame(&mut input, &device).unwrap();
+            push_u32(&mut input, DAY);
+            input.extend_from_slice(&recipient);
+            push_frame(&mut input, stored).unwrap();
+            push_frame(&mut input, &delayed).unwrap();
+            push_u32(&mut input, 0);
+            assert!(matches!(
+                operation(OP_DECRYPT, &input),
+                Err(CryptoError::AuthenticationFailed)
+            ));
+        }
+
+        // Mutate the session, previous-chain length (AAD only), and tag.
+        for offset in [4 + 2, 4 + REGULAR_HEADER_BYTES - 8, delayed.len() - 1] {
+            let mut modified = delayed.clone();
+            modified[offset] ^= 1;
+            assert!(matches!(
+                receiver.prepare(&modified, 0),
+                Err(CryptoError::AuthenticationFailed)
+            ));
+        }
+        // A valid but different retained index must not trigger a fallback.
+        let mut modified = delayed.clone();
+        let end = 4 + REGULAR_HEADER_BYTES;
+        modified[end - 4..end].copy_from_slice(&other[end - 4..end]);
+        assert!(matches!(
+            receiver.prepare(&modified, 0),
+            Err(CryptoError::AuthenticationFailed)
+        ));
+        assert!(matches!(
+            receiver.prepare(&delayed[..delayed.len() - 1], 0),
+            Err(CryptoError::MalformedInput)
+        ));
+        assert!(matches!(
+            receiver.prepare(&delayed, 0),
+            Ok(ReceiveOutcome::Prepared(_))
+        ));
+        assert!(*receiver.stored == *before, "committed state changed");
+        receiver.receive(&delayed, &[1]);
+        let committed = receiver.stored.clone();
+        assert!(matches!(
+            receiver.prepare(&delayed, 0),
+            Err(CryptoError::StateViolation)
+        ));
+        assert!(
+            *receiver.stored == *committed,
+            "replay changed committed state"
+        );
+        receiver.receive(&other, &[2]);
+        assert_eq!(receiver.load().skipped_count(), 0);
+    }
+
+    #[test]
+    fn skipped_repair_control_requires_authentication_and_is_consumed_once() {
+        let (mut sender, mut receiver) = ratchet_peers();
+        let malformed = sender.send(REPAIR_CONTROL_MAGIC);
+        let request =
+            create_repair(&RustCryptoProvider::default(), sender.load(), BOB_DEVICE, 0).unwrap();
+        sender.save(&request.state);
+        receiver.receive(&sender.send(&[1]), &[1]);
+        advance_ratchet(&mut sender, &mut receiver);
+
+        let mut modified = request.envelope.clone();
+        *modified.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            receiver.prepare(&modified, 0),
+            Err(CryptoError::AuthenticationFailed)
+        ));
+        assert!(matches!(
+            receiver.prepare(&malformed, 0),
+            Err(CryptoError::MalformedInput)
+        ));
+        assert_eq!(receiver.load().skipped_count(), 2);
+        assert!(receiver.load().received_repair_token.is_none());
+
+        let Ok(ReceiveOutcome::Prepared(opened)) = receiver.prepare(&request.envelope, 0) else {
+            panic!("repair receive failed");
+        };
+        assert_eq!(opened.payload_kind, 1);
+        receiver.save(&opened.state);
+        assert_eq!(receiver.load().skipped_count(), 1);
+        assert!(matches!(
+            receiver.prepare(&request.envelope, 0),
+            Err(CryptoError::StateViolation)
+        ));
+        let (consumed, authorization) =
+            consume_repair_authorization(&receiver.device, receiver.load()).unwrap();
+        let verified = verify_repair_authorization(&receiver.device, &authorization).unwrap();
+        assert!(
+            verified
+                == request
+                    .state
+                    .issued_repair_token
+                    .map(|token| (request.state.session_id, token)),
+            "repair authorization mismatch"
+        );
+        receiver.save(&consumed);
+        assert!(matches!(
+            consume_repair_authorization(&receiver.device, receiver.load()),
+            Err(CryptoError::StateViolation)
+        ));
+    }
+
+    #[test]
+    fn skipped_key_limits_accept_the_boundary_and_reject_one_more() {
+        let (mut sender, mut receiver) = ratchet_peers();
+        let first = sender.send(&[1]);
+        for _ in 1..MAX_SKIPPED_PER_SESSION {
+            sender.send(&[1]);
+        }
+        let at_limit = sender.send(&[2]);
+        let over_limit = sender.send(&[3]);
+        // Exactly 20,000 across the account when this pair retains 2,000.
+        let other = 18_000;
+        let before = receiver.stored.clone();
+        assert!(matches!(
+            receiver.prepare(&over_limit, 0),
+            Ok(ReceiveOutcome::RepairRequired)
+        ));
+        assert!(matches!(
+            receiver.prepare(&at_limit, other + 1),
+            Ok(ReceiveOutcome::RepairRequired)
+        ));
+        assert!(
+            *receiver.stored == *before,
+            "repair changed committed state"
+        );
+
+        let Ok(ReceiveOutcome::Prepared(opened)) = receiver.prepare(&at_limit, other) else {
+            panic!("boundary receive failed");
+        };
+        receiver.save(&opened.state);
+        assert_eq!(receiver.load().skipped_count(), 2_000);
+        let Ok(ReceiveOutcome::Prepared(delayed)) = receiver.prepare(&first, other) else {
+            panic!("retained receive at limit failed");
+        };
+        receiver.save(&delayed.state);
+        assert_eq!(receiver.load().skipped_count(), 1_999);
+        receiver.receive(&over_limit, &[3]);
     }
 
     #[test]
