@@ -8,18 +8,24 @@ material into existence.
 """
 
 import base64
+import json
 import threading
 
 import pytest
+from django.conf import settings
 from django.db import connections
 
+from api.app import wrap
+from config.asgi import api_application
+from conftest import AsgiClient
 from core.tests.workers import many_connections
-from devices.models import PqOneTimePrekey
+from devices.models import OneTimePrekey, PqOneTimePrekey
 from devices.schemas import MAX_STORED_PQ_OTPKS, PQ_PUBKEY_LEN
 
 from .conftest import (
     DEVICES_URL,
     connect_then_wait,
+    cross_sig_b64,
     make_device,
     pq_pubkey,
     pubkey,
@@ -360,3 +366,98 @@ def test_a_device_that_uploads_pq_material_late_serves_a_hybrid_bundle_afterward
     assert after["pq_spk_id"] == 7
     assert after["pq_otpk"]["key_id"] == 3
     assert PqOneTimePrekey.objects.filter(device=device).count() == 0
+
+
+def test_a_realistic_replenishment_exceeding_the_json_cap_succeeds(
+    http, active_user, device, bearer
+):
+    """Regression coverage for the Flutter 123 KB refill failure: concrete UUID
+    paths must receive the 70 MiB batch cap instead of falling back to 16 KiB."""
+    headers = bearer(active_user, device)
+    body = {
+        "spk": {"spk_id": 77, "pub": pubkey(b"n"), "sig": pubkey(b"z")},
+        "cross_sig": cross_sig_b64(),
+        "bundle_version": 1,
+        "pq_spk": pq_spk(b"P", spk_id=41),
+        "pq_otpks": pq_otpks(75, start=100),
+        "otpks": [
+            {"key_id": 1000 + i, "pub": pubkey(bytes([65 + (i % 26)]))}
+            for i in range(100)
+        ],
+    }
+    raw = json.dumps(body).encode()
+    assert len(raw) > 120_000
+
+    response = http.put(
+        prekeys_url(device.id),
+        content=raw,
+        headers={**headers, "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"otpk_count": 100}
+    device.refresh_from_db()
+    assert device.pq_spk_id == 41
+    assert OneTimePrekey.objects.filter(device=device).count() == 100
+    assert PqOneTimePrekey.objects.filter(device=device).count() == 75
+    counts = http.get(f"{prekeys_url(device.id)}/count", headers=headers).json()
+    assert counts == {"otpk_count": 100, "pq_otpk_count": 75}
+
+
+def test_a_replenishment_above_the_batch_cap_on_a_concrete_path_is_413(
+    settings, active_user, device, bearer
+):
+    settings.BODY_CAP_BATCH_BYTES = 64
+    capped = AsgiClient(wrap(api_application), api_application)
+
+    response = capped.put(
+        prekeys_url(device.id),
+        json={"pq_otpks": pq_otpks(1)},
+        headers=bearer(active_user, device),
+    )
+
+    assert response.status_code == 413
+    assert response.json() == {
+        "code": "payload_too_large",
+        "detail": "Request body is too large.",
+    }
+    assert PqOneTimePrekey.objects.filter(device=device).count() == 0
+
+
+def test_neighboring_json_route_keeps_the_json_cap(http, active_user, device, bearer):
+    body = b"{}".ljust(settings.BODY_CAP_JSON_BYTES + 1)
+
+    response = http.put(
+        f"{DEVICES_URL}/{device.id}",
+        content=body,
+        headers={**bearer(active_user, device), "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 413
+    assert response.json() == {
+        "code": "payload_too_large",
+        "detail": "Request body is too large.",
+    }
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["/prekeys/", "/prekeys/extra"],
+    ids=["trailing slash", "extra segment"],
+)
+def test_unmatched_neighboring_paths_do_not_reach_replenish(
+    http, active_user, device, bearer, suffix
+):
+    body = b"{}".ljust(settings.BODY_CAP_JSON_BYTES + 1)
+
+    response = http.put(
+        f"{DEVICES_URL}/{device.id}{suffix}",
+        content=body,
+        headers={**bearer(active_user, device), "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "code": "not_found",
+        "detail": "No such route or resource.",
+    }
