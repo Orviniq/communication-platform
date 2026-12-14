@@ -8,6 +8,7 @@ to be able to answer before the response starts.
 """
 
 import json
+import re
 import time
 from unittest import mock
 
@@ -20,7 +21,7 @@ from fastapi.routing import iter_route_contexts
 from psycopg_pool import PoolTimeout
 
 from accounts import routes as accounts_routes
-from api.app import create_app, route_limits, wrap
+from api.app import build_limits, create_app, route_limits, wrap
 from api.middleware import (
     RESPONSE_HEADERS,
     BodyCap,
@@ -278,6 +279,18 @@ class TestTheRouteLimitTable:
         }
 
         assert served == set(per_route)
+
+    def test_every_served_route_resolves_concrete_paths_to_its_declared_class(self):
+        """Concrete request paths carry real ids instead of template names, so
+        every route in `per_route` must resolve concrete values back to its own
+        class rather than silently inheriting the 16 KiB JSON fallback."""
+        per_route, _fallback = route_limits()
+        limits_for = build_limits()
+        concrete_id = "2a77d4b9-e611-4c0f-9f1c-6a2e3b7d4e0f"
+
+        for template in sorted(per_route):
+            concrete = re.sub(r"\{[^}]+\}", concrete_id, template)
+            assert limits_for(concrete) == per_route[template], template
 
     def test_the_gateway_is_the_one_route_outside_the_table(self):
         """A body cap counts a request body and a deadline bounds a request; a

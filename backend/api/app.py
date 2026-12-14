@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from django.conf import settings
 from fastapi import FastAPI
 from starlette.exceptions import HTTPException
+from starlette.routing import compile_path
 from starlette.websockets import WebSocketClose
 
 from accounts.routes import anonymous as accounts_anonymous
@@ -104,9 +105,23 @@ def route_limits():
 def build_limits():
     """The lookup the middleware stack holds: a path to the limits it carries."""
     per_route, fallback = route_limits()
+    exact = {}
+    parameterized = []
+    for path, limits in per_route.items():
+        if "{" in path:
+            regex, _path_format, _convertors = compile_path(path)
+            parameterized.append((regex, limits))
+        else:
+            exact[path] = limits
 
     def limits_for(path):
-        return per_route.get(path, fallback)
+        found = exact.get(path)
+        if found is not None:
+            return found
+        for regex, limits in parameterized:
+            if regex.fullmatch(path):
+                return limits
+        return fallback
 
     return limits_for
 
