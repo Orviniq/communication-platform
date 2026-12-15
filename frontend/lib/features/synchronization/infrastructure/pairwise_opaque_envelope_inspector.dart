@@ -20,6 +20,7 @@ import 'package:communication_platform/core/protocol/profile_protocol_model.dart
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
+import 'package:communication_platform/features/contacts/domain/contact_evidence.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/groups/application/group_inbound_coordinator.dart';
 import 'package:communication_platform/features/groups/domain/group_model.dart';
@@ -122,18 +123,22 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     }
     final header =
         (headerResult as Success<native.PairwisePublicHeaderInspection>).value;
-    return switch (header.kind) {
-      native.PairwisePublicEnvelopeKind.regular => _inspectRegular(
-        envelopeId: envelopeId,
-        envelope: exactCiphertext,
-        sessionId: header.sessionId,
-      ),
-      native.PairwisePublicEnvelopeKind.initial => _inspectInitial(
-        envelopeId: envelopeId,
-        envelope: exactCiphertext,
-        sessionId: header.sessionId,
-      ),
-    };
+    try {
+      return await switch (header.kind) {
+        native.PairwisePublicEnvelopeKind.regular => _inspectRegular(
+          envelopeId: envelopeId,
+          envelope: exactCiphertext,
+          sessionId: header.sessionId,
+        ),
+        native.PairwisePublicEnvelopeKind.initial => _inspectInitial(
+          envelopeId: envelopeId,
+          envelope: exactCiphertext,
+          sessionId: header.sessionId,
+        ),
+      };
+    } on ContactEvidenceUnavailable {
+      return const Result.failure(ContactEvidenceUnavailable.failure);
+    }
   }
 
   Future<Result<OpaqueEnvelopeOutcome>> _inspectRegular({
@@ -1111,9 +1116,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
     }
 
     final storedTrustResult = await localContacts.readTrust(peerId);
-    final storedIdentity = storedTrustResult is Success<ContactTrustRecord?>
-        ? storedTrustResult.value?.identity
-        : null;
+    final storedIdentity = requireContactEvidence(storedTrustResult)?.identity;
     var verified = await _verifyPeerNoticeSignature(
       crypto: verifier,
       identity: storedIdentity,
@@ -1194,9 +1197,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         continue;
       }
       final trustResult = await localContacts.readTrust(peerId);
-      final trust = trustResult is Success<ContactTrustRecord?>
-          ? trustResult.value
-          : null;
+      final trust = requireContactEvidence(trustResult);
       final confirmedMaster = trust?.confirmedMasterPublic;
       final attestation = trust?.attestation;
       if (trust == null ||
@@ -1213,7 +1214,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         peerMasterPublic: record.peerMasterPublic,
         attestation: attestation,
       );
-      if (validAttestation case Success()) {
+      if (verifiedContactEvidence(validAttestation)) {
         verifiedRecords.add(record);
       }
     }
@@ -1240,7 +1241,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       userId: record.signerUserId,
       identity: identity,
     );
-    if (verifiedIdentity case FailureResult()) {
+    if (!verifiedContactEvidence(verifiedIdentity)) {
       return false;
     }
     final verifiedSignature = await crypto.verifyUserAttestation(
@@ -1250,7 +1251,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       peerMasterPublic: record.subjectMasterPublic,
       attestation: UserSigningAttestation(record.signature),
     );
-    return verifiedSignature is Success<void>;
+    return verifiedContactEvidence(verifiedSignature);
   }
 
   Result<_PreparedApplication> _discardBlocked(String envelopeId) =>
@@ -1347,7 +1348,10 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         senderDevice: senderDevice,
         senderUserSigningPublic: userSigningPublic,
       );
-      if (inspection case FailureResult()) {
+      if (inspection case FailureResult(:final failure)) {
+        if (verificationUnavailable(failure)) {
+          throw const ContactEvidenceUnavailable();
+        }
         return null;
       }
       final noticeBytes =
@@ -1359,7 +1363,10 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         return null;
       }
       final decoded = await decoder.decodeContactControl(noticeBytes);
-      if (decoded case FailureResult()) {
+      if (decoded case FailureResult(:final failure)) {
+        if (verificationUnavailable(failure)) {
+          throw const ContactEvidenceUnavailable();
+        }
         return null;
       }
       final payload = (decoded as Success<ContactControlPayload>).value;
@@ -1379,7 +1386,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
       }
       final localIdentityResult = await localContacts.readLocalIdentity();
       if (localIdentityResult case FailureResult()) {
-        return null;
+        throw const ContactEvidenceUnavailable();
       }
       final localIdentity =
           (localIdentityResult as Success<LocalAccountIdentity>).value;
@@ -1401,7 +1408,7 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         peerMasterPublic: payload.subjectMasterPublic,
         attestation: UserSigningAttestation(payload.signature),
       );
-      if (sigResult case FailureResult()) {
+      if (!verifiedContactEvidence(sigResult)) {
         return null;
       }
       return StoreVerificationClaimPlan(
@@ -1415,6 +1422,8 @@ final class PairwiseOpaqueEnvelopeInspector implements OpaqueEnvelopeInspector {
         receivedAtMs: clock.now().toUtc().millisecondsSinceEpoch,
         fromSnapshot: false,
       );
+    } on ContactEvidenceUnavailable {
+      rethrow;
     } on Object {
       return null;
     }

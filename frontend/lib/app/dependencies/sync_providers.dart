@@ -22,7 +22,6 @@ import 'package:communication_platform/features/groups/application/group_state_r
 import 'package:communication_platform/features/groups/infrastructure/drift_group_access_adapters.dart';
 import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
-import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
 import 'package:communication_platform/features/messaging/application/conversation_use_cases.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_application_conversation_resolver.dart';
 import 'package:communication_platform/features/messaging/infrastructure/pairwise_send_preparation_adapter.dart';
@@ -47,7 +46,6 @@ import 'package:communication_platform/features/synchronization/infrastructure/s
 import 'package:communication_platform/features/voice/application/room_outbound_dispatcher.dart';
 import 'package:communication_platform/features/voice/application/room_session_starter.dart';
 import 'package:communication_platform/features/voice/application/room_state_recovery_service.dart';
-import 'package:communication_platform/shared/infrastructure/crypto/native/pairwise_session_crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final durableSyncStoreProvider = FutureProvider<DurableSyncStore>((ref) async {
@@ -97,6 +95,10 @@ final durableSyncEngineProvider =
       ref,
       scope,
     ) async {
+      final ownershipGuard = resolveContactOwnershipGuardForScope(ref, scope);
+      if (!ownershipGuard.isActive()) {
+        throw StateError('Delivery session unavailable.');
+      }
       final database = await ref.watch(localDatabaseProvider.future);
       final authentication = await ref.watch(
         peerAuthenticationServiceProvider.future,
@@ -104,18 +106,19 @@ final durableSyncEngineProvider =
       final contacts = await ref.watch(contactLocalProvider.future);
       final contactSync = await ref.watch(contactSyncProvider(scope).future);
       final migration = LegacyDirectoryMigrationService(
-        migrate: () => DriftContactRepository(database).migrateLegacyDirectory(
-          ownUserId: scope.userId,
-          localDeviceId: scope.deviceId,
-        ),
+        migrate: () =>
+            DriftContactRepository(
+              database,
+              ownershipGuard: ownershipGuard,
+            ).migrateLegacyDirectory(
+              ownUserId: scope.userId,
+              localDeviceId: scope.deviceId,
+            ),
         stageAtomically: contactSync.stageBatch,
       );
       final mutualMigrationStore = DriftMutualTrustMigrationStore(
         database: database,
-        transport: DriftPairwiseTransportStore(
-          database,
-          config: ref.watch(serverConfigSnapshotProvider),
-        ),
+        transport: contactSync.transport,
         userId: scope.userId,
         deviceId: scope.deviceId,
       );
@@ -146,10 +149,6 @@ final durableSyncEngineProvider =
       ref.onDispose(grants.cancel);
       final profileService = await ref.watch(
         durableProfileServiceProvider(scope).future,
-      );
-      final ownershipGuard = resolveContactOwnershipGuardForScope(
-        ref,
-        scope.userId,
       );
       final store = DriftSyncStore(
         database,
@@ -210,7 +209,7 @@ final durableSyncEngineProvider =
           delegate: authentication,
           currentUserId: scope.userId,
         ),
-        crypto: NativePairwiseSessionCrypto(ref.watch(pairwiseCryptoProvider)),
+        crypto: ref.watch(pairwiseSessionCryptoProvider),
         applicationProtocol: ref.watch(applicationProtocolProvider),
         deviceControlCrypto: ref.watch(deviceControlCryptoProvider),
         contactControlCrypto: ref.watch(contactControlCryptoProvider),
@@ -219,7 +218,7 @@ final durableSyncEngineProvider =
             (await contacts.readBlockedPeer(userId))?.blocked ?? false,
         contacts: contacts,
         identityCrypto: ref.watch(identityCryptoProvider),
-        peerIdentityRemote: ref.watch(contactRemoteProvider),
+        peerIdentityRemote: ref.watch(peerIdentityRemoteProvider),
         ownDeviceVerification: authentication,
         isAuthorizedGroupContext:
             ({
@@ -258,9 +257,6 @@ final durableSyncEngineProvider =
         advertise: gossip.queueForUser,
         clock: ref.watch(timeSourceProvider),
       );
-      final generation = ref.watch(storageGenerationProvider);
-      final runtime = ref.watch(localStorageRuntimeProvider);
-      final downstreamStandDown = ref.watch(deliveryStandDownProvider);
       return DurableSyncEngine(
         store: store,
         remote: DioSyncRemotePort(
@@ -271,11 +267,7 @@ final durableSyncEngineProvider =
         staleDeviceRefresh: ContactStaleDeviceRefreshAdapter(authentication),
         clock: ref.watch(timeSourceProvider),
         jitter: FullJitterSource(),
-        standDown: _SessionStandDownSignal(
-          downstream: downstreamStandDown,
-          runtime: runtime,
-          generation: generation,
-        ),
+        standDown: _SessionStandDownSignal(ownershipGuard),
         heldSenderTrust: ContactHeldSenderTrust(
           await ref.watch(contactLocalProvider.future),
         ),
@@ -309,7 +301,7 @@ final durableSyncEngineProvider =
           ),
           onPreparedForPeer: owedGossip.owe,
         ),
-        postInboxCommitWork: _CompositePostInboxWork([
+        postInboxCommitWork: _CompositePostInboxWork(ownershipGuard, [
           _LegacyDirectoryMigrationWork(migration),
           _MutualTrustMigrationWork(mutualMigration),
           _ContactNoticePostInboxWork(authentication, store),
@@ -373,19 +365,10 @@ final durableSyncEngineProvider =
     });
 
 final class _SessionStandDownSignal implements DeliveryStandDownSignal {
-  const _SessionStandDownSignal({
-    required this.downstream,
-    required this.runtime,
-    required this.generation,
-  });
-
-  final DeliveryStandDownSignal downstream;
-  final SecureLocalStorageRuntime runtime;
-  final int generation;
-
+  const _SessionStandDownSignal(this.owner);
+  final ContactStoreOwnershipGuard owner;
   @override
-  bool get standDownRequested =>
-      downstream.standDownRequested || runtime.generation != generation;
+  bool get standDownRequested => !owner.isActive();
 }
 
 final class _LegacyDirectoryMigrationWork implements PostInboxCommitWorkPort {
@@ -513,13 +496,16 @@ final class _RoomOutboundPostInboxWork implements PostInboxCommitWorkPort {
 }
 
 final class _CompositePostInboxWork implements PostInboxCommitWorkPort {
-  const _CompositePostInboxWork(this.work);
+  const _CompositePostInboxWork(this.owner, this.work);
+
+  final ContactStoreOwnershipGuard owner;
 
   final List<PostInboxCommitWorkPort> work;
 
   @override
   Future<void> run() async {
     for (final item in work) {
+      if (!owner.isActive()) return;
       await item.run();
     }
   }

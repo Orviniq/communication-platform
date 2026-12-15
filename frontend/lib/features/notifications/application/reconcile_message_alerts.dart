@@ -39,8 +39,12 @@ final class ReconcileMessageAlerts {
   final VisibleConversationPort visible;
   final TimeSource clock;
 
-  Future<MessageAlertOutcome> call({required bool alertPosted}) async {
+  Future<MessageAlertOutcome> call({
+    required bool alertPosted,
+    bool Function()? isCurrent,
+  }) async {
     final pendingResult = await store.readPending(limit: limit);
+    if (isCurrent?.call() == false) return MessageAlertOutcome.idle;
     if (pendingResult case FailureResult()) {
       // Storage is unavailable. Nothing is posted, nothing is withdrawn, and no
       // marker is spent, so the next pass reaches exactly the same conclusion.
@@ -77,7 +81,7 @@ final class ReconcileMessageAlerts {
       if (hidden) {
         await _hide();
       }
-      await _markAlerted(suppressed);
+      if (isCurrent?.call() != false) await _markAlerted(suppressed);
       return MessageAlertOutcome(
         authorization: null,
         shown: false,
@@ -89,6 +93,7 @@ final class ReconcileMessageAlerts {
     }
 
     var platform = await _platformState();
+    if (isCurrent?.call() == false) return MessageAlertOutcome.idle;
     var requested = false;
     if (platform != null &&
         visible.isForeground &&
@@ -115,7 +120,7 @@ final class ReconcileMessageAlerts {
       // The fresh markers are deliberately *not* spent. Whatever could not be
       // announced stays eligible, so granting permission later announces the
       // backlog instead of losing it.
-      await _markAlerted(suppressed);
+      if (isCurrent?.call() != false) await _markAlerted(suppressed);
       return MessageAlertOutcome(
         authorization: authorization,
         shown: false,
@@ -129,8 +134,9 @@ final class ReconcileMessageAlerts {
     final body = outstanding.length == 1
         ? MessageAlertBody.oneMessage
         : MessageAlertBody.manyMessages;
+    if (isCurrent?.call() == false) return MessageAlertOutcome.idle;
     if (!await _show(body)) {
-      await _markAlerted(suppressed);
+      if (isCurrent?.call() != false) await _markAlerted(suppressed);
       return MessageAlertOutcome(
         authorization: authorization,
         shown: false,
@@ -141,7 +147,7 @@ final class ReconcileMessageAlerts {
       );
     }
     final spent = [...suppressed, ...fresh.map((message) => message.messageId)];
-    await _markAlerted(spent);
+    if (isCurrent?.call() != false) await _markAlerted(spent);
     return MessageAlertOutcome(
       authorization: authorization,
       shown: true,

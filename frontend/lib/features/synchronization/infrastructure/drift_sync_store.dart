@@ -5,10 +5,12 @@ import 'package:communication_platform/core/application/ports/application_protoc
 import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/identity_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
+import 'package:communication_platform/core/application/sync_retry_policy.dart';
 import 'package:communication_platform/core/protocol/pairwise_sync_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
+import 'package:communication_platform/features/contacts/domain/contact_evidence.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/groups/domain/group_model.dart';
@@ -396,7 +398,7 @@ WHERE c.singleton_id = 1
       );
     }
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         final existing = await (database.select(
           database.outboxOperations,
         )..where((row) => row.operationId.equals(operationId))).get();
@@ -429,6 +431,10 @@ WHERE c.singleton_id = 1
         }
       });
       return const Result.success(null);
+    } on ContactEvidenceUnavailable {
+      return const Result.failure(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
     } on _SyncConflict {
       return const Result.failure(
         ValidationFailure(ValidationFailureKind.conflict),
@@ -469,7 +475,7 @@ WHERE c.singleton_id = 1
       );
     }
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         final checkpoint = await _checkpointInTransaction();
         if (page.prunedThrough < checkpoint.prunedThrough) {
           throw const _ServerInvariant();
@@ -624,7 +630,7 @@ WHERE c.singleton_id = 1
     required DateTime now,
   }) async {
     try {
-      final envelope = await database.writeTransaction(() async {
+      final envelope = await database.guardedWrite(ownershipGuard, () async {
         // Oldest due envelope first, which is what keeps healthy delivery in
         // order. It is safe to leave it that way now that an envelope that will
         // not open carries a retry time after every failure and a terminal
@@ -960,7 +966,7 @@ WHERE c.singleton_id = 1
       );
     }
     try {
-      final applied = await database.writeTransaction(() async {
+      final applied = await database.guardedWrite(ownershipGuard, () async {
         final envelope = await (database.select(
           database.inboxEnvelopes,
         )..where((row) => row.envelopeId.equals(envelopeId))).getSingleOrNull();
@@ -1061,7 +1067,7 @@ WHERE c.singleton_id = 1
     required DateTime now,
   }) async {
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         final row = await _inboxRow(envelopeId);
         if (row == null ||
             row.processingState != InboxProcessingState.inspecting.index) {
@@ -1168,7 +1174,7 @@ WHERE c.singleton_id = 1
   Future<Result<int>> expireHeldEnvelopes({required DateTime now}) async {
     final cutoff = now.subtract(HeldEnvelopePolicy.lifetime);
     try {
-      final retired = await database.writeTransaction(() async {
+      final retired = await database.guardedWrite(ownershipGuard, () async {
         // Unordered, so the read walks the held set's partial index and not
         // the inbox's sequence index; it is at most 128 rows, and they are
         // put in mailbox order here.
@@ -1348,7 +1354,7 @@ ORDER BY held_sender_user_id
     final ackMax = config.current.ackMax;
     final batchSize = maximumIds < ackMax ? maximumIds : ackMax;
     try {
-      final batch = await database.writeTransaction(() async {
+      final batch = await database.guardedWrite(ownershipGuard, () async {
         final interrupted = database.select(database.inboxEnvelopes)
           ..where(
             (row) =>
@@ -1516,6 +1522,14 @@ ORDER BY held_sender_user_id
               .getSingleOrNull();
       if (row == null) {
         return const Result.success(null);
+      }
+      final owner = ownershipGuard;
+      if (owner != null &&
+          (!owner.isActive() ||
+              owner.expectedOwnerUserId != row.localUserId.toLowerCase() ||
+              (owner.expectedDeviceId != null &&
+                  owner.expectedDeviceId != row.localDeviceId.toLowerCase()))) {
+        return const Result.failure(ContactEvidenceUnavailable.failure);
       }
       return Result.success(
         PendingSendPreparation(
@@ -1742,16 +1756,18 @@ WHERE chat.kind = ${ConversationKind.direct.index}
     final pending = await database
         .customSelect(
           '''
-SELECT ob.operation_id, ob.event_id, ob.recipient_device_id, chat.peer_user_id
+SELECT ob.operation_id, ob.event_id, ob.recipient_device_id, ob.attempt_count, chat.peer_user_id
 FROM outbox_operations ob
 JOIN ${database.storedApplicationEvents.actualTableName} event ON event.event_id = ob.event_id
 JOIN conversations chat ON chat.conversation_id = event.conversation_id
 WHERE chat.kind = ${ConversationKind.direct.index}
   AND chat.peer_user_id IS NOT NULL
   AND event.local_origin = 1
+  AND (ob.next_attempt_at IS NULL OR ob.next_attempt_at <= ?)
   AND ob.attempt_state IN (${OutboxAttemptState.queued.index},
     ${OutboxAttemptState.sending.index}, ${OutboxAttemptState.retryWait.index})
 ''',
+          variables: [Variable.withDateTime(now)],
           readsFrom: {
             database.outboxOperations,
             database.storedApplicationEvents,
@@ -1766,22 +1782,56 @@ WHERE chat.kind = ${ConversationKind.direct.index}
       clock: clock?.now,
       ownershipGuard: ownershipGuard,
     );
-    final mutualByPeer = <String, bool>{};
+    final mutualByPeer = <String, bool?>{};
     final disallowed = <QueryRow>[];
     for (final row in pending) {
       final peerUserId = row.read<String>('peer_user_id').toLowerCase();
-      var isMutual = mutualByPeer[peerUserId];
-      if (isMutual == null) {
-        isMutual =
-            (await contacts.readDirectConversationTrustState(peerUserId)) ==
-            DirectConversationTrustState.mutual;
-        mutualByPeer[peerUserId] = isMutual;
+      if (!mutualByPeer.containsKey(peerUserId)) {
+        try {
+          mutualByPeer[peerUserId] =
+              await contacts.readDirectConversationTrustState(peerUserId) ==
+              DirectConversationTrustState.mutual;
+        } on ContactEvidenceUnavailable {
+          mutualByPeer[peerUserId] = null;
+        }
       }
-      if (!isMutual) {
+      final mutual = mutualByPeer[peerUserId];
+      if (mutual == null) {
+        await _deferOutbox(
+          row.read<String>('operation_id'),
+          row.read<String>('recipient_device_id'),
+          row.read<int>('attempt_count'),
+          now,
+        );
+      } else if (!mutual) {
         disallowed.add(row);
       }
     }
     await _failDirectOutboxRowsInsideTransaction(disallowed, now);
+  }
+
+  Future<void> _deferOutbox(
+    String operation,
+    String recipient,
+    int attempts,
+    DateTime now,
+  ) async {
+    final delay = const SyncRetryPolicy().delayFor(
+      attempt: attempts + 1,
+      failure: ContactEvidenceUnavailable.failure,
+    );
+    await (database.update(database.outboxOperations)..where(
+          (item) =>
+              item.operationId.equals(operation) &
+              item.recipientDeviceId.equals(recipient),
+        ))
+        .write(
+          OutboxOperationsCompanion(
+            attemptState: Value(OutboxAttemptState.retryWait.index),
+            attemptCount: Value(attempts + 1),
+            nextAttemptAt: Value(now.add(delay)),
+          ),
+        );
   }
 
   Future<void> _failDirectOutboxRowsInsideTransaction(
@@ -1818,139 +1868,160 @@ WHERE chat.kind = ${ConversationKind.direct.index}
     required DateTime now,
   }) async {
     try {
-      final batch = await database.writeTransaction(() async {
+      final batch = await database.guardedWrite(ownershipGuard, () async {
         await _stopBlockedDirectOutbox(now);
-        var first =
-            await (database.select(database.outboxOperations)
-                  ..where(
-                    (row) => row.attemptState.equals(
-                      OutboxAttemptState.sending.index,
-                    ),
-                  )
-                  ..orderBy([
-                    (row) => OrderingTerm.asc(row.operationId),
-                    (row) => OrderingTerm.asc(row.batchIndex),
-                    (row) => OrderingTerm.asc(row.recipientDeviceId),
-                  ])
-                  ..limit(1))
-                .getSingleOrNull();
-        first ??=
-            await (database.select(database.outboxOperations)
-                  ..where(
-                    (row) =>
-                        (row.attemptState.equals(
-                              OutboxAttemptState.queued.index,
-                            ) |
-                            row.attemptState.equals(
-                              OutboxAttemptState.retryWait.index,
-                            )) &
-                        (row.nextAttemptAt.isNull() |
-                            row.nextAttemptAt.isSmallerOrEqualValue(now)) &
-                        _historyPrerequisitesAccepted,
-                  )
-                  ..orderBy([
-                    (row) => OrderingTerm.asc(row.operationId),
-                    (row) => OrderingTerm.asc(row.batchIndex),
-                    (row) => OrderingTerm.asc(row.recipientDeviceId),
-                  ])
-                  ..limit(1))
-                .getSingleOrNull();
-        if (first == null) {
-          return null;
-        }
-        final rows =
-            await (database.select(database.outboxOperations)
-                  ..where(
-                    (row) =>
-                        row.operationId.equals(first!.operationId) &
-                        row.batchIndex.equals(first.batchIndex) &
-                        (row.attemptState.equals(
-                              OutboxAttemptState.queued.index,
-                            ) |
-                            row.attemptState.equals(
-                              OutboxAttemptState.sending.index,
-                            ) |
-                            row.attemptState.equals(
-                              OutboxAttemptState.retryWait.index,
-                            )),
-                  )
-                  ..orderBy([(row) => OrderingTerm.asc(row.recipientDeviceId)]))
-                .get();
-        final dueRows = rows
-            .where(
-              (row) =>
-                  row.attemptState == OutboxAttemptState.sending.index ||
-                  row.nextAttemptAt == null ||
-                  !row.nextAttemptAt!.isAfter(now),
-            )
-            .toList(growable: false);
-        if (dueRows.isEmpty) {
-          return null;
-        }
-        if (first.operationId.startsWith('profile-key:')) {
-          final peer = first.recipientUserId;
-          if (dueRows.any((row) => row.recipientUserId != peer) ||
-              !(await mayDeliverProfileKey?.call(first.operationId, peer) ??
-                  false)) {
-            await (database.update(database.outboxOperations)..where(
-                  (row) =>
-                      row.operationId.equals(first!.operationId) &
-                      row.attemptState.isNotIn([
-                        OutboxAttemptState.accepted.index,
-                        OutboxAttemptState.permanentlyFailed.index,
-                      ]),
-                ))
-                .write(
-                  OutboxOperationsCompanion(
-                    attemptState: Value(
-                      OutboxAttemptState.permanentlyFailed.index,
-                    ),
-                    terminalAt: Value(now),
-                    nextAttemptAt: const Value(null),
-                  ),
-                );
+        // Each skipped grant is no longer due. Keep unrelated work moving.
+        while (true) {
+          var first =
+              await (database.select(database.outboxOperations)
+                    ..where(
+                      (row) => row.attemptState.equals(
+                        OutboxAttemptState.sending.index,
+                      ),
+                    )
+                    ..orderBy([
+                      (row) => OrderingTerm.asc(row.operationId),
+                      (row) => OrderingTerm.asc(row.batchIndex),
+                      (row) => OrderingTerm.asc(row.recipientDeviceId),
+                    ])
+                    ..limit(1))
+                  .getSingleOrNull();
+          first ??=
+              await (database.select(database.outboxOperations)
+                    ..where(
+                      (row) =>
+                          (row.attemptState.equals(
+                                OutboxAttemptState.queued.index,
+                              ) |
+                              row.attemptState.equals(
+                                OutboxAttemptState.retryWait.index,
+                              )) &
+                          (row.nextAttemptAt.isNull() |
+                              row.nextAttemptAt.isSmallerOrEqualValue(now)) &
+                          _historyPrerequisitesAccepted,
+                    )
+                    ..orderBy([
+                      (row) => OrderingTerm.asc(row.operationId),
+                      (row) => OrderingTerm.asc(row.batchIndex),
+                      (row) => OrderingTerm.asc(row.recipientDeviceId),
+                    ])
+                    ..limit(1))
+                  .getSingleOrNull();
+          if (first == null) {
             return null;
           }
-        }
-        final ids = dueRows
-            .map((row) => row.recipientDeviceId)
-            .toList(growable: false);
-        final attempt =
-            dueRows
-                .map((row) => row.attemptCount)
-                .fold<int>(0, (left, right) => left > right ? left : right) +
-            1;
-        await (database.update(database.outboxOperations)..where(
-              (row) =>
-                  row.operationId.equals(first!.operationId) &
-                  row.recipientDeviceId.isIn(ids),
-            ))
-            .write(
-              OutboxOperationsCompanion(
-                attemptState: Value(OutboxAttemptState.sending.index),
-                attemptCount: Value(attempt),
-                nextAttemptAt: const Value(null),
-                lastAttemptAt: Value(now),
-              ),
-            );
-        await DriftApplicationEventProjector(
-          database,
-        ).refreshTransportForEventInsideTransaction(first.eventId);
-        return OutboxBatch(
-          operationId: first.operationId,
-          eventId: first.eventId,
-          batchIndex: first.batchIndex,
-          attempt: attempt,
-          targets: dueRows
-              .map(
-                (row) => OutboxTarget(
-                  recipientUserId: row.recipientUserId,
-                  recipientDeviceId: row.recipientDeviceId,
-                  exactCiphertext: row.exactRecipientCiphertext,
-                ),
+          final rows =
+              await (database.select(database.outboxOperations)
+                    ..where(
+                      (row) =>
+                          row.operationId.equals(first!.operationId) &
+                          row.batchIndex.equals(first.batchIndex) &
+                          (row.attemptState.equals(
+                                OutboxAttemptState.queued.index,
+                              ) |
+                              row.attemptState.equals(
+                                OutboxAttemptState.sending.index,
+                              ) |
+                              row.attemptState.equals(
+                                OutboxAttemptState.retryWait.index,
+                              )),
+                    )
+                    ..orderBy([
+                      (row) => OrderingTerm.asc(row.recipientDeviceId),
+                    ]))
+                  .get();
+          final dueRows = rows
+              .where(
+                (row) =>
+                    row.attemptState == OutboxAttemptState.sending.index ||
+                    row.nextAttemptAt == null ||
+                    !row.nextAttemptAt!.isAfter(now),
               )
-              .toList(growable: false),
-        );
+              .toList(growable: false);
+          if (dueRows.isEmpty) {
+            return null;
+          }
+          if (first.operationId.startsWith('profile-key:')) {
+            final peer = first.recipientUserId;
+            final bool allowed;
+            try {
+              final check = mayDeliverProfileKey;
+              if (check == null) throw const ContactEvidenceUnavailable();
+              allowed =
+                  dueRows.every((row) => row.recipientUserId == peer) &&
+                  await check(first.operationId, peer);
+            } on Exception {
+              for (final row in dueRows) {
+                await _deferOutbox(
+                  row.operationId,
+                  row.recipientDeviceId,
+                  row.attemptCount,
+                  now,
+                );
+              }
+              continue;
+            }
+            if (!allowed) {
+              await (database.update(database.outboxOperations)..where(
+                    (row) =>
+                        row.operationId.equals(first!.operationId) &
+                        row.attemptState.isNotIn([
+                          OutboxAttemptState.accepted.index,
+                          OutboxAttemptState.permanentlyFailed.index,
+                        ]),
+                  ))
+                  .write(
+                    OutboxOperationsCompanion(
+                      attemptState: Value(
+                        OutboxAttemptState.permanentlyFailed.index,
+                      ),
+                      terminalAt: Value(now),
+                      nextAttemptAt: const Value(null),
+                    ),
+                  );
+              continue;
+            }
+          }
+          final ids = dueRows
+              .map((row) => row.recipientDeviceId)
+              .toList(growable: false);
+          final attempt =
+              dueRows
+                  .map((row) => row.attemptCount)
+                  .fold<int>(0, (left, right) => left > right ? left : right) +
+              1;
+          await (database.update(database.outboxOperations)..where(
+                (row) =>
+                    row.operationId.equals(first!.operationId) &
+                    row.recipientDeviceId.isIn(ids),
+              ))
+              .write(
+                OutboxOperationsCompanion(
+                  attemptState: Value(OutboxAttemptState.sending.index),
+                  attemptCount: Value(attempt),
+                  nextAttemptAt: const Value(null),
+                  lastAttemptAt: Value(now),
+                ),
+              );
+          await DriftApplicationEventProjector(
+            database,
+          ).refreshTransportForEventInsideTransaction(first.eventId);
+          return OutboxBatch(
+            operationId: first.operationId,
+            eventId: first.eventId,
+            batchIndex: first.batchIndex,
+            attempt: attempt,
+            targets: dueRows
+                .map(
+                  (row) => OutboxTarget(
+                    recipientUserId: row.recipientUserId,
+                    recipientDeviceId: row.recipientDeviceId,
+                    exactCiphertext: row.exactRecipientCiphertext,
+                  ),
+                )
+                .toList(growable: false),
+          );
+        }
       });
       return Result.success(batch);
     } on Object {
@@ -2061,7 +2132,7 @@ WHERE chat.kind = ${ConversationKind.direct.index}
     required DateTime now,
   }) async {
     try {
-      final work = await database.writeTransaction(() async {
+      final work = await database.guardedWrite(ownershipGuard, () async {
         final rows =
             await (database.select(database.staleDeviceRefreshRequests)
                   ..where(
@@ -2147,7 +2218,7 @@ WHERE chat.kind = ${ConversationKind.direct.index}
     required DateTime dueAt,
   }) async {
     try {
-      final state = await database.writeTransaction(() async {
+      final state = await database.guardedWrite(ownershipGuard, () async {
         final checkpoint = await _checkpointInTransaction();
         final attempt = checkpoint.reconnectAttempt + 1;
         await (database.update(
@@ -2382,7 +2453,7 @@ WHERE chat.kind = ${ConversationKind.direct.index}
 
   Future<Result<void>> _write(Future<void> Function() operation) async {
     try {
-      await database.writeTransaction(operation);
+      await database.guardedWrite(ownershipGuard, operation);
       return const Result.success(null);
     } on Object {
       return const Result.failure(

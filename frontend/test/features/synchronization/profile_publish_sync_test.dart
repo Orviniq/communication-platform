@@ -1061,6 +1061,7 @@ void main() {
       late PairwiseProfileKeyDistributionAdapter keyDistribution;
       late ProfileService profileService;
       late ContactManagementService contactManagement;
+      late _TestIdentityCrypto verifier;
       late DurableSyncEngine engine;
 
       setUp(() async {
@@ -1082,9 +1083,10 @@ void main() {
           applicationProtocol: protocol,
           clock: clock,
         );
+        verifier = _TestIdentityCrypto();
         contacts = DriftContactRepository(
           db,
-          crypto: _TestIdentityCrypto(),
+          crypto: verifier,
           clock: clock.now,
         );
         keyDistribution = PairwiseProfileKeyDistributionAdapter(
@@ -1319,6 +1321,46 @@ void main() {
           },
         );
       }
+
+      test(
+        'direct grants remain owed during a temporary trust failure',
+        () async {
+          await makeMutual(bob, 0x42);
+          expect(
+            await profileService.publishOwn(
+              const ProfileDraft(displayName: 'Alice', avatarSeed: 1),
+            ),
+            isA<Success<AuthenticatedProfile>>(),
+          );
+          final owed = (await db.select(db.pendingSendPreparations).get())
+              .singleWhere((row) => row.peerUserId == bob);
+          verifier.unavailable = true;
+          expect(
+            await keyDistribution.reconcileGrants(),
+            isA<FailureResult<void>>(),
+          );
+          await engine.synchronize();
+          final pending = (await db.select(db.pendingSendPreparations).get())
+              .singleWhere((row) => row.operationId == owed.operationId);
+          expect(pending.state, owed.state);
+          expect(pending.nextAttemptAt!.isAfter(clock.now()), isTrue);
+          expect(
+            syncRemote.sentBatches
+                .expand((batch) => batch.targets)
+                .where((t) => t.recipientDeviceId == bobDev),
+            isEmpty,
+          );
+          verifier.unavailable = false;
+          clock.advance(pending.nextAttemptAt!.difference(clock.now()));
+          await engine.synchronize();
+          expect(
+            syncRemote.sentBatches.where(
+              (batch) => batch.operationId == owed.operationId,
+            ),
+            hasLength(1),
+          );
+        },
+      );
 
       test(
         'mutual add syncs a nameless entry only to own devices and queues one grant',
@@ -2591,6 +2633,7 @@ final class _FakeConfirmRemote implements PeerIdentityRemotePort {
 }
 
 final class _TestIdentityCrypto implements IdentityCryptoPort {
+  bool unavailable = false;
   @override
   Future<Result<void>> verifyIdentity({
     required Uint8List userId,
@@ -2628,7 +2671,11 @@ final class _TestIdentityCrypto implements IdentityCryptoPort {
     required Uint8List peerUserId,
     required Uint8List peerMasterPublic,
     required UserSigningAttestation attestation,
-  }) async => const Result.success(null);
+  }) async => unavailable
+      ? const Result.failure(
+          CryptoCoreFailure(CryptoCoreFailureCode.resourceExhausted),
+        )
+      : const Result.success(null);
 
   @override
   Never noSuchMethod(Invocation invocation) => throw UnimplementedError();

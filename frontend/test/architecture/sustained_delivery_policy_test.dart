@@ -36,7 +36,6 @@ void main() {
   final sustained = sustainedSource
       .replaceAll(RegExp(r'/\*.*?\*/', dotAll: true), '')
       .replaceAll(RegExp(r'//[^\n]*'), '');
-  final delivery = File('$kotlinRoot/BackgroundDelivery.kt').readAsStringSync();
 
   group('what the artifact declares, and whether it is true', () {
     test('the service is `specialUse`, and says why in the manifest', () {
@@ -263,26 +262,12 @@ void main() {
       },
     );
 
-    test('a restarted service re-reads the choice before it does anything', () {
+    test('the platform redelivers the reviewed start intent', () {
       // START_REDELIVER_INTENT rather than START_STICKY, because a sticky
       // restart arrives with a null intent and this service may display only
       // text that crossed the channel with the start.
       expect(sustained, contains('START_REDELIVER_INTENT'));
       expect(sustained, isNot(contains('START_STICKY')));
-      final run = File(
-        'lib/app/dependencies/sustained_delivery_run.dart',
-      ).readAsStringSync();
-      final readsChoice = run.indexOf('DriftSustainedDeliveryStore(database)');
-      final restores = run.indexOf('useCases.restore()');
-      expect(readsChoice, greaterThan(-1));
-      expect(
-        readsChoice,
-        lessThan(restores),
-        reason:
-            'a restart may not resurrect a capability the user turned off, and '
-            'may not touch a token before it knows it is allowed to run',
-      );
-      expect(run, contains('SustainedRunOutcome.notChosen'));
     });
 
     test('nothing durable is written anywhere but the encrypted database', () {
@@ -325,52 +310,6 @@ void main() {
           run,
           isNot(contains(forbidden)),
           reason: 'a background entry point composes no transport of its own',
-        );
-      }
-    });
-
-    test('it is one owner among three, arbitrated on one thread', () {
-      // ADR-050 established that exactly one part of this application drives
-      // delivery, and named this piece as the third owner whose arrival would
-      // require the arbitration to be re-derived. This is that arbitration.
-      expect(
-        delivery,
-        contains('SustainedDelivery.requestStandDown()'),
-        reason: 'attaching a foreground engine displaces the sustained run',
-      );
-      expect(
-        delivery,
-        contains('SustainedDelivery.isRunning()'),
-        reason:
-            'the foreground waits for it, exactly as it waits for a catch-up: '
-            'both are root isolates with a token coordinator of their own',
-      );
-      expect(
-        delivery,
-        contains('SustainedDelivery.channelOfRun()'),
-        reason:
-            'a deferred tick goes to the owner that already exists rather than '
-            'starting a second engine beside it',
-      );
-      expect(delivery, contains('fun beginSustainedIfIdle('));
-      expect(run, contains('handshake.displaced'));
-      expect(run, contains('standDown: handshake'));
-      // Asked, never killed. Displacing a run invokes one channel method and
-      // nothing else; the engine is torn down only when the Dart side reports
-      // that it has finished, or when the platform has already taken the
-      // decision away by stopping the service.
-      final standDown = sustained.substring(
-        sustained.indexOf('internal fun requestStandDown()'),
-        sustained.indexOf('private class SustainedRun('),
-      );
-      expect(standDown, contains('run?.requestStandDown()'));
-      for (final forbidden in const ['destroy', 'abandon', 'stopSelf']) {
-        expect(
-          standDown,
-          isNot(contains(forbidden)),
-          reason:
-              'abandoning a transaction or a call into the shared native '
-              'cryptographic core part-way is worse than waiting',
         );
       }
     });

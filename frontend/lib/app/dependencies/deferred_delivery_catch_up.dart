@@ -9,6 +9,7 @@ import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/domain/authentication_model.dart';
+import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/bootstrap/domain/bootstrap_model.dart';
 import 'package:communication_platform/features/notifications/application/ports/message_alert_ports.dart';
 import 'package:communication_platform/features/notifications/application/reconcile_message_alerts.dart';
@@ -81,6 +82,13 @@ Future<DeferredCatchUpOutcome> runDeferredDeliveryCatchUp(
     environment,
     platform: BootstrapPlatform.android,
   );
+  return runDeferredDeliveryCatchUpWithRuntime(runtime, handshake);
+}
+
+Future<DeferredCatchUpOutcome> runDeferredDeliveryCatchUpWithRuntime(
+  ApplicationRuntime runtime,
+  DeferredCatchUpHandshake handshake,
+) async {
   if (runtime.authentication == null) {
     await runtime.close();
     // A build with no provisioning has nothing to wake up for, ever.
@@ -141,12 +149,11 @@ DeferredCatchUpOutcome? deferredCatchUpRefusal(
         // degrades to a weaker path; the run simply concludes nothing.
         StorageFailure() => DeferredCatchUpOutcome.storageUnavailable,
         TransportFailure() => DeferredCatchUpOutcome.offline,
+        CancellationFailure() => DeferredCatchUpOutcome.displaced,
         _ => DeferredCatchUpOutcome.noSession,
       };
   }
-  if (boundary.scope != AccountSessionScope.full ||
-      !boundary.securitySetupComplete ||
-      boundary.deviceId == null) {
+  if (!isDeliverySession(boundary)) {
     // The same bar the foreground applies before it composes a session. Waking
     // every interval to rediscover it would be a battery cost with no possible
     // benefit, so the wake-up stands itself down until a session exists.
@@ -174,7 +181,7 @@ Future<DeferredCatchUpOutcome> _catchUp(
   // key, the device-bound tokens, a refreshed access token — is behind it, and
   // a failure here is the honest end of the run rather than something to work
   // around.
-  final restored = await runtime.authentication!.useCases.restore();
+  final restored = await runtime.restoreDeliverySession(container);
   final refusal = deferredCatchUpRefusal(restored);
   if (refusal != null) {
     return refusal;
@@ -183,12 +190,16 @@ Future<DeferredCatchUpOutcome> _catchUp(
     return DeferredCatchUpOutcome.displaced;
   }
   final sessionGeneration = runtime.localStorage.generation;
-  bool isCurrent() =>
-      !standDown.standDownRequested &&
-      runtime.localStorage.generation == sessionGeneration;
 
   final boundary = (restored as Success<AccountSessionBoundary>).value;
   final scope = (userId: boundary.userId, deviceId: boundary.deviceId!);
+  final session = container.read(authenticationControllerProvider);
+  bool isCurrent() =>
+      !standDown.standDownRequested &&
+      runtime.localStorage.generation == sessionGeneration &&
+      identical(session, container.read(authenticationControllerProvider)) &&
+      runtime.localStorage.currentOwner?.matchesUser(scope.userId) == true &&
+      runtime.localStorage.currentOwner?.matchesDevice(scope.deviceId) == true;
   final engine = await container.read(durableSyncEngineProvider(scope).future);
   if (!isCurrent()) {
     return DeferredCatchUpOutcome.displaced;
@@ -240,7 +251,7 @@ Future<void> _reconcileSustainedDelivery(
         strings: resolveSustainedDeliveryStrings,
       ),
       store: DriftSustainedDeliveryStore(database),
-    ).call();
+    ).call(isCurrent: isCurrent);
   } on Object {
     // Nothing here is load-bearing for this run: the drain and the alert have
     // already happened, and a capability that could not be restarted now is
@@ -268,7 +279,7 @@ Future<void> _reconcileAlerts(
       // A previous process may have left an alert in the shade that this one
       // knows nothing about. Starting from "possibly posted" is what lets this
       // pass withdraw one whose messages were read on another device.
-    ).call(alertPosted: true);
+    ).call(alertPosted: true, isCurrent: isCurrent);
   } on Object {
     // Alerting is the last thing this run does and the least important. A
     // failure here spends no durable marker, so the next pass — in this process

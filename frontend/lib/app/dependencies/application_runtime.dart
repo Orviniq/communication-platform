@@ -14,7 +14,9 @@ import 'package:communication_platform/core/application/ports/crypto_core_port.d
 import 'package:communication_platform/core/application/ports/enrollment_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
 import 'package:communication_platform/core/result/failure.dart';
+import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/application/authentication_use_cases.dart';
+import 'package:communication_platform/features/authentication/domain/authentication_model.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/bootstrap/domain/bootstrap_model.dart';
 import 'package:communication_platform/features/devices/presentation/device_enrollment_controller.dart';
@@ -22,6 +24,7 @@ import 'package:communication_platform/features/local_storage/domain/local_stora
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/platform/platform_local_storage_native.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/store_ownership.dart';
 import 'package:communication_platform/features/networking/infrastructure/diagnostics/network_diagnostics.dart';
 import 'package:communication_platform/features/networking/infrastructure/tls/transport_security_native.dart';
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
@@ -33,6 +36,12 @@ import 'package:communication_platform/shared/infrastructure/time/system_time_so
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
+
+bool isDeliverySession(AccountSessionBoundary boundary) =>
+    boundary.scope == AccountSessionScope.full &&
+    boundary.securitySetupComplete &&
+    normalizeCanonicalUuid(boundary.userId) != null &&
+    normalizeCanonicalUuid(boundary.deviceId) != null;
 
 /// Everything an entry point of this application has to build before any of it
 /// can do anything, built once and in one place.
@@ -199,14 +208,14 @@ final class ApplicationRuntime {
       if (localStorage.generation != generation) {
         throw interrupted;
       }
-      final userId = account && authority != null
+      final userId = account && authentication != null
           ? ref.watch(
               authenticationControllerProvider.select(
                 (view) => view.isTearingDown ? null : view.userId,
               ),
             )
           : null;
-      if (account && authority != null && userId == null) {
+      if (account && authentication != null && userId == null) {
         throw interrupted;
       }
       final result = await localStorage.open(expectedUserId: userId);
@@ -280,6 +289,34 @@ final class ApplicationRuntime {
             deliveryStandDownProvider.overrideWithValue(standDown),
         ],
       );
+
+  /// Restore through this isolate's controller before resolving any account
+  /// provider. The session and the protected handle must describe one device.
+  Future<Result<AccountSessionBoundary>> restoreDeliverySession(
+    ProviderContainer container,
+  ) async {
+    final generation = localStorage.generation;
+    final restored = await container
+        .read(authenticationControllerProvider.notifier)
+        .restoreSession();
+    if (generation != localStorage.generation ||
+        container.read(deliveryStandDownProvider).standDownRequested) {
+      return const Result.failure(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
+    }
+    if (restored case Success(:final value) when isDeliverySession(value)) {
+      final owner = localStorage.currentOwner;
+      if (owner == null ||
+          !owner.matchesUser(value.userId) ||
+          !owner.matchesDevice(value.deviceId)) {
+        return const Result.failure(
+          StorageFailure(StorageFailureKind.unavailable),
+        );
+      }
+    }
+    return restored;
+  }
 
   /// Releases what a short-lived entry point owns.
   ///

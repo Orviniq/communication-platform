@@ -12,6 +12,7 @@ import 'package:communication_platform/app/dependencies/local_storage_providers.
 import 'package:communication_platform/app/dependencies/message_delivery.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/networking_foundation.dart';
+import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/app/dependencies/voice_providers.dart';
 import 'package:communication_platform/core/application/ports/crypto_core_port.dart';
 import 'package:communication_platform/core/application/ports/pairwise_crypto_port.dart';
@@ -50,6 +51,33 @@ import 'package:flutter_test/flutter_test.dart';
 /// HTTP transport, the socket transport, the connectivity/lifecycle channels,
 /// and the native crypto core.
 void main() {
+  test('a wrong device and a signed-out owner cannot drive delivery', () async {
+    final harness = await DeliveryHarness.create();
+    addTearDown(harness.dispose);
+    await harness.signIn();
+    final container = harness.container;
+    final store = await container.read(durableSyncStoreProvider.future);
+    final engine = await container.read(
+      durableSyncEngineProvider((
+        userId: DeliveryHarness.userId,
+        deviceId: DeliveryHarness.deviceId,
+      )).future,
+    );
+    await expectLater(
+      container.read(
+        durableSyncEngineProvider((
+          userId: DeliveryHarness.userId,
+          deviceId: DeliveryHarness.peerDeviceId,
+        )).future,
+      ),
+      throwsStateError,
+    );
+    await harness.signOut();
+    final requests = harness.http.requests.length;
+    expect(await store.requestAuthoritativeDrain(), isA<FailureResult<void>>());
+    expect(await engine.synchronize(), isA<FailureResult<SyncRunReport>>());
+    expect(harness.http.requests, hasLength(requests));
+  });
   test(
     'a full session composes the path, opens the socket, and drains authoritatively',
     () async {
@@ -496,7 +524,6 @@ final class DeliveryHarness {
       dio: Dio()..httpClientAdapter = http,
       socketConnector: sockets,
     );
-    final session = FakeAuthenticationSession();
     final platformPorts = <FakeDeliveryPlatformPorts>[];
     final overrides = [
       appEnvironmentProvider.overrideWithValue(AppEnvironment.production),
@@ -509,14 +536,7 @@ final class DeliveryHarness {
         (ref) => Future.value(deviceId),
       ),
       authenticationUseCasesProvider.overrideWithValue(
-        AuthenticationUseCases(
-          register: RegisterAccount(FakeAccountRepository()),
-          login: LoginAccount(FakeAccountRepository(), session),
-          restore: RestoreAccountSession(session),
-          logout: LogoutAccount(session),
-          erase: EraseAccount(FakeAccountRepository(), session),
-          lifecycle: lifecycle,
-        ),
+        deliveryAuthentication(lifecycle),
       ),
       deliveryPlatformPortsProvider.overrideWithValue(() async {
         final ports = FakeDeliveryPlatformPorts(holdOwnership: holdOwnership);
@@ -673,6 +693,7 @@ final class FakeBackend implements HttpClientAdapter {
   final List<({RestMethodProbe method, String path})> requests = [];
   final List<String> authorizationHeaders = [];
   final List<SendProbe> sends = [];
+  Future<void> Function()? beforeAck;
   final List<String> acknowledgedIds = [];
   final List<List<DrainEnvelope>> _drains = [];
 
@@ -716,6 +737,7 @@ final class FakeBackend implements HttpClientAdapter {
           'pruned_through': 0,
         });
       case '/api/v1/me/envelopes/ack':
+        await beforeAck?.call();
         final body = _body(options);
         final ids = (body['ids']! as List<Object?>).cast<String>();
         acknowledgedIds.addAll(ids);
@@ -967,6 +989,20 @@ final class RecordingTermination implements SessionTerminationHandler {
   @override
   Future<void> terminate(SessionTerminationReason reason) async =>
       reasons.add(reason);
+}
+
+AuthenticationUseCases deliveryAuthentication(
+  AuthenticationLifecycleBus lifecycle,
+) {
+  final session = FakeAuthenticationSession();
+  return AuthenticationUseCases(
+    register: RegisterAccount(FakeAccountRepository()),
+    login: LoginAccount(FakeAccountRepository(), session),
+    restore: RestoreAccountSession(session),
+    logout: LogoutAccount(session),
+    erase: EraseAccount(FakeAccountRepository(), session),
+    lifecycle: lifecycle,
+  );
 }
 
 final class FakeAuthenticationSession implements AuthenticationSessionPort {

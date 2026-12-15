@@ -617,7 +617,7 @@ void main() {
 
   group('giving delivery up between units of work', () {
     test(
-      'a cycle displaced mid-drain stops after the envelope it holds',
+      'a cycle displaced during inspection leaves the uncommitted envelope',
       () async {
         // Three envelopes are waiting. The owner is displaced as soon as the
         // first one has been inspected, which is the moment the foreground
@@ -645,9 +645,8 @@ void main() {
         final report = (result as Success<SyncRunReport>).value;
         expect(
           report.inspectedEnvelopes,
-          1,
-          reason:
-              'the envelope in hand is finished, and no further one is begun',
+          0,
+          reason: 'inspection alone does not authorize a stale commit',
         );
         expect(
           report.deferred,
@@ -655,15 +654,20 @@ void main() {
           reason: 'work remains, which is what the next owner is told',
         );
 
-        // The one it did commit is committed and acknowledged, so its row is
-        // gone. The two it did not are exactly as they were, ready for whoever
-        // runs next - not half-processed, not lost, and not left carrying a
-        // spent attempt.
         final rows = await database.select(database.inboxEnvelopes).get();
-        expect(rows.map((row) => row.sequence), [2, 3]);
-        expect(rows.every((row) => row.processingState == 0), isTrue);
-        expect(rows.every((row) => row.attemptCount == 0), isTrue);
+        expect(rows.map((row) => row.sequence), [1, 2, 3]);
+        expect(
+          rows.first.processingState,
+          InboxProcessingState.inspecting.index,
+        );
+        expect(rows.skip(1).every((row) => row.attemptCount == 0), isTrue);
+        expect(rows.every((row) => row.inspectionFailures == 0), isTrue);
         expect(rows.every((row) => row.nextAttemptAt == null), isTrue);
+        owner.displaced = false;
+        inspector.onInspected = null;
+        final next = await engine.synchronize() as Success<SyncRunReport>;
+        expect(next.value.inspectedEnvelopes, 3);
+        expect(await database.select(database.inboxEnvelopes).get(), isEmpty);
       },
     );
 

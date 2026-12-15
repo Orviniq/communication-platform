@@ -158,10 +158,15 @@ internal object SustainedDelivery {
         context: Context,
         messenger: BinaryMessenger,
         activity: android.app.Activity? = null,
+        active: () -> Boolean = { true },
     ): MethodChannel =
         MethodChannel(messenger, CHANNEL).also { channel ->
             channel.setMethodCallHandler { call, result ->
-                handle(context.applicationContext, activity, channel, call, result)
+                if (call.method != "finished" && !active()) {
+                    result.error("displaced", null, null)
+                } else {
+                    handle(context.applicationContext, activity, channel, call, result)
+                }
             }
         }
 
@@ -208,7 +213,7 @@ internal object SustainedDelivery {
                 awaitTransition(context, stop(context), result)
             }
             "finished" -> {
-                run?.takeIf { it.channel === channel }?.finish()
+                run?.takeIf { it.channels?.lifecycle === channel }?.finish()
                 result.success(null)
             }
             else -> result.notImplemented()
@@ -236,7 +241,9 @@ internal object SustainedDelivery {
             return
         }
         transitionWaiters.add(result)
-        main.postDelayed({ settleTransitions(context) }, TRANSITION_TIMEOUT_MS)
+        main.postDelayed({
+            if (transitionWaiters.remove(result)) result.success(state(context))
+        }, TRANSITION_TIMEOUT_MS)
     }
 
     /** Returns true when a start was asked for and its answer must be waited for. */
@@ -312,7 +319,6 @@ internal object SustainedDelivery {
     internal fun onServiceStopping(context: Context) {
         serviceRunning = false
         val active = run
-        run = null
         active?.abandon()
         settleTransitions(context)
         BackgroundDelivery.onSustainedServiceStopped()
@@ -321,13 +327,13 @@ internal object SustainedDelivery {
     /** True while a sustained delivery isolate is running. */
     internal fun isRunning(): Boolean = run != null
 
-    internal fun channelOfRun(): MethodChannel? = run?.channel
+    internal fun channelOfRun(): MethodChannel? = run?.channels?.catchUp
 
     /**
      * Starts the delivery isolate, and returns false when there is nothing to
      * start — the service is not up, or one already exists.
      */
-    internal fun beginRun(context: Context, onDone: () -> Unit): Boolean {
+    internal fun beginRun(context: Context, onDone: (MethodChannel?) -> Unit): Boolean {
         if (!serviceRunning || run != null) {
             return false
         }
@@ -352,12 +358,21 @@ internal object SustainedDelivery {
                         }
                     }
                 MessageAlertChannel(applicationContext).attach(messenger)
-                BackgroundDelivery.attach(applicationContext, messenger)
-                attach(applicationContext, messenger)
+                DeliveryChannels(
+                    sustained = true,
+                    background = { BackgroundDelivery.attach(applicationContext, messenger) },
+                    service = {
+                        attach(applicationContext, messenger) {
+                            run === started && !started.isDisplaced()
+                        }
+                    },
+                )
             },
-            onDone = {
-                run = null
-                onDone()
+            onDone = { scheduler ->
+                if (run === started) {
+                    run = null
+                    onDone(scheduler)
+                }
             },
         )
         run = started
@@ -391,13 +406,15 @@ internal object SustainedDelivery {
      */
     private class SustainedRun(
         private val context: Context,
-        private val attachChannels: (BinaryMessenger) -> MethodChannel,
-        private val onDone: () -> Unit,
+        private val attachChannels: (BinaryMessenger) -> DeliveryChannels<MethodChannel>,
+        private val onDone: (MethodChannel?) -> Unit,
     ) {
         private var engine: FlutterEngine? = null
-        var channel: MethodChannel? = null
+        var channels: DeliveryChannels<MethodChannel>? = null
             private set
         private var settled = false
+        private var displaced = false
+        fun isDisplaced() = displaced || settled
 
         fun isSettled(): Boolean = settled
 
@@ -408,7 +425,7 @@ internal object SustainedDelivery {
                 loader.ensureInitializationComplete(context, null)
                 val created = FlutterEngine(context)
                 engine = created
-                channel = attachChannels(created.dartExecutor.binaryMessenger)
+                channels = attachChannels(created.dartExecutor.binaryMessenger)
                 created.dartExecutor.executeDartEntrypoint(
                     DartExecutor.DartEntrypoint(loader.findAppBundlePath(), ENTRYPOINT),
                 )
@@ -423,7 +440,8 @@ internal object SustainedDelivery {
             if (settled) {
                 return
             }
-            channel?.invokeMethod("standDown", null)
+            displaced = true
+            runCatching { channels?.lifecycle?.invokeMethod("standDown", null) }
         }
 
         /** The ordinary end: the Dart side reported that its run is over. */
@@ -432,9 +450,10 @@ internal object SustainedDelivery {
                 return
             }
             settled = true
-            channel = null
+            val scheduler = channels?.catchUp
+            channels = null
             destroy()
-            onDone()
+            onDone(scheduler)
         }
 
         /**
@@ -445,8 +464,9 @@ internal object SustainedDelivery {
         fun abandon() = finish()
 
         private fun destroy() {
-            engine?.destroy()
+            val closing = engine
             engine = null
+            runCatching { closing?.destroy() }
         }
     }
 

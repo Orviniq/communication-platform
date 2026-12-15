@@ -17,6 +17,8 @@ import 'package:communication_platform/core/protocol/contact_control_model.dart'
 import 'package:communication_platform/core/protocol/crypto_core_model.dart';
 import 'package:communication_platform/core/protocol/profile_protocol_model.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/authentication/infrastructure/coordinated_authentication_session.dart';
+import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/application/contact_services.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/contacts/infrastructure/fake_profile_ports.dart';
@@ -31,6 +33,9 @@ import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'message_delivery_composition_test.dart'
+    show DeliveryHarness, deliveryAuthentication;
 
 /// The authentication service the application composes reads peers from the
 /// server itself.
@@ -140,6 +145,9 @@ void main() {
         final container = ProviderContainer(
           overrides: [
             appEnvironmentProvider.overrideWithValue(environment),
+            authenticationUseCasesProvider.overrideWithValue(
+              deliveryAuthentication(AuthenticationLifecycleBus()),
+            ),
             localDatabaseProvider.overrideWith((ref) => database),
             authenticatedRestClientProvider.overrideWithValue(
               DioRestClient(
@@ -156,6 +164,9 @@ void main() {
         );
         addTearDown(container.dispose);
 
+        await container
+            .read(authenticationControllerProvider.notifier)
+            .restore();
         final protection = await container.read(
           profileProtectionProvider.future,
         );
@@ -273,8 +284,8 @@ void main() {
   });
 }
 
-const _userId = '10000000-0000-4000-8000-000000000001';
-const _deviceId = '10000000-0000-4000-8000-000000000002';
+const _userId = DeliveryHarness.userId;
+const _deviceId = DeliveryHarness.deviceId;
 
 Future<void> _seedLocalIdentity(LocalDatabase db) async {
   await db

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:communication_platform/app/dependencies/deferred_delivery_catch_up.dart';
+import 'package:communication_platform/app/dependencies/sustained_delivery_run.dart';
 import 'package:communication_platform/core/application/ports/time_source.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
@@ -12,24 +13,45 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// What a deferred catch-up refuses to do, and what it refuses to leave behind.
 ///
-/// The composition itself needs a Keystore, a SQLCipher database and a native
-/// cryptographic core, none of which a host test has. What a host test can
-/// decide is every branch taken *before* any of that is touched, which is
-/// exactly where the fail-closed decisions live.
+/// These tests cover refusal and alert decisions. The headless entry paths
+/// run against guarded Drift stores in mutual_verification_admission_test.
 void main() {
   Result<AccountSessionBoundary> restored({
     AccountSessionScope scope = AccountSessionScope.full,
     bool offline = false,
     bool securitySetupComplete = true,
-    String? deviceId = 'device-1',
+    String? deviceId = '22222222-2222-4222-8222-222222222222',
   }) => Result.success(
     AccountSessionBoundary(
-      userId: 'user-1',
+      userId: '11111111-1111-4111-8111-111111111111',
       deviceId: deviceId,
       scope: scope,
       offline: offline,
       securitySetupComplete: securitySetupComplete,
     ),
+  );
+
+  test(
+    'raw transport failure has no session, offline success can reconnect',
+    () {
+      const failed = Result<AccountSessionBoundary>.failure(
+        TransportFailure(TransportFailureKind.offline),
+      );
+      expect(sustainedRunRefusal(failed), SustainedRunOutcome.unavailable);
+      expect(
+        sustainedRunStopsService(SustainedRunOutcome.unavailable),
+        isFalse,
+      );
+      expect(sustainedRunRefusal(restored(offline: true)), isNull);
+      expect(
+        sustainedRunRefusal(restored(deviceId: 'invalid')),
+        SustainedRunOutcome.noSession,
+      );
+      expect(
+        deferredCatchUpRefusal(restored(deviceId: '')),
+        DeferredCatchUpOutcome.noSession,
+      );
+    },
   );
 
   group('what a catch-up concludes about the wake-up itself', () {
@@ -171,6 +193,24 @@ void main() {
       );
     });
 
+    test(
+      'transfer during the platform check leaves the alert unspent',
+      () async {
+        var active = true;
+        final store = _FakeAlertStore()..pending.add('pending');
+        final presenter = _FakePresenter()..onState = () => active = false;
+        final outcome = await ReconcileMessageAlerts(
+          store: store,
+          presenter: presenter,
+          visible: const BackgroundVisibleConversation(),
+          clock: const _FixedClock(),
+        ).call(alertPosted: false, isCurrent: () => active);
+        expect(outcome.shown, isFalse);
+        expect(presenter.shown, isEmpty);
+        expect(store.alerted, isEmpty);
+      },
+    );
+
     test('it does announce what it committed when it may', () async {
       final store = _FakeAlertStore()..pending.add('m1');
       final presenter = _FakePresenter();
@@ -254,9 +294,13 @@ final class _FakePresenter implements MessageAlertPresenterPort {
   final MessageAlertPlatformState state;
   final List<MessageAlertBody> shown = [];
   int requests = 0;
+  void Function()? onState;
 
   @override
-  Future<MessageAlertPlatformState?> platformState() async => state;
+  Future<MessageAlertPlatformState?> platformState() async {
+    onState?.call();
+    return state;
+  }
 
   @override
   Future<MessageAlertPlatformState?> requestPermission() async {

@@ -46,6 +46,7 @@ final class AuthenticationViewState {
     required this.operation,
     this.username,
     this.userId,
+    this.deviceId,
     this.message,
     this.localCleanupFailed = false,
     this.erasureStatus,
@@ -56,6 +57,7 @@ final class AuthenticationViewState {
       operation = AuthenticationOperation.idle,
       username = null,
       userId = null,
+      deviceId = null,
       message = null,
       localCleanupFailed = false,
       erasureStatus = null;
@@ -64,6 +66,7 @@ final class AuthenticationViewState {
   final AuthenticationOperation operation;
   final String? username;
   final String? userId;
+  final String? deviceId;
   final AuthenticationMessage? message;
   final bool localCleanupFailed;
   final AccountErasureStatus? erasureStatus;
@@ -97,6 +100,7 @@ final class AuthenticationViewState {
     operation: operation ?? this.operation,
     username: clearUsername ? null : username ?? this.username,
     userId: clearUserId ? null : userId ?? this.userId,
+    deviceId: clearUserId ? null : deviceId,
     message: clearMessage ? null : message ?? this.message,
     localCleanupFailed: localCleanupFailed ?? this.localCleanupFailed,
     erasureStatus: erasureStatus,
@@ -135,6 +139,9 @@ final class SessionAuthenticationController extends AuthenticationController {
       _controller.enterSignedOut(rememberedUsername: rememberedUsername);
   @override
   Future<void> restore() => _controller.restore();
+  @override
+  Future<Result<AccountSessionBoundary>> restoreSession() =>
+      _controller.restoreSession();
   @override
   Future<bool> register({required String username, required String password}) =>
       _controller.register(username: username, password: password);
@@ -208,20 +215,31 @@ base class AuthenticationController extends Notifier<AuthenticationViewState> {
   }
 
   Future<void> restore() async {
-    if (_restorationStarted) {
-      return;
-    }
+    await restoreSession();
+  }
+
+  /// Return the same result that establishes this container's authority.
+  Future<Result<AccountSessionBoundary>> restoreSession() async {
+    const interrupted = Result<AccountSessionBoundary>.failure(
+      CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+    );
+    if (_restorationStarted) return interrupted;
     _restorationStarted = true;
     state = state.copyWith(
       operation: AuthenticationOperation.restoring,
       clearMessage: true,
     );
     if (await _showPendingErasure() || !ref.mounted) {
-      return;
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+    if (state.operation != AuthenticationOperation.restoring) {
+      return interrupted;
     }
     final result = await _useCases.restore();
-    if (!ref.mounted) {
-      return;
+    if (!ref.mounted || state.operation != AuthenticationOperation.restoring) {
+      return interrupted;
     }
     switch (result) {
       case Success(value: final boundary):
@@ -234,6 +252,7 @@ base class AuthenticationController extends Notifier<AuthenticationViewState> {
           message: _messageFor(failure),
         );
     }
+    return result;
   }
 
   Future<bool> register({
@@ -500,6 +519,7 @@ base class AuthenticationController extends Notifier<AuthenticationViewState> {
       // already here, and the session holds the same one.
       username: boundary.username ?? state.username,
       userId: boundary.userId,
+      deviceId: boundary.deviceId,
     );
   }
 

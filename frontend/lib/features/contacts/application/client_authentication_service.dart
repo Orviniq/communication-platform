@@ -12,6 +12,7 @@ import 'package:communication_platform/core/protocol/identity_protocol_model.dar
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
+import 'package:communication_platform/features/contacts/domain/contact_evidence.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 
 /// Authentication Service used by profile handling and by pairwise messaging.
@@ -255,6 +256,9 @@ final class ClientAuthenticationService
       identity: identity,
     );
     if (verifiedIdentity case FailureResult(failure: final failure)) {
+      if (verificationUnavailable(failure)) {
+        return const Result.failure(ContactEvidenceUnavailable.failure);
+      }
       await _persistBlocked(
         previous,
         userId,
@@ -381,6 +385,9 @@ final class ClientAuthenticationService
             record: record.blob,
           );
           if (inspectedResult case FailureResult(failure: final failure)) {
+            if (verificationUnavailable(failure)) {
+              return const Result.failure(ContactEvidenceUnavailable.failure);
+            }
             await _persistBlocked(
               previous,
               userId,
@@ -455,7 +462,10 @@ final class ClientAuthenticationService
           selfSigningPublic: identity.selfSigningPublic,
           bundle: matches.single,
         );
-        if (verified case FailureResult()) {
+        if (verified case FailureResult(:final failure)) {
+          if (verificationUnavailable(failure)) {
+            return const Result.failure(ContactEvidenceUnavailable.failure);
+          }
           return _invalidDevice(previous, userId, identity);
         }
       }
@@ -472,6 +482,11 @@ final class ClientAuthenticationService
         peerMasterPublic: identity.masterPublic,
         attestation: previous!.attestation!,
       );
+      if (attestation case FailureResult(
+        :final failure,
+      ) when verificationUnavailable(failure)) {
+        return const Result.failure(ContactEvidenceUnavailable.failure);
+      }
       if (attestation case Success()) {
         nextState = ContactTrustState.verified;
       }
@@ -1037,7 +1052,11 @@ final class ClientAuthenticationService
       attestation: attestation,
     );
     if (verified case FailureResult(:final failure)) {
-      return Result.failure(failure);
+      return Result.failure(
+        verificationUnavailable(failure)
+            ? ContactEvidenceUnavailable.failure
+            : failure,
+      );
     }
     return Result.success((trust, identity));
   }
@@ -1237,7 +1256,10 @@ final class ClientAuthenticationService
       peerMasterPublic: record.subjectMasterPublic,
       attestation: UserSigningAttestation(record.signature),
     );
-    if (verifiedSignature case FailureResult()) {
+    if (verifiedSignature case FailureResult(:final failure)) {
+      if (verificationUnavailable(failure)) {
+        return const Result.failure(ContactEvidenceUnavailable.failure);
+      }
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.unauthenticatedInput),
       );
@@ -1359,6 +1381,8 @@ final class ClientAuthenticationService
   /// place (CLIENT_CONTACTS_AND_TRUST.md §5.12). The caller still sees the failure.
   static bool _isTemporaryIdentityReadFailure(Failure failure) =>
       switch (failure) {
+        StorageFailure() ||
+        CancellationFailure() ||
         TransportFailure(
           kind: TransportFailureKind.offline ||
               TransportFailureKind.timeout ||

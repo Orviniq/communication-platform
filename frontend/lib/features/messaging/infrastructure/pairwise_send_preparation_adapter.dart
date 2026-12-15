@@ -1,5 +1,6 @@
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/domain/contact_evidence.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_orchestration_ports.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
@@ -78,13 +79,17 @@ final class PairwiseSendPreparationAdapter implements SendPreparationPort {
       }
       audienceUserIds = (resolved as Success<Set<String>?>).value;
     }
-    if (audienceUserIds == null &&
-        preparation.peerUserId != preparation.localUserId &&
-        ((await isBlocked?.call(preparation.peerUserId) ?? false) ||
-            !(await isDirectMutual?.call(preparation.peerUserId) ?? true))) {
-      return const Result.failure(
-        SecurityFailure(SecurityFailureKind.policyBlocked),
-      );
+    try {
+      if (audienceUserIds == null &&
+          preparation.peerUserId != preparation.localUserId &&
+          ((await isBlocked?.call(preparation.peerUserId) ?? false) ||
+              !(await isDirectMutual?.call(preparation.peerUserId) ?? true))) {
+        return const Result.failure(
+          SecurityFailure(SecurityFailureKind.policyBlocked),
+        );
+      }
+    } on Exception {
+      return const Result.failure(ContactEvidenceUnavailable.failure);
     }
     final prepared = await coordinator.prepareOwedSend(
       OwedSendPreparation(
