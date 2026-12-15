@@ -13,6 +13,7 @@ import 'package:communication_platform/core/protocol/profile_protocol_model.dart
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
+import 'package:communication_platform/features/contacts/domain/contact_evidence.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/groups/domain/group_model.dart';
@@ -340,6 +341,10 @@ final class DriftPairwiseTransportStore
 
   @override
   Future<Result<void>> commitPreparedSend(PairwiseSendCommit commit) async {
+    final device = ownershipGuard?.expectedDeviceId;
+    if (device != null && device != commit.currentDeviceId.toLowerCase()) {
+      return const Result.failure(ContactEvidenceUnavailable.failure);
+    }
     final sorted = List<PreparedPairwiseSendTarget>.of(commit.targets)
       ..sort(
         (left, right) =>
@@ -351,7 +356,7 @@ final class DriftPairwiseTransportStore
       );
     }
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         final allowed = await commit.canCommit?.call();
         if (allowed case FailureResult(:final failure)) {
           throw _PairwiseSendRefused(failure);
@@ -532,6 +537,13 @@ final class DriftPairwiseTransportStore
     required Uint8List openedLocalPayload,
     required ApplicationEventCommit applicationEvent,
   }) async {
+    final owner = ownershipGuard;
+    if (owner != null &&
+        (owner.expectedOwnerUserId != currentUserId.toLowerCase() ||
+            (owner.expectedDeviceId != null &&
+                owner.expectedDeviceId != currentDeviceId.toLowerCase()))) {
+      return const Result.failure(ContactEvidenceUnavailable.failure);
+    }
     if (operationId.isEmpty ||
         eventId.isEmpty ||
         !_isUuid(currentUserId) ||
@@ -548,7 +560,7 @@ final class DriftPairwiseTransportStore
       );
     }
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         if (applicationEvent.conversationKind ==
                 ConversationKind.direct.index &&
             peerUserId.toLowerCase() != currentUserId.toLowerCase()) {
@@ -622,7 +634,8 @@ final class DriftPairwiseTransportStore
       );
     }
     try {
-      await database.writeTransaction(
+      await database.guardedWrite(
+        ownershipGuard,
         () => _settlePreparationInTransaction(operationId),
       );
       return const Result.success(null);
@@ -641,7 +654,7 @@ final class DriftPairwiseTransportStore
       );
     }
     try {
-      final rearmed = await database.writeTransaction(() async {
+      final rearmed = await database.guardedWrite(ownershipGuard, () async {
         final preparation =
             await (database.select(database.pendingSendPreparations)..where(
                   (row) =>
@@ -767,7 +780,7 @@ final class DriftPairwiseTransportStore
       );
     }
     try {
-      final applied = await database.writeTransaction(() async {
+      final applied = await database.guardedWrite(ownershipGuard, () async {
         final envelope =
             await (database.select(database.inboxEnvelopes)
                   ..where((row) => row.envelopeId.equals(commit.envelopeId)))
@@ -1011,6 +1024,11 @@ final class DriftPairwiseTransportStore
         return eventInserted > 0;
       });
       return Result.success(applied);
+    } on ContactEvidenceUnavailable {
+      // The transaction rolled back. Reinspect after the usual backoff.
+      return const Result.failure(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
     } on _PairwiseReplay {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.integrityCheckFailed),
@@ -1060,7 +1078,7 @@ final class DriftPairwiseTransportStore
       );
     }
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         final deviceState =
             await (database.select(database.secureSecrets)
                   ..where((row) => row.secretId.equals(_deviceStateSecretId)))
@@ -1103,7 +1121,7 @@ final class DriftPairwiseTransportStore
     }
     final localDeviceId = commit.sessionTransition.localDeviceId;
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         final replayMarker = commit.replayMarker;
         if (replayMarker != null) {
           final replay =
@@ -1498,10 +1516,7 @@ final class DriftPairwiseTransportStore
       ownUserId,
       blockedUserIds: blockedRows.keys.toSet(),
     );
-    final routes = switch (routesResult) {
-      Success(:final value) => value,
-      FailureResult() => throw const _PairwiseIntegrity(),
-    };
+    final routes = requireContactEvidence(routesResult);
 
     final contradictedPeers = <String>{};
     final blockReconcile = <BlockedPeerRecord>[];
@@ -1623,6 +1638,11 @@ final class DriftPairwiseTransportStore
   }) async {
     try {
       final owner = ownUserId.toLowerCase();
+      final guard = ownershipGuard;
+      if (guard != null &&
+          (!guard.isActive() || guard.expectedOwnerUserId != owner)) {
+        return const Result.failure(ContactEvidenceUnavailable.failure);
+      }
       final blocked =
           blockedUserIds ??
           {
@@ -1786,7 +1806,7 @@ final class DriftPairwiseTransportStore
       );
     }
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         await _invalidateRemoteDevicesInTransaction(remoteUserId, ids);
       });
       return const Result.success(null);
@@ -1809,7 +1829,7 @@ final class DriftPairwiseTransportStore
       );
     }
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         final known = <String>{};
         final primaryRows = await (database.select(
           database.pairwiseSessions,
@@ -1864,7 +1884,7 @@ final class DriftPairwiseTransportStore
     final utcNow = now.toUtc();
     final cutoff = utcNow.subtract(replayRetention);
     try {
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         await (database.delete(database.pairwiseReplayMarkers)..where(
               (row) =>
                   row.signedPrekeyId.isNull() &

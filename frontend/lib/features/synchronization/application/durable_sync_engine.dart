@@ -176,6 +176,11 @@ final class DurableSyncEngine {
   }
 
   Future<Result<SyncRunReport>> _run() async {
+    if (_standDown.standDownRequested) {
+      return const Result.failure(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
+    }
     final phaseResult = await _store.markConnectionPhase(
       SyncConnectionPhase.draining,
     );
@@ -265,6 +270,10 @@ final class DurableSyncEngine {
       return Result.failure(carried);
     }
 
+    if (_standDown.standDownRequested) {
+      progress.deferred = true;
+      return Result.success(progress.report());
+    }
     final finishedAt = _clock.now();
     final recordedSync = await _store.recordSuccessfulSync(finishedAt);
     if (recordedSync case FailureResult(failure: final failure)) {
@@ -409,7 +418,9 @@ final class DurableSyncEngine {
       if (owed == null) {
         return const Result.success(null);
       }
+      if (_standDown.standDownRequested) return const Result.success(null);
       final prepared = await preparer.prepare(owed);
+      if (_standDown.standDownRequested) return const Result.success(null);
       if (prepared case FailureResult(failure: final failure)) {
         if (!_isTransientEnvelopeFailure(failure)) {
           final retired = await _store.recordSendPreparationFailure(
@@ -420,20 +431,30 @@ final class DurableSyncEngine {
           }
           continue;
         }
+        final delay = retryPolicy.delayFor(
+          attempt: owed.attempt,
+          failure: failure,
+          jitter: _jitter,
+        );
         final retry = await _store.recordSendPreparationRetry(
           preparation: owed,
           retryAt: now.add(
-            retryPolicy.delayFor(
-              attempt: owed.attempt,
-              failure: failure,
-              jitter: _jitter,
-            ),
+            delay < limits.minimumInspectionRetry
+                ? limits.minimumInspectionRetry
+                : delay,
           ),
         );
         if (retry case FailureResult(failure: final storageFailure)) {
           return Result.failure(storageFailure);
         }
         progress.fail(failure);
+        // A missing local check may only affect this peer. Its next attempt
+        // is now scheduled, so the next operation can still be prepared.
+        if (failure is StorageFailure &&
+            failure.kind == StorageFailureKind.unavailable) {
+          progress.deferred = true;
+          continue;
+        }
         return const Result.success(null);
       }
       progress.prepared += 1;
@@ -463,6 +484,7 @@ final class DurableSyncEngine {
       if (batch == null) {
         return const Result.success(null);
       }
+      if (_standDown.standDownRequested) return const Result.success(null);
       final response = await _remote.send(batch);
       if (response case FailureResult(failure: final failure)) {
         if (_isPermanentSendFailure(failure)) {
@@ -539,6 +561,7 @@ final class DurableSyncEngine {
   }
 
   Future<void> _runPostInboxWork() async {
+    if (_standDown.standDownRequested) return;
     try {
       await _postInboxCommitWork?.run();
     } on Object {
@@ -603,10 +626,12 @@ final class DurableSyncEngine {
         progress.deferred = true;
         return const Result.success(null);
       }
+      if (_standDown.standDownRequested) return const Result.success(null);
       final inspection = await _inspector.inspect(
         envelopeId: envelope.id,
         exactCiphertext: envelope.exactCiphertext,
       );
+      if (_standDown.standDownRequested) return const Result.success(null);
       if (inspection case FailureResult(failure: final failure)) {
         final recorded = await _recordEnvelopeFailure(
           envelope: envelope,
@@ -828,6 +853,7 @@ final class DurableSyncEngine {
       index += 1
     ) {
       final now = _clock.now();
+      if (_standDown.standDownRequested) return const Result.success(null);
       final batchResult = await _store.beginAcknowledgementBatch(
         now: now,
         maximumIds: limits.acknowledgementBatchSize,
@@ -839,6 +865,7 @@ final class DurableSyncEngine {
       if (batch == null) {
         return const Result.success(null);
       }
+      if (_standDown.standDownRequested) return const Result.success(null);
       final response = await _remote.acknowledge(batch.envelopeIds);
       if (response case FailureResult(failure: final failure)) {
         final retry = await _store.recordAcknowledgementFailure(
@@ -884,6 +911,7 @@ final class DurableSyncEngine {
   }
 
   Future<Result<void>> _refreshStaleDevices() async {
+    if (_standDown.standDownRequested) return const Result.success(null);
     final pending = await _store.pendingStaleDeviceRefreshes(now: _clock.now());
     if (pending case FailureResult(failure: final failure)) {
       return Result.failure(failure);
@@ -891,7 +919,8 @@ final class DurableSyncEngine {
     var count = 0;
     for (final work
         in (pending as Success<List<StaleDeviceRefreshWork>>).value) {
-      if (count >= limits.maximumStaleRefreshesPerRun) {
+      if (_standDown.standDownRequested ||
+          count >= limits.maximumStaleRefreshesPerRun) {
         break;
       }
       count += 1;

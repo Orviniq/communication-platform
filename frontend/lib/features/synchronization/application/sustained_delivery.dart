@@ -163,7 +163,7 @@ final class ReconcileSustainedDelivery {
   final SustainedDeliveryPlatformPort _platform;
   final SustainedDeliveryStorePort _store;
 
-  Future<SustainedDeliveryStatus> call() async {
+  Future<SustainedDeliveryStatus> call({bool Function()? isCurrent}) async {
     final state = await _platform.platformState();
     if (state == null || !state.supported) {
       return SustainedDeliveryStatus.unavailable;
@@ -175,6 +175,7 @@ final class ReconcileSustainedDelivery {
       // the user may never have asked for.
       _ => false,
     };
+    if (isCurrent?.call() == false) return SustainedDeliveryStatus.unavailable;
     final status = state.statusFor(chosen: chosen);
     if (status == SustainedDeliveryStatus.stopped) {
       final started = await _platform.start();

@@ -74,7 +74,7 @@ final class DriftContactSync implements ContactSyncWritePort {
 
   Future<Result<void>> _atomic(Future<void> Function() action) async {
     try {
-      await database.writeTransaction(action);
+      await database.guardedWrite(transport.ownershipGuard, action);
       return const Result.success(null);
     } on _ContactSyncFailure catch (error) {
       return Result.failure(error.failure);
@@ -157,7 +157,7 @@ final class DriftMutualTrustMigrationStore {
     required List<MutualTrustMigrationOutbound> outbound,
   }) async {
     try {
-      await database.writeTransaction<void>(() async {
+      await database.guardedWrite<void>(transport.ownershipGuard, () async {
         if (await isMigrated()) {
           return;
         }

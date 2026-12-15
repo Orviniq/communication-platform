@@ -178,6 +178,14 @@ failures of the refresh itself and keep today's path. A sender has at most 64 he
 and the phone 128; past a limit, and 7 days after a hold, the oldest initial goes to
 quarantine (reason 6, or 5 for an expiry) with every follow-up of its session.
 
+**Unavailable evidence.** A direct admission decision requires a current owner and
+readable identity, trust, block, fork and confirmation evidence. A temporary failure
+during sender resolution or verification leaves the envelope due for retry under
+the existing backoff and retention rules. It spends no rejection budget, advances
+no pairwise state and authorizes no acknowledgement. This also covers direct edits,
+receipts, unsupported events and verification notices. A completed negative check
+still follows ADR-106.
+
 **Dropped vs. quarantined direct events outside `MUTUAL`** ([ADR-106](decisions/106-mutual-verification-and-admission.md)). When a direct-conversation
 application event arrives from a sender whose conversation is not `MUTUAL` (on an already
 accepted session or after an accepted initial), `PairwiseOpaqueEnvelopeInspector` returns a
@@ -312,6 +320,11 @@ the ratchet once per recipient device.
 - A retry re-arms the terminal row in place. It never writes a second message.
 - The per-run budget is lower than the outbox's: a preparation is two authenticated round
   trips plus N ratchet steps, against a batch send's one request.
+
+An unavailable direct check postpones the owed preparation or the due encrypted
+recipients. The operation ID, sealed bytes and earlier acceptances survive the retry.
+The engine can process other due work. Profile grants retain their routes until the
+audience can be evaluated. A confirmed policy refusal remains terminal.
 
 ## Outbox
 
@@ -536,25 +549,22 @@ ADR-046 makes delivery layered, and every layer drives this same engine.
   `bootstrap()` now asks before `ApplicationRuntime` is built, which covers restoration,
   delivery, alerts and anything added later with one gate. The session-level check remains
   as a second, normally instant one.
-- **The catch-up is the owner that gives way, and it is asked rather than killed.** A
-  deferred run exists only because nobody was looking; the moment somebody is, the
-  foreground drains the same mailbox within seconds. Attaching a foreground engine —
-  which happens in `configureFlutterEngine`, before that engine's Dart entry point runs —
-  asks the run in flight to stand down. `DurableSyncEngine` reads that signal *between*
-  units of work: before each envelope inspection, each drain page and each outbox batch. A
-  displaced cycle finishes the transaction it holds, reports `deferred`, and stops; the
-  run reports `displaced`, skips its alert pass because the foreground now owns the shade,
-  and reports finished. Abandoning mid-flight is what `onStopJob` and the engine deadline
-  do, because the platform has already taken that decision; it is never the ordinary path,
-  because a call into the shared native cryptographic core must be allowed to finish.
-- **Nothing about the arbitration is durable, deliberately.** Every owner it arbitrates
-  between lives in the one process, so process death releases all of it at once and there
-  is no stale holder to detect, expire or displace — and no clock to be wrong about. Every
-  wait it imposes is bounded, and every bound expires into *proceeding* rather than into
-  stopping, so the mechanism cannot wedge delivery. What that costs when it fails is the
-  overlap ADR-050 bounds — one envelope handed to the ratchet twice, which fails and is
-  retried, and one outbox batch sent twice, which recipients deduplicate — and never the
-  session.
+- Each headless run restores through its own authentication controller once.
+  The sustained worker first reads the protected opt-in. The deferred worker can
+  run with that choice off. Account providers require a full, set-up session for
+  the same user, device and storage generation. A restored offline session can
+  reconnect in the service. A deferred offline run leaves the job armed.
+- Foreground attachment requests stand-down. A displaced owner stops before new
+  work, sends, acknowledgements and alerts. Guarded writes check ownership inside
+  the transaction and roll back together on revocation. An interrupted inspection
+  remains eligible for the next owner. The foreground waits for release before
+  restoring and fails closed on timeout. If the activity leaves first, completion
+  of the displaced run gives an eligible, still-running service one chance to resume.
+- A scheduled tick calls `runCatchUp` on `communication_platform/background_delivery`
+  on the active engine. A sustained run uses `communication_platform/sustained_delivery`
+  for its lifecycle. A cold deferred engine installs both channels so it can reconcile
+  the stored choice after a restart without prompting. Its lifecycle stays on the
+  background channel. A delayed reply cannot complete a subsequent job.
 - **A deferred wake-up is acknowledged, not fired and forgotten.** The platform lets the
   process be frozen again once the job is finished, so an unacknowledged tick is a drain
   the system stops part-way. `BestEffortDeliveryTick.complete()` is called unconditionally,

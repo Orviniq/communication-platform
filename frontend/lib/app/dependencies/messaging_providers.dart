@@ -171,10 +171,7 @@ final pairwiseFanoutCoordinatorProvider =
         peerAuthenticationServiceProvider.future,
       );
       final contacts = await ref.watch(contactLocalProvider.future);
-      final ownershipGuard = resolveContactOwnershipGuardForScope(
-        ref,
-        scope.userId,
-      );
+      final ownershipGuard = resolveContactOwnershipGuardForScope(ref, scope);
       return PairwiseFanoutCoordinator(
         store: DriftPairwiseTransportStore(
           database,

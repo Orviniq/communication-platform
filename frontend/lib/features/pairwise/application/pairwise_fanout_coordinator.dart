@@ -19,6 +19,21 @@ final class PairwiseFanoutCoordinator {
     this.isDirectMutual,
   });
 
+  Future<Result<void>> _directPermission(String peer) async {
+    try {
+      if (await isDirectMutual?.call(peer) ?? true) {
+        return const Result.success(null);
+      }
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
+    } on Exception {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
+  }
+
   static const int maximumNoticePeerDevices = 10;
   static const int maximumNoticeOwnOtherDevices = 9;
 
@@ -54,11 +69,9 @@ final class PairwiseFanoutCoordinator {
         ValidationFailure(ValidationFailureKind.invalidInput),
       );
     }
-    if (applicationEvent.isPeerDirectConversation &&
-        !(await isDirectMutual?.call(peerUserId) ?? true)) {
-      return const Result.failure(
-        SecurityFailure(SecurityFailureKind.policyBlocked),
-      );
+    if (applicationEvent.isPeerDirectConversation) {
+      final decision = await _directPermission(peerUserId);
+      if (decision is FailureResult<void>) return decision;
     }
     return store.commitLocalEcho(
       operationId: operationId,
@@ -96,11 +109,9 @@ final class PairwiseFanoutCoordinator {
       );
     }
     if (owed.audienceUserIds == null &&
-        owed.peerUserId.toLowerCase() != owed.currentUserId.toLowerCase() &&
-        !(await isDirectMutual?.call(owed.peerUserId) ?? true)) {
-      return const Result.failure(
-        SecurityFailure(SecurityFailureKind.policyBlocked),
-      );
+        owed.peerUserId.toLowerCase() != owed.currentUserId.toLowerCase()) {
+      final decision = await _directPermission(owed.peerUserId);
+      if (decision is FailureResult<void>) return decision;
     }
     final recordResult = await store.readPreparedOperation(owed.operationId);
     if (recordResult case FailureResult(failure: final failure)) {
@@ -128,6 +139,10 @@ final class PairwiseFanoutCoordinator {
       // A conversation whose only participant is this device resolves to no
       // recipient at all, which is a settled send and not a failed one.
       settleWithoutTargets: true,
+      canCommit:
+          owed.audienceUserIds == null && owed.peerUserId != owed.currentUserId
+          ? () => _directPermission(owed.peerUserId)
+          : null,
     );
     return prepared.fold(
       onSuccess: (_) => const Result.success(null),

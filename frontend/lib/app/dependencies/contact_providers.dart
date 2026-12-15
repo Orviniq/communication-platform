@@ -2,6 +2,8 @@ import 'package:communication_platform/app/dependencies/core_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
+import 'package:communication_platform/app/dependencies/sync_providers.dart'
+    show deliveryStandDownProvider;
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
@@ -38,137 +40,94 @@ final contactRemoteProvider = Provider<DioContactRepository>(
   ),
 );
 
+final peerIdentityRemoteProvider = Provider<PeerIdentityRemotePort>(
+  (ref) => ref.watch(contactRemoteProvider),
+);
+
 typedef ContactOwnershipContext = ({
   String? ownerUserId,
   bool isUnavailable,
-  ContactStoreOwnershipGuard? guard,
+  ContactStoreOwnershipGuard guard,
 });
 
-ContactOwnershipContext resolveContactOwnershipContext(Ref ref) {
+ContactOwnershipContext resolveContactOwnershipContext(
+  Ref ref, {
+  ContactAccountScope? scope,
+}) {
   final runtime = ref.watch(localStorageRuntimeProvider);
   final generation = ref.watch(storageGenerationProvider);
-  AuthenticationViewState? auth;
+  final displacement = ref.watch(deliveryStandDownProvider);
+  const unavailable = (
+    ownerUserId: null,
+    isUnavailable: true,
+    guard: ContactStoreOwnershipGuard(
+      expectedOwnerUserId: '__unavailable__',
+      isActive: _inactive,
+    ),
+  );
+  final AuthenticationViewState auth;
   try {
     auth = ref.watch(authenticationControllerProvider);
   } on Object {
-    auth = null;
+    return unavailable;
+  }
+  final user = normalizeCanonicalContactUuid(auth.userId ?? '');
+  final device = normalizeCanonicalContactUuid(
+    auth.deviceId ?? runtime.currentOwner?.deviceId ?? '',
+  );
+  if (user == null ||
+      (scope != null &&
+          (user != scope.userId.toLowerCase() ||
+              device == null ||
+              device != scope.deviceId.toLowerCase()))) {
+    return unavailable;
   }
 
-  final authUserId = auth?.userId?.toLowerCase();
-  final authTearingDown = auth?.isTearingDown ?? false;
-  final runtimeOwner = runtime.currentOwner?.userId.toLowerCase();
-  final expectedOwner = authUserId ?? runtimeOwner;
-
-  if (authTearingDown || (auth != null && authUserId == null)) {
-    return (
-      ownerUserId: null,
-      isUnavailable: true,
-      guard: ContactStoreOwnershipGuard(
-        expectedOwnerUserId: '__unavailable__',
-        isActive: () => false,
-      ),
-    );
-  }
-  if (authUserId != null &&
-      runtimeOwner != null &&
-      authUserId != runtimeOwner) {
-    return (
-      ownerUserId: null,
-      isUnavailable: true,
-      guard: ContactStoreOwnershipGuard(
-        expectedOwnerUserId: '__conflicting_owner__',
-        isActive: () => false,
-      ),
-    );
-  }
-  if (expectedOwner != null) {
-    final normalizedOwner = normalizeCanonicalContactUuid(expectedOwner);
-    if (normalizedOwner == null) {
-      return (
-        ownerUserId: null,
-        isUnavailable: true,
-        guard: ContactStoreOwnershipGuard(
-          expectedOwnerUserId: '__invalid_owner__',
-          isActive: () => false,
-        ),
-      );
+  final boundToStorage = runtime.currentOwner != null;
+  bool active() {
+    if (!ref.mounted ||
+        runtime.generation != generation ||
+        displacement.standDownRequested) {
+      return false;
     }
-    return (
-      ownerUserId: normalizedOwner,
-      isUnavailable: false,
-      guard: ContactStoreOwnershipGuard(
-        expectedOwnerUserId: normalizedOwner,
-        isActive: () {
-          if (runtime.generation != generation) return false;
-          final currentRuntimeOwner = runtime.currentOwner?.userId
-              .toLowerCase();
-          if (currentRuntimeOwner != null &&
-              currentRuntimeOwner != normalizedOwner) {
-            return false;
-          }
-          if (auth != null) {
-            try {
-              final currentAuth = ref.read(authenticationControllerProvider);
-              if (currentAuth.isTearingDown ||
-                  currentAuth.userId?.toLowerCase() != normalizedOwner) {
-                return false;
-              }
-            } on Object {
-              return false;
-            }
-          }
-          return true;
-        },
-        invalidationStream: runtime.lifecycleEvents,
-      ),
-    );
+    final owner = runtime.currentOwner;
+    if (boundToStorage && owner == null) return false;
+    if (owner != null &&
+        (!owner.matchesUser(user) ||
+            (device != null && !owner.matchesDevice(device)))) {
+      return false;
+    }
+    try {
+      final current = ref.read(authenticationControllerProvider);
+      return !current.isTearingDown &&
+          current.userId?.toLowerCase() == user &&
+          (current.deviceId ?? owner?.deviceId)?.toLowerCase() == device &&
+          (current.access == AuthenticationRouteAccess.fullScope ||
+              current.access == AuthenticationRouteAccess.offlineFullScope);
+    } on Object {
+      return false;
+    }
   }
-  return (ownerUserId: null, isUnavailable: false, guard: null);
+
+  if (!active()) return unavailable;
+  return (
+    ownerUserId: user,
+    isUnavailable: false,
+    guard: ContactStoreOwnershipGuard(
+      expectedOwnerUserId: user,
+      expectedDeviceId: device,
+      isActive: active,
+      invalidationStream: runtime.lifecycleEvents,
+    ),
+  );
 }
+
+bool _inactive() => false;
 
 ContactStoreOwnershipGuard resolveContactOwnershipGuardForScope(
   Ref ref,
-  String scopeUserId,
-) {
-  final normalizedScope = normalizeCanonicalContactUuid(scopeUserId);
-  if (normalizedScope == null) {
-    return ContactStoreOwnershipGuard(
-      expectedOwnerUserId: '__invalid_scope__',
-      isActive: () => false,
-    );
-  }
-  final runtime = ref.watch(localStorageRuntimeProvider);
-  final generation = ref.watch(storageGenerationProvider);
-  AuthenticationViewState? auth;
-  try {
-    auth = ref.watch(authenticationControllerProvider);
-  } on Object {
-    auth = null;
-  }
-  return ContactStoreOwnershipGuard(
-    expectedOwnerUserId: normalizedScope,
-    isActive: () {
-      if (runtime.generation != generation) return false;
-      final runtimeOwner = runtime.currentOwner?.userId.toLowerCase();
-      if (runtimeOwner != null && runtimeOwner != normalizedScope) {
-        return false;
-      }
-      if (auth != null) {
-        try {
-          final currentAuth = ref.read(authenticationControllerProvider);
-          if (currentAuth.isTearingDown ||
-              currentAuth.userId?.toLowerCase() != normalizedScope) {
-            return false;
-          }
-        } on Object {
-          return false;
-        }
-      }
-      return true;
-    },
-    invalidationStream: runtime.lifecycleEvents,
-  );
-}
+  ContactAccountScope scope,
+) => resolveContactOwnershipContext(ref, scope: scope).guard;
 
 final contactLocalProvider = FutureProvider<ContactLocalPort>((ref) async {
   final ownership = resolveContactOwnershipContext(ref);
@@ -193,6 +152,7 @@ final contactSyncProvider =
         database: database,
         transport: DriftPairwiseTransportStore(
           database,
+          ownershipGuard: resolveContactOwnershipGuardForScope(ref, scope),
           config: ref.watch(serverConfigSnapshotProvider),
         ),
         crypto: ref.watch(contactControlCryptoProvider),
@@ -325,7 +285,7 @@ final blockedPeerIdsProvider = StreamProvider.autoDispose<Set<String>>((
         ..where((row) => row.blocked.equals(true)))
       .watch()
       .map(
-        (rows) => guard != null && !guard.isActive()
+        (rows) => !guard.isActive()
             ? const <String>{}
             : {for (final row in rows) row.userId},
       )
@@ -392,14 +352,6 @@ final profileKeyDistributionProvider =
       if (crypto is UnsupportedCryptoCore ||
           protocol is UnsupportedCryptoCore) {
         return const UnsupportedProfileKeyDistribution();
-      }
-      try {
-        ref.watch(
-          authenticationControllerProvider.select((state) => state.userId),
-        );
-      } on Object {
-        // Isolated tests without authenticationUseCasesProvider fall back to
-        // the persisted local identity.
       }
       try {
         final local = await ref.watch(contactLocalProvider.future);
@@ -517,7 +469,7 @@ peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
     }
 
     return ClientAuthenticationService(
-      remote: ref.watch(contactRemoteProvider),
+      remote: ref.watch(peerIdentityRemoteProvider),
       local: local,
       crypto: ref.watch(identityCryptoProvider),
       // A verification returns the peer's held first messages to
@@ -529,6 +481,9 @@ peerAuthenticationServiceProvider = FutureProvider<ClientAuthenticationService>(
           requireSession();
           return DriftSyncStore(
             database,
+            ownershipGuard: local is DriftContactRepository
+                ? local.ownershipGuard
+                : null,
             config: ref.read(serverConfigSnapshotProvider),
           );
         },

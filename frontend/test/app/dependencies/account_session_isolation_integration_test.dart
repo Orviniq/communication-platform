@@ -720,6 +720,10 @@ void main() {
           ),
         );
         addTearDown(headlessContainer.dispose);
+        expect(
+          await env.runtime.restoreDeliverySession(headlessContainer),
+          isA<Success<Object?>>(),
+        );
 
         final workerFuture = () async {
           final db = await headlessContainer.read(localDatabaseProvider.future);

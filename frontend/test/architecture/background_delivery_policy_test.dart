@@ -250,20 +250,10 @@ void main() {
         contains('headless?.requestStandDown()'),
         reason: 'attaching a foreground engine is what displaces a catch-up',
       );
-      expect(
-        delivery,
-        contains('standDownImmediately = foreground != null'),
-        reason:
-            'a run started while an activity is already attaching is displaced '
-            'before it has done anything',
-      );
     });
 
     test('it is asked to stop, never killed for convenience', () {
-      // Abandoning a run mid-flight is what `onStopJob` and the four-minute
-      // deadline do, because the platform has already taken the decision. It is
-      // not what an ordinary displacement does: a call into the shared native
-      // cryptographic core, or a transaction, must be allowed to finish.
+      // Displacement and cancellation let the current transaction finish.
       final attach = delivery.indexOf('fun attachForeground(');
       final detach = delivery.indexOf('fun detachForeground(');
       final body = delivery.substring(attach, detach);

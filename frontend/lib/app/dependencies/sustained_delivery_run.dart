@@ -12,12 +12,14 @@ import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/domain/authentication_model.dart';
+import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/bootstrap/domain/bootstrap_model.dart';
 import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
 import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/notifications/application/reconcile_message_alerts.dart';
 import 'package:communication_platform/features/notifications/infrastructure/drift_message_alert_store.dart';
+import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
 import 'package:communication_platform/features/synchronization/application/sync_lifecycle_supervisor.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sustained_delivery_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/gateway_realtime_sync_adapter.dart';
@@ -106,13 +108,23 @@ Future<SustainedRunOutcome> runSustainedDelivery(
     environment,
     platform: BootstrapPlatform.android,
   );
+  return runSustainedDeliveryWithRuntime(runtime, handshake);
+}
+
+Future<SustainedRunOutcome> runSustainedDeliveryWithRuntime(
+  ApplicationRuntime runtime,
+  SustainedDeliveryHandshake handshake, {
+  NetworkAvailabilityPort? network,
+}) async {
   if (runtime.authentication == null) {
     await runtime.close();
     return SustainedRunOutcome.unprovisioned;
   }
   final container = runtime.container(standDown: handshake);
   try {
-    return await _hold(runtime, handshake, container);
+    return await _hold(runtime, handshake, container, network);
+  } on LocalStorageProjectionException {
+    return SustainedRunOutcome.storageUnavailable;
   } on Object {
     // A headless entry point may never propagate. Anything that escaped the
     // paths below is reported as the one thing certainly true: this run is not
@@ -128,6 +140,7 @@ Future<SustainedRunOutcome> _hold(
   ApplicationRuntime runtime,
   SustainedDeliveryHandshake handshake,
   ProviderContainer container,
+  NetworkAvailabilityPort? suppliedNetwork,
 ) async {
   if (handshake.standDownRequested) {
     return SustainedRunOutcome.held;
@@ -135,7 +148,9 @@ Future<SustainedRunOutcome> _hold(
   // The durable choice is re-read before anything is composed, so a service the
   // platform restarted after a low-memory kill can never resurrect a capability
   // the user has since turned off.
-  final database = await container.read(localDatabaseProvider.future);
+  final database = await container.read(
+    devicePreferenceDatabaseProvider.future,
+  );
   final chosen = await DriftSustainedDeliveryStore(database).readEnabled();
   switch (chosen) {
     case Success(value: false):
@@ -145,23 +160,32 @@ Future<SustainedRunOutcome> _hold(
     case Success():
       break;
   }
-  final restored = await runtime.authentication!.useCases.restore();
-  final refusal = _refusal(restored);
+  if (handshake.standDownRequested) return SustainedRunOutcome.held;
+  final restored = await runtime.restoreDeliverySession(container);
+  final refusal = sustainedRunRefusal(restored);
   if (refusal != null) {
     return refusal;
   }
   final sessionGeneration = runtime.localStorage.generation;
   final boundary = (restored as Success<AccountSessionBoundary>).value;
   final scope = (userId: boundary.userId, deviceId: boundary.deviceId!);
-  if (handshake.standDownRequested ||
-      runtime.localStorage.generation != sessionGeneration) {
+  final session = container.read(authenticationControllerProvider);
+  bool isCurrent() =>
+      !handshake.standDownRequested &&
+      runtime.localStorage.generation == sessionGeneration &&
+      identical(session, container.read(authenticationControllerProvider)) &&
+      runtime.localStorage.currentOwner?.matchesUser(scope.userId) == true &&
+      runtime.localStorage.currentOwner?.matchesDevice(scope.deviceId) == true;
+  if (!isCurrent()) {
     return SustainedRunOutcome.held;
   }
 
   final scheduler = PlatformDeferredDeliveryScheduler();
-  final network = await ConnectivityNetworkAvailabilityPort.create();
+  final connectivity = suppliedNetwork == null
+      ? await ConnectivityNetworkAvailabilityPort.create()
+      : null;
   final realtime = GatewayRealtimeSyncAdapter();
-  final alerts = _SustainedAlertReconciler(container, database);
+  final alerts = _SustainedAlertReconciler(container, database, isCurrent);
   SyncLifecycleSupervisor? supervisor;
   final terminated = Completer<void>();
   void completeTermination() {
@@ -181,7 +205,7 @@ Future<SustainedRunOutcome> _hold(
       await alerts.dispose();
       await supervisor?.dispose();
       await realtime.dispose();
-      await network.dispose();
+      await connectivity?.dispose();
       await scheduler.dispose();
     }();
     shutdown = stop;
@@ -204,8 +228,7 @@ Future<SustainedRunOutcome> _hold(
     final engine = await container.read(
       durableSyncEngineProvider(scope).future,
     );
-    if (handshake.standDownRequested ||
-        runtime.localStorage.generation != sessionGeneration) {
+    if (!isCurrent()) {
       return SustainedRunOutcome.held;
     }
     realtime.attach(
@@ -221,7 +244,7 @@ Future<SustainedRunOutcome> _hold(
       engine: engine,
       store: store,
       realtime: realtime,
-      network: network,
+      network: suppliedNetwork ?? connectivity!,
       // Truthfully backgrounded, and permitted to hold anyway. Those are two
       // separate facts and this is the only composition in the application
       // where they differ.
@@ -237,8 +260,7 @@ Future<SustainedRunOutcome> _hold(
       delay: const TimerDelayPort(),
     );
     await supervisor.start();
-    if (handshake.standDownRequested ||
-        runtime.localStorage.generation != sessionGeneration) {
+    if (!isCurrent()) {
       return terminated.isCompleted
           ? SustainedRunOutcome.noSession
           : SustainedRunOutcome.held;
@@ -273,7 +295,9 @@ Future<SustainedRunOutcome> _hold(
 /// nobody has. None of them degrades: a run that cannot establish a full,
 /// device-bound, set-up session holds nothing rather than reaching for a weaker
 /// path.
-SustainedRunOutcome? _refusal(Result<AccountSessionBoundary> restored) {
+SustainedRunOutcome? sustainedRunRefusal(
+  Result<AccountSessionBoundary> restored,
+) {
   final AccountSessionBoundary boundary;
   switch (restored) {
     case Success(value: final value):
@@ -281,16 +305,12 @@ SustainedRunOutcome? _refusal(Result<AccountSessionBoundary> restored) {
     case FailureResult(failure: final failure):
       return switch (failure) {
         StorageFailure() => SustainedRunOutcome.storageUnavailable,
-        // A server that could not be reached is not a reason to give up the
-        // process: the supervisor reconnects when the network returns, which is
-        // the entire reason this run is allowed to last.
-        TransportFailure() => null,
+        TransportFailure() => SustainedRunOutcome.unavailable,
+        CancellationFailure() => SustainedRunOutcome.held,
         _ => SustainedRunOutcome.noSession,
       };
   }
-  if (boundary.scope != AccountSessionScope.full ||
-      !boundary.securitySetupComplete ||
-      boundary.deviceId == null) {
+  if (!isDeliverySession(boundary)) {
     return SustainedRunOutcome.noSession;
   }
   return null;
@@ -305,7 +325,8 @@ SustainedRunOutcome? _refusal(Result<AccountSessionBoundary> restored) {
 /// spending the one automatic notification prompt in a context with no activity
 /// to show it in.
 final class _SustainedAlertReconciler {
-  _SustainedAlertReconciler(this._container, this._database);
+  _SustainedAlertReconciler(this._container, this._database, this._isCurrent);
+  final bool Function() _isCurrent;
 
   final ProviderContainer _container;
   final LocalDatabase _database;
@@ -322,16 +343,20 @@ final class _SustainedAlertReconciler {
 
   void _schedule(DriftMessageAlertStore store) {
     _passes = _passes.then((_) async {
-      if (_stopped) {
+      if (_stopped || !_isCurrent()) {
         return;
       }
       try {
-        final outcome = await ReconcileMessageAlerts(
-          store: store,
-          presenter: _container.read(messageAlertPresenterProvider),
-          visible: const BackgroundVisibleConversation(),
-          clock: const SystemTimeSource(),
-        ).call(alertPosted: _posted);
+        final outcome =
+            await ReconcileMessageAlerts(
+              store: store,
+              presenter: _container.read(messageAlertPresenterProvider),
+              visible: const BackgroundVisibleConversation(),
+              clock: const SystemTimeSource(),
+            ).call(
+              alertPosted: _posted,
+              isCurrent: () => !_stopped && _isCurrent(),
+            );
         if (outcome.shown) {
           _posted = true;
         } else if (outcome.hidden) {

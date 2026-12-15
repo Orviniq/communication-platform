@@ -17,6 +17,7 @@ import 'package:communication_platform/core/protocol/identity_protocol_model.dar
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
+import 'package:communication_platform/features/contacts/domain/contact_evidence.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/devices/domain/linked_device_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
@@ -31,11 +32,30 @@ final class ContactStoreOwnershipGuard {
     required this.expectedOwnerUserId,
     required this.isActive,
     this.invalidationStream,
+    this.expectedDeviceId,
   });
 
   final String expectedOwnerUserId;
+  final String? expectedDeviceId;
   final bool Function() isActive;
   final Stream<void>? invalidationStream;
+}
+
+/// Check again inside the transaction after asynchronous preparation. A
+/// displaced writer rolls back as one unit, including ratchet and replay rows.
+extension DeliveryTransaction on LocalDatabase {
+  Future<T> guardedWrite<T>(
+    ContactStoreOwnershipGuard? owner,
+    Future<T> Function() action,
+  ) {
+    if (owner == null) return writeTransaction(action);
+    return writeTransaction(() async {
+      if (!owner.isActive()) throw const ContactEvidenceUnavailable();
+      final value = await action();
+      if (!owner.isActive()) throw const ContactEvidenceUnavailable();
+      return value;
+    });
+  }
 }
 
 final class DriftContactRepository implements ContactLocalPort {
@@ -451,11 +471,15 @@ ORDER BY username, peer.user_id
 
   @override
   Future<BlockedPeerRecord?> readBlockedPeer(String userId) async {
-    final row =
-        await (database.select(database.blockedPeers)
-              ..where((row) => row.userId.equals(userId.toLowerCase())))
-            .getSingleOrNull();
-    return row == null ? null : _blockRecord(row);
+    try {
+      final row =
+          await (database.select(database.blockedPeers)
+                ..where((row) => row.userId.equals(userId.toLowerCase())))
+              .getSingleOrNull();
+      return row == null ? null : _blockRecord(row);
+    } on Exception {
+      throw const ContactEvidenceUnavailable();
+    }
   }
 
   @override
@@ -554,7 +578,10 @@ ORDER BY username, peer.user_id
           protocolUuidString(protocolUuidBytes(ownUserId))) {
         return const Result.failure(_invalidInput);
       }
-      return await database.writeTransaction(() => operation(target, author));
+      return await database.guardedWrite(
+        ownershipGuard,
+        () => operation(target, author),
+      );
     } on FormatException {
       return const Result.failure(_invalidInput);
     } on ContactControlFormatException {
@@ -570,7 +597,7 @@ ORDER BY username, peer.user_id
   Future<void> applyContactEntryRecordsInsideTransaction(
     List<ContactEntryRecord> records, {
     required String ownUserId,
-  }) => database.writeTransaction(() async {
+  }) => database.guardedWrite(ownershipGuard, () async {
     _rejectSelf(records.map((record) => record.targetUserId), ownUserId);
     var removed = false;
     for (final record in records) {
@@ -595,7 +622,7 @@ ORDER BY username, peer.user_id
   Future<void> applyBlockedPeerRecordsInsideTransaction(
     List<BlockedPeerRecord> records, {
     required String ownUserId,
-  }) => database.writeTransaction(() async {
+  }) => database.guardedWrite(ownershipGuard, () async {
     _rejectSelf(records.map((record) => record.targetUserId), ownUserId);
     for (final record in records) {
       final userId = protocolUuidString(record.targetUserId);
@@ -673,7 +700,7 @@ ORDER BY username, peer.user_id
   Future<List<ContactEntryRecord>> migrateLegacyDirectory({
     required String ownUserId,
     required String localDeviceId,
-  }) => database.writeTransaction(() async {
+  }) => database.guardedWrite(ownershipGuard, () async {
     final own = protocolUuidString(protocolUuidBytes(ownUserId));
     final author = protocolUuidBytes(localDeviceId);
     final marker =
@@ -791,9 +818,7 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
       }
       return Result.success(_decodeTrust(userId, row.valueCiphertext));
     } on Object {
-      return const Result.failure(
-        SecurityFailure(SecurityFailureKind.integrityCheckFailed),
-      );
+      return const Result.failure(ContactEvidenceUnavailable.failure);
     }
   }
 
@@ -827,16 +852,15 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
       }
       return const Result.success(false);
     } on Object {
-      return const Result.failure(
-        SecurityFailure(SecurityFailureKind.integrityCheckFailed),
-      );
+      return const Result.failure(ContactEvidenceUnavailable.failure);
     }
   }
 
   @override
   Future<Result<void>> writeTrust(ContactTrustRecord trust) async {
     try {
-      await database.writeTransaction<void>(
+      await database.guardedWrite<void>(
+        ownershipGuard,
         () => _writeTrustInsideTransaction(trust),
       );
       return const Result.success(null);
@@ -901,12 +925,17 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
 
   @override
   Future<Result<List<PeerPublicDevice>>> readDevices(String userId) async {
+    final List<Device> rows;
     try {
-      final rows =
+      rows =
           await (database.select(database.devices)
                 ..where((entry) => entry.userId.equals(userId))
                 ..orderBy([(entry) => OrderingTerm.asc(entry.deviceId)]))
               .get();
+    } on Object {
+      return const Result.failure(ContactEvidenceUnavailable.failure);
+    }
+    try {
       final devices = <PeerPublicDevice>[];
       bool? ownAccount;
       for (final row in rows) {
@@ -943,7 +972,8 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
     List<PeerPublicDevice> devices,
   ) async {
     try {
-      await database.writeTransaction<void>(
+      await database.guardedWrite<void>(
+        ownershipGuard,
         () => _replaceDevicesInsideTransaction(userId, devices),
       );
       return const Result.success(null);
@@ -1037,7 +1067,8 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
     List<VerifiedDeviceLogRecord> records,
   ) async {
     try {
-      await database.writeTransaction<void>(
+      await database.guardedWrite<void>(
+        ownershipGuard,
         () => _appendVerifiedLogRecordsInsideTransaction(userId, records),
       );
       return const Result.success(null);
@@ -1076,6 +1107,14 @@ WHERE NOT EXISTS (SELECT 1 FROM profiles WHERE user_id = users.user_id)
   ) async {
     final activeSubject = await _resolveActiveSubjectContext();
     if (activeSubject == null) return null;
+    return _readSubjectClaim(peerUserId, activeSubject);
+  }
+
+  Future<PeerVerificationClaim?> _readSubjectClaim(
+    String peerUserId,
+    ({String userId, Uint8List masterPublic, LocalAccountIdentity identity})
+    activeSubject,
+  ) async {
     final row =
         await (database.select(database.peerVerificationClaims)..where(
               (entry) =>
@@ -1220,7 +1259,8 @@ ORDER BY peer_user_id
 
   @override
   Future<void> storeVerificationClaim(PeerVerificationClaim claim) =>
-      database.writeTransaction<void>(
+      database.guardedWrite<void>(
+        ownershipGuard,
         () => storeVerificationClaimInsideTransaction(claim),
       );
 
@@ -1304,7 +1344,8 @@ ORDER BY peer_user_id
 
   @override
   Future<int> pruneExpiredUnauthenticatedClaims({int? nowMs}) =>
-      database.writeTransaction<int>(
+      database.guardedWrite<int>(
+        ownershipGuard,
         () => _pruneUnauthenticatedClaimsInsideTransaction(
           expiryCutoffMs:
               nowMs ?? (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch,
@@ -1313,7 +1354,8 @@ ORDER BY peer_user_id
 
   @override
   Future<void> deleteVerificationClaim(String peerUserId) =>
-      database.writeTransaction<void>(
+      database.guardedWrite<void>(
+        ownershipGuard,
         () => deleteVerificationClaimInsideTransaction(peerUserId),
       );
 
@@ -1359,7 +1401,8 @@ ORDER BY peer_user_id
   @override
   Future<void> storeCarriedOverConfirmations(
     List<CarriedOverConfirmation> confirmations,
-  ) => database.writeTransaction<void>(
+  ) => database.guardedWrite<void>(
+    ownershipGuard,
     () => storeCarriedOverConfirmationsInsideTransaction(confirmations),
   );
 
@@ -1384,7 +1427,8 @@ ORDER BY peer_user_id
 
   @override
   Future<void> deleteCarriedOverConfirmation(String peerUserId) =>
-      database.writeTransaction<void>(
+      database.guardedWrite<void>(
+        ownershipGuard,
         () => deleteCarriedOverConfirmationInsideTransaction(peerUserId),
       );
 
@@ -1417,7 +1461,7 @@ ORDER BY peer_user_id
   Future<void> recordDailyNoticeSent({
     required String peerUserId,
     required int utcDay,
-  }) => database.writeTransaction<void>(() async {
+  }) => database.guardedWrite<void>(ownershipGuard, () async {
     final peerId = peerUserId.toLowerCase();
     await database
         .into(database.peerNoticeStates)
@@ -1437,7 +1481,8 @@ ORDER BY peer_user_id
   Future<void> recordProtocolNoticeVersion({
     required String peerUserId,
     required int version,
-  }) => database.writeTransaction<void>(
+  }) => database.guardedWrite<void>(
+    ownershipGuard,
     () => recordProtocolNoticeInsideTransaction(
       peerUserId: peerUserId,
       version: version,
@@ -1469,41 +1514,37 @@ ORDER BY peer_user_id
   Future<DirectConversationTrustState> readDirectConversationTrustState(
     String peerUserId,
   ) async {
-    final peerId = peerUserId.toLowerCase();
-    final isBlocked = (await readBlockedPeer(peerId))?.blocked ?? false;
-    final trustResult = await readTrust(peerId);
-    final storedTrust = trustResult is Success<ContactTrustRecord?>
-        ? trustResult.value
-        : null;
-    final forkResult = await hasAnyDeviceLogFork();
-    final hasGlobalFork = forkResult is! Success<bool> || forkResult.value;
-    final claim = await readVerificationClaim(peerId);
-    final carriedOver = await readCarriedOverConfirmation(peerId);
-    final localIdentity = await _readLocalIdentityOrNull();
-    final nowMs = (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch;
-    final evaluated = await _evaluatePeerDirectTrust(
-      localIdentity: localIdentity,
-      isBlocked: isBlocked,
-      storedTrust: storedTrust,
-      hasGlobalFork: hasGlobalFork,
-      claim: claim,
-      carriedOver: carriedOver,
-      nowMs: nowMs,
-    );
-    return evaluated.directTrustState;
+    try {
+      final peerId = peerUserId.toLowerCase();
+      final subject = await _resolveActiveSubjectContext();
+      if (subject == null) throw const ContactEvidenceUnavailable();
+      final evaluated = await _evaluatePeerDirectTrust(
+        localIdentity: subject.identity,
+        isBlocked: (await readBlockedPeer(peerId))?.blocked ?? false,
+        storedTrust: requireContactEvidence(await readTrust(peerId)),
+        hasGlobalFork: requireContactEvidence(await hasAnyDeviceLogFork()),
+        claim: await _readSubjectClaim(peerId, subject),
+        carriedOver: await readCarriedOverConfirmation(peerId),
+        nowMs: (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch,
+      );
+      if (ownershipGuard?.isActive() == false) {
+        throw const ContactEvidenceUnavailable();
+      }
+      return evaluated.directTrustState;
+    } on Exception {
+      throw const ContactEvidenceUnavailable();
+    }
   }
 
   @override
   Future<List<String>> readAwaitingPeerUserIds() async {
     final forkResult = await hasAnyDeviceLogFork();
-    if (forkResult is! Success<bool> || forkResult.value) {
-      return const [];
-    }
+    if (requireContactEvidence(forkResult)) return const [];
     final trusts = await readAllTrustRecords();
     if (trusts.isEmpty) {
       return const [];
     }
-    final localIdentity = await _readLocalIdentityOrNull();
+    final localIdentity = requireContactEvidence(await readLocalIdentity());
     final nowMs = (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch;
     final awaiting = <String>[];
     for (final trust in trusts) {
@@ -1567,7 +1608,7 @@ ORDER BY peer_user_id
     String? eventId,
   }) async {
     try {
-      return await database.writeTransaction(() async {
+      return await database.guardedWrite(ownershipGuard, () async {
         final activeSubject = await _resolveActiveSubjectContext();
         if (activeSubject == null) {
           return const Result.failure(
@@ -1608,7 +1649,7 @@ ORDER BY peer_user_id
         }
         await _writeTrustInsideTransaction(trust);
         final forkResult = await hasAnyDeviceLogFork();
-        final hasGlobalFork = forkResult is! Success<bool> || forkResult.value;
+        final hasGlobalFork = requireContactEvidence(forkResult);
         final claim = await readVerificationClaim(peerId);
         final carriedOver = await readCarriedOverConfirmation(peerId);
         final nowMs = (clock ?? DateTime.now)().toUtc().millisecondsSinceEpoch;
@@ -1744,7 +1785,7 @@ ORDER BY peer_user_id
     String? satisfiedClaimSubjectUserId,
   }) async {
     try {
-      return await database.writeTransaction(() async {
+      return await database.guardedWrite(ownershipGuard, () async {
         final existing = await readPendingInitialVerificationNotice(
           expected.peerUserId,
         );
@@ -2077,9 +2118,7 @@ WHERE kind = ? AND peer_user_id IS NOT NULL AND peer_user_id <> ?
         continue;
       }
       final trustResult = await readTrust(claim.peerUserId);
-      final trust = trustResult is Success<ContactTrustRecord?>
-          ? trustResult.value
-          : null;
+      final trust = requireContactEvidence(trustResult);
       final authentic = await _isStoredClaimAuthentic(
         activeSubject.identity,
         claim,
@@ -2411,10 +2450,7 @@ WHERE kind = ? AND peer_user_id IS NOT NULL AND peer_user_id <> ?
       peerMasterPublic: confirmedMaster,
       attestation: attestation,
     );
-    return switch (verified) {
-      Success() => true,
-      FailureResult(:final failure) => failure is UnsupportedProtocolFailure,
-    };
+    return verifiedContactEvidence(verified);
   }
 
   Future<bool> _verifyClaimSignature(
@@ -2440,9 +2476,7 @@ WHERE kind = ? AND peer_user_id IS NOT NULL AND peer_user_id <> ?
       userId: peerUuid,
       identity: trust.identity!,
     );
-    if (identityResult case FailureResult()) {
-      return false;
-    }
+    if (!verifiedContactEvidence(identityResult)) return false;
     final signatureResult = await crypto!.verifyUserAttestation(
       signerUserId: peerUuid,
       signerUserSigningPublic: trust.identity!.userSigningPublic,
@@ -2450,7 +2484,7 @@ WHERE kind = ? AND peer_user_id IS NOT NULL AND peer_user_id <> ?
       peerMasterPublic: claim.subjectMasterPublic,
       attestation: UserSigningAttestation(claim.signature),
     );
-    return signatureResult is Success<void>;
+    return verifiedContactEvidence(signatureResult);
   }
 
   Future<bool> _isStoredClaimAuthentic(
@@ -2499,7 +2533,7 @@ WHERE kind = ? AND peer_user_id IS NOT NULL AND peer_user_id <> ?
     Set<String> liveDeviceIds,
   ) async {
     try {
-      return await database.writeTransaction(() async {
+      return await database.guardedWrite(ownershipGuard, () async {
         final query = database.select(database.profiles)
           ..where((p) => p.userId.equals(userId));
         final stored = await query.getSingleOrNull();
@@ -2543,7 +2577,7 @@ WHERE kind = ? AND peer_user_id IS NOT NULL AND peer_user_id <> ?
           }),
         ),
       );
-      await database.writeTransaction(() async {
+      await database.guardedWrite(ownershipGuard, () async {
         await database.ensureUserAnchor(userId);
         await database
             .into(database.profiles)
@@ -2576,6 +2610,15 @@ WHERE kind = ? AND peer_user_id IS NOT NULL AND peer_user_id <> ?
       final session = await database
           .select(database.accountSessions)
           .getSingle();
+      final expectedDevice = ownershipGuard?.expectedDeviceId;
+      if (expectedDevice != null &&
+          (session.deviceIdCiphertext == null ||
+              utf8.decode(session.deviceIdCiphertext!).toLowerCase() !=
+                  expectedDevice)) {
+        return const Result.failure(
+          StorageFailure(StorageFailureKind.unavailable),
+        );
+      }
       final secret =
           await (database.select(database.secureSecrets)
                 ..where((entry) => entry.secretId.equals(_identitySecretId)))

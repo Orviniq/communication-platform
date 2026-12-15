@@ -3,10 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:communication_platform/app/config/app_environment.dart';
+import 'package:communication_platform/app/dependencies/application_runtime.dart';
+import 'package:communication_platform/app/dependencies/authentication_assembly.dart';
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/core_providers.dart';
+import 'package:communication_platform/app/dependencies/deferred_delivery_catch_up.dart';
+import 'package:communication_platform/app/dependencies/message_alerts.dart';
 import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/dependencies/server_config_limits.dart';
+import 'package:communication_platform/app/dependencies/sustained_delivery_run.dart';
 import 'package:communication_platform/core/application/ports/application_protocol_port.dart';
 import 'package:communication_platform/core/application/ports/contact_control_crypto_port.dart';
 import 'package:communication_platform/core/application/ports/device_control_crypto_port.dart';
@@ -21,6 +27,9 @@ import 'package:communication_platform/core/protocol/pairwise_crypto_model.dart'
     hide PairwiseSessionDisposition;
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/authentication/infrastructure/secure_session_token_adapter.dart';
+import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
+import 'package:communication_platform/features/bootstrap/domain/bootstrap_model.dart';
 import 'package:communication_platform/features/contacts/application/client_authentication_service.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
@@ -28,16 +37,22 @@ import 'package:communication_platform/features/contacts/infrastructure/drift_co
 import 'package:communication_platform/features/devices/infrastructure/drift_linked_device_repository.dart';
 import 'package:communication_platform/features/groups/application/group_inbound_coordinator.dart';
 import 'package:communication_platform/features/groups/application/ports/group_ports.dart';
+import 'package:communication_platform/features/local_storage/application/ports/local_storage_ports.dart';
+import 'package:communication_platform/features/local_storage/domain/local_storage_model.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart'
     hide
         BlockedPeers,
         CarriedOverConfirmations,
         ContactEntries,
         UnsupportedApplicationEvent;
+import 'package:communication_platform/features/local_storage/infrastructure/local_storage_runtime.dart';
 import 'package:communication_platform/features/messaging/application/ports/conversation_ports.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_application_conversation_resolver.dart';
+import 'package:communication_platform/features/messaging/infrastructure/pairwise_send_preparation_adapter.dart';
+import 'package:communication_platform/features/networking/domain/session_tokens.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
+import 'package:communication_platform/features/notifications/domain/message_alert_model.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_orchestration_ports.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
@@ -49,26 +64,38 @@ import 'package:communication_platform/features/synchronization/application/dura
 import 'package:communication_platform/features/synchronization/application/ports/sync_ports.dart';
 import 'package:communication_platform/features/synchronization/application/sync_lifecycle_supervisor.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
+import 'package:communication_platform/features/synchronization/infrastructure/drift_sustained_delivery_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/drift_sync_store.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/held_envelope_adapters.dart';
 import 'package:communication_platform/features/synchronization/infrastructure/pairwise_opaque_envelope_inspector.dart';
+import 'package:communication_platform/features/synchronization/infrastructure/platform_deferred_delivery_scheduler.dart';
+import 'package:communication_platform/features/synchronization/infrastructure/sustained_delivery_handshake.dart';
 import 'package:communication_platform/features/voice/application/ports/room_ports.dart';
 import 'package:communication_platform/features/voice/application/room_inbound_coordinator.dart';
 import 'package:communication_platform/shared/infrastructure/crypto/crypto_core_runtime.dart';
+import 'package:communication_platform/shared/infrastructure/crypto/unsupported_enrollment_crypto.dart';
+import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride, listEquals;
+import 'package:flutter/services.dart'
+    show MethodChannel, StandardMethodCodec, MethodCall;
 import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderContainer;
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../app/dependencies/message_alert_composition_test.dart'
+    show RecordingAlertPresenter;
+import '../../app/dependencies/message_delivery_composition_test.dart'
+    as delivery;
 import '../../support/application_event_harness.dart';
 import '../../support/device_projection_fixtures.dart';
 import '../../support/local_send_harness.dart';
 import '../../support/volatile_pairwise_harness.dart';
-
 import 'sync_lifecycle_supervisor_test.dart' as lifecycle;
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('Mutual verification inbound probe, allowlist, drops & gates', () {
     late VolatileDevice device;
     late DriftSyncStore sync;
@@ -116,7 +143,7 @@ void main() {
       isBlocked: (id) async =>
           (await repository.readBlockedPeer(id))?.blocked ?? false,
       contacts: repository,
-      identityCrypto: const _IdentityCrypto(),
+      identityCrypto: repository.crypto,
       peerIdentityRemote: remote,
       ownDeviceVerification: authentication,
       isAuthorizedGroupContext:
@@ -499,6 +526,704 @@ void main() {
       final winner = (await device.sessionWith(peerDeviceId))!;
       expect(winner.stateVersion, before.stateVersion + 1);
       return winner;
+    }
+
+    for (final scenario in ['off', 'locked service', 'locked deferred']) {
+      final locked = scenario != 'off';
+      test('headless startup with receiving $scenario', () async {
+        final origin = Uri.parse('https://chat.example.test');
+        final storage = SecureLocalStorageRuntime(
+          protectedStorage: _Storage(locked: locked),
+          cleanup: _Storage(),
+          serverOrigin: origin,
+          executorFactory: (_) => NativeDatabase.memory(),
+        );
+        final http = delivery.FakeBackend();
+        final assembly = AuthenticationAssembly.create(
+          serverOrigin: origin,
+          localStorage: storage,
+          timeSource: clock,
+          enrollmentCrypto: const UnsupportedEnrollmentCrypto(),
+          dio: Dio()..httpClientAdapter = http,
+        );
+        var touchedSession = false;
+        final runtime = ApplicationRuntime.forTest(
+          environment: AppEnvironment.development,
+          platform: BootstrapPlatform.android,
+          configuration: const ConfigurationNotProvisioned(
+            ConfigurationFailureKind.missingProvisioning,
+          ),
+          localStorage: storage,
+          authentication: assembly,
+          providerRetry: (_, _) => null,
+          extraOverrides: [
+            authenticationControllerProvider.overrideWith(() {
+              touchedSession = true;
+              return AuthenticationController();
+            }),
+          ],
+        );
+        if (scenario == 'locked deferred') {
+          expect(
+            await runDeferredDeliveryCatchUpWithRuntime(
+              runtime,
+              DeferredCatchUpHandshake(),
+            ),
+            DeferredCatchUpOutcome.storageUnavailable,
+          );
+        } else {
+          expect(
+            await runSustainedDeliveryWithRuntime(
+              runtime,
+              SustainedDeliveryHandshake(),
+            ),
+            locked
+                ? SustainedRunOutcome.storageUnavailable
+                : SustainedRunOutcome.notChosen,
+          );
+          expect(touchedSession, isFalse);
+        }
+        expect(http.requests, isEmpty);
+      });
+    }
+
+    for (final sustained in [false, true]) {
+      for (final initial in [false, true]) {
+        test(
+          'headless ${sustained ? "sustained" : "deferred"} delivers ${initial ? "initial" : "regular"} once',
+          () async {
+            final root = restartDirectory = await Directory.systemTemp
+                .createTemp('delivery_');
+            final file = File('${root.path}/client.db');
+            final origin = Uri.parse('https://chat.example.test');
+            final storage = SecureLocalStorageRuntime(
+              protectedStorage: _Storage(),
+              cleanup: _Storage(),
+              serverOrigin: origin,
+              executorFactory: (_) => NativeDatabase(file),
+            );
+            final opened = await storage.prepareForSession(
+              userId: localUserId,
+              deviceId: localDeviceId,
+              isRegisterScope: false,
+              replacedKnownDevice: false,
+            );
+            final db = (opened as Success<LocalDatabase>).value;
+            await device.close();
+            device = await VolatileDevice.open(
+              userId: localUserId,
+              deviceId: localDeviceId,
+              existingDatabase: db,
+            );
+            await _seedIdentity(db, master: ownMaster, signing: ownSigning);
+            await db
+                .into(db.accountIdentities)
+                .insert(
+                  AccountIdentitiesCompanion.insert(
+                    verifiedPublicStateCiphertext: Uint8List(1),
+                    recoveryStatus: 4,
+                  ),
+                );
+            await SecureSessionTokenAdapter(storage).replace(
+              SessionTokens(
+                accessToken: AccessToken(
+                  value: 'fixture',
+                  expiresAt: clock.now().add(const Duration(days: 20)),
+                  scope: SessionScope.full,
+                ),
+                userId: localUserId,
+                deviceId: localDeviceId,
+                username: 'alice',
+              ),
+            );
+            contacts = DriftContactRepository(
+              db,
+              crypto: const _IdentityCrypto(),
+            );
+            await seedVerifiedPeer();
+            final sessionId = _fill(0x5a, 16);
+            if (initial) {
+              await contacts.storeCarriedOverConfirmations([
+                CarriedOverConfirmation(
+                  peerUserId: peerUserId,
+                  peerMasterPublic: peerMaster,
+                  ownMasterPublic: ownMaster,
+                ),
+              ]);
+            } else {
+              await device.holdSession(
+                peerUserId: peerUserId,
+                peerDeviceId: peerDeviceId,
+                sessionId: sessionId,
+              );
+              final raw = await encodeKind3Notice(
+                signerId: peerUserId,
+                signerSigning: peerSigning,
+                subjectId: localUserId,
+                subjectMaster: ownMaster,
+                replyRequested: false,
+              );
+              final notice = tryParseKind3VerificationNoticeBytes(raw)!;
+              await contacts.storeVerificationClaim(
+                PeerVerificationClaim(
+                  peerUserId: peerUserId,
+                  signerUserId: peerUserId,
+                  subjectUserId: localUserId,
+                  subjectMasterPublic: ownMaster,
+                  signature: notice.signature,
+                  rawNoticeBytes: raw,
+                  replyRequested: false,
+                  receivedAtMs: clock.now().millisecondsSinceEpoch,
+                  fromSnapshot: false,
+                ),
+              );
+            }
+            expect(
+              await contacts.readDirectConversationTrustState(peerUserId),
+              DirectConversationTrustState.mutual,
+            );
+            for (final key in [
+              'contacts.directory_migrated.v1',
+              'contacts.mutual_trust_migrated.v1',
+            ]) {
+              await db
+                  .into(db.localPreferences)
+                  .insert(
+                    LocalPreferencesCompanion.insert(
+                      preferenceKey: key,
+                      valueCiphertext: Uint8List.fromList([1]),
+                      valueVersion: 1,
+                    ),
+                  );
+            }
+            final chosen = sustained || initial;
+            await DriftSustainedDeliveryStore(db).writeEnabled(enabled: chosen);
+            final messenger = TestDefaultBinaryMessengerBinding
+                .instance
+                .defaultBinaryMessenger;
+            const service = MethodChannel(
+              'communication_platform/sustained_delivery',
+            );
+            final previousPlatform = debugDefaultTargetPlatformOverride;
+            debugDefaultTargetPlatformOverride = TargetPlatform.android;
+            final controls = <String>[];
+            messenger.setMockMethodCallHandler(service, (call) async {
+              controls.add(call.method);
+              return {
+                'running': call.method == 'start',
+                'exempt': true,
+                'alertsEnabled': true,
+              };
+            });
+            addTearDown(() {
+              debugDefaultTargetPlatformOverride = previousPlatform;
+              messenger.setMockMethodCallHandler(service, null);
+            });
+            final http = delivery.FakeBackend();
+            final sockets = delivery.FakeSocketConnector();
+            final alerts = RecordingAlertPresenter();
+            final assembly = AuthenticationAssembly.create(
+              serverOrigin: origin,
+              localStorage: storage,
+              timeSource: clock,
+              enrollmentCrypto: const UnsupportedEnrollmentCrypto(),
+              dio: Dio()..httpClientAdapter = http,
+              socketConnector: sockets,
+            );
+            final runtime = ApplicationRuntime.forTest(
+              environment: AppEnvironment.development,
+              platform: BootstrapPlatform.android,
+              configuration: const ConfigurationNotProvisioned(
+                ConfigurationFailureKind.missingProvisioning,
+              ),
+              localStorage: storage,
+              authentication: assembly,
+              providerRetry: (_, _) => null,
+              extraOverrides: [
+                peerIdentityRemoteProvider.overrideWithValue(remote),
+                timeSourceProvider.overrideWithValue(clock),
+                applicationProtocolProvider.overrideWithValue(protocol),
+                contactControlCryptoProvider.overrideWithValue(controlCrypto),
+                deviceControlCryptoProvider.overrideWithValue(deviceControl),
+                identityCryptoProvider.overrideWithValue(
+                  const _IdentityCrypto(),
+                ),
+                pairwiseSessionCryptoProvider.overrideWithValue(crypto),
+                messageAlertPresenterProvider.overrideWithValue(alerts),
+              ],
+            );
+            final inner = await encodeDmMessage(1);
+            final blob = initial
+                ? initialFromPeer(inner)
+                : FakeRatchetCrypto.regularEnvelope(
+                    sessionId: sessionId,
+                    messageNumber: 1,
+                    recipientDeviceId: localDeviceId,
+                    inner: inner,
+                  );
+            final id = protocolUuidString(sequentialId(1));
+            void queue() =>
+                http.enqueueDrain([(id: id, sequence: 1, blob: blob)]);
+            if (!sustained) queue();
+            final atAck = <int>[];
+            http.beforeAck = () async =>
+                atAck.add((await db.select(db.messages).get()).length);
+            if (sustained) {
+              final channel = SustainedDeliveryHandshake()..listen();
+              final network = delivery.FakeNetworkPort();
+              final run = runSustainedDeliveryWithRuntime(
+                runtime,
+                channel,
+                network: network,
+              );
+              for (
+                var i = 0;
+                i < 500 && http.pathsFor(delivery.RestMethodProbe.get).isEmpty;
+                i++
+              ) {
+                await Future<void>.delayed(const Duration(milliseconds: 10));
+              }
+              expect(
+                http.pathsFor(delivery.RestMethodProbe.get),
+                contains('/api/v1/me/envelopes'),
+              );
+              Future<void> tick() => messenger.handlePlatformMessage(
+                PlatformDeferredDeliveryScheduler.channelName,
+                const StandardMethodCodec().encodeMethodCall(
+                  const MethodCall('runCatchUp'),
+                ),
+                (_) {},
+              );
+              final acknowledging = Completer<void>();
+              final release = Completer<void>();
+              http.beforeAck = () async {
+                atAck.add((await db.select(db.messages).get()).length);
+                acknowledging.complete();
+                await release.future;
+              };
+              queue();
+              var done = false;
+              final drain = tick().whenComplete(() => done = true);
+              await acknowledging.future.timeout(const Duration(seconds: 10));
+              expect(done, isFalse);
+              release.complete();
+              await drain;
+              expect(done, isTrue);
+              // Redelivery on another scheduled tick while the socket stays silent.
+              queue();
+              await tick();
+              for (var i = 0; i < 200 && alerts.shown.isEmpty; i++) {
+                await Future<void>.delayed(const Duration(milliseconds: 10));
+              }
+              await TestDefaultBinaryMessengerBinding
+                  .instance
+                  .defaultBinaryMessenger
+                  .handlePlatformMessage(
+                    'communication_platform/sustained_delivery',
+                    const StandardMethodCodec().encodeMethodCall(
+                      const MethodCall('standDown'),
+                    ),
+                    (_) {},
+                  );
+              expect(await run, SustainedRunOutcome.held);
+              channel.release();
+              await network.dispose();
+              expect(sockets.connections, hasLength(1));
+            } else {
+              expect(
+                await runDeferredDeliveryCatchUpWithRuntime(
+                  runtime,
+                  DeferredCatchUpHandshake(),
+                ),
+                DeferredCatchUpOutcome.delivered,
+              );
+            }
+            expect(
+              controls,
+              sustained
+                  ? isEmpty
+                  : equals(['platformState', if (chosen) 'start']),
+            );
+            expect(atAck, [1]);
+            expect(http.acknowledgedIds, [id]);
+            expect(alerts.shown, [MessageAlertBody.oneMessage]);
+            expect(
+              http.sends.expand((batch) => batch.deviceIds),
+              contains(peerDeviceId),
+            );
+            expect(
+              protocol.events.values
+                  .whereType<SupportedApplicationEvent>()
+                  .where(
+                    (item) =>
+                        item.event.kind ==
+                        ApplicationEventKind.receiptDelivered,
+                  ),
+              hasLength(1),
+            );
+            final reopened = LocalDatabase(NativeDatabase(file));
+            try {
+              expect(
+                await reopened.select(reopened.messages).get(),
+                hasLength(1),
+              );
+              expect(
+                (await reopened.select(reopened.conversations).getSingle())
+                    .unreadCount,
+                1,
+              );
+            } finally {
+              await reopened.close();
+            }
+          },
+        );
+      }
+    }
+
+    Future<void> seedMutual() async {
+      await seedVerifiedPeer();
+      await contacts.storeCarriedOverConfirmations([
+        CarriedOverConfirmation(
+          peerUserId: peerUserId,
+          peerMasterPublic: peerMaster,
+          ownMasterPublic: ownMaster,
+        ),
+      ]);
+      expect(
+        await contacts.readDirectConversationTrustState(peerUserId),
+        DirectConversationTrustState.mutual,
+      );
+    }
+
+    for (final initial in [true, false]) {
+      for (final fault in ['identity', 'verification']) {
+        test(
+          'unavailable $fault preserves ${initial ? "initial" : "regular"} DM until retry',
+          () async {
+            final db = device.database;
+            await seedMutual();
+            final session = _fill(0x5a, 16);
+            if (!initial) {
+              await device.holdSession(
+                peerUserId: peerUserId,
+                peerDeviceId: peerDeviceId,
+                sessionId: session,
+              );
+            }
+            final before = await device.sessionWith(peerDeviceId);
+            final inner = await encodeDmMessage(1);
+            final envelope = SyncEnvelope(
+              id: protocolUuidString(sequentialId(1)),
+              sequence: 1,
+              exactCiphertext: initial
+                  ? initialFromPeer(inner)
+                  : FakeRatchetCrypto.regularEnvelope(
+                      sessionId: session,
+                      messageNumber: 1,
+                      recipientDeviceId: localDeviceId,
+                      inner: inner,
+                    ),
+            );
+            syncRemote.drainQueue.add(envelope);
+            var unavailable = true;
+            if (fault == 'identity') {
+              await (db.delete(db.secureSecrets)..where(
+                    (r) => r.secretId.equals('account-cross-signing-state-v1'),
+                  ))
+                  .go();
+            } else {
+              contacts = DriftContactRepository(
+                db,
+                crypto: _IdentityCrypto(unavailable: () => unavailable),
+                clock: clock.now,
+              );
+              configureInbox(senders);
+            }
+            await engine.synchronize();
+            expect(syncRemote.acked, isEmpty);
+            final pending = await db.select(db.inboxEnvelopes).getSingle();
+            expect(pending.inspectionFailures, 0);
+            expect(pending.nextAttemptAt, isNotNull);
+            expect(
+              (await device.sessionWith(peerDeviceId))?.stateVersion,
+              before?.stateVersion,
+            );
+            expect(await db.select(db.pairwiseConsumedPrekeys).get(), isEmpty);
+            expect(await db.select(db.messages).get(), isEmpty);
+            expect(syncRemote.sentBatches, isEmpty);
+            unavailable = false;
+            if (fault == 'identity') {
+              await _seedIdentity(db, master: ownMaster, signing: ownSigning);
+            }
+            await engine.synchronize();
+            expect(syncRemote.acked, isEmpty);
+            clock.current = clock.current.add(const Duration(seconds: 2));
+            await engine.synchronize();
+            expect(syncRemote.acked, [envelope.id]);
+            expect(await db.select(db.messages).get(), hasLength(1));
+          },
+        );
+      }
+    }
+
+    for (final encrypted in [false, true]) {
+      test(
+        'unavailable verification retains ${encrypted ? "ciphertext" : "preparation"}',
+        () async {
+          await seedMutual();
+          final db = device.database;
+          final echo = localMessageCommit(seed: 7, counter: 1);
+          final sealed = sealedSendFor(echo, targets: 2);
+          expect(
+            await device.store.commitLocalEcho(
+              operationId: sealed.operationId,
+              eventId: sealed.eventId,
+              currentUserId: localUserId,
+              currentDeviceId: localDeviceId,
+              peerUserId: peerUserId,
+              openedLocalPayload: echo.canonicalBytes,
+              applicationEvent: echo,
+            ),
+            isA<Success<void>>(),
+          );
+          if (encrypted) {
+            expect(
+              await device.store.commitPreparedSend(sealed),
+              isA<Success<void>>(),
+            );
+            final first = await sync.beginNextOutboxBatch(now: clock.now());
+            final batch = (first as Success<OutboxBatch?>).value!;
+            await sync.recordOutboxAcceptance(
+              batch: batch,
+              acceptance: OutboxAcceptance(
+                accepted: 1,
+                staleDeviceIds: const {},
+                fullDeviceIds: {batch.targets.last.recipientDeviceId},
+              ),
+              now: clock.now(),
+              retryFullAt: clock.now(),
+            );
+          }
+          var unavailable = true;
+          final verifier = _IdentityCrypto(unavailable: () => unavailable);
+          contacts = DriftContactRepository(db, crypto: verifier);
+          sync = DriftSyncStore(db, identityCrypto: verifier, clock: clock);
+          final worker = DurableSyncEngine(
+            store: sync,
+            remote: syncRemote,
+            inspector: inspector,
+            staleDeviceRefresh: const _NoopStaleRefresh(),
+            clock: clock,
+            jitter: const _ZeroJitter(),
+            sendPreparation: PairwiseSendPreparationAdapter(
+              fanout,
+              isDirectMutual: (id) async =>
+                  await contacts.readDirectConversationTrustState(id) ==
+                  DirectConversationTrustState.mutual,
+            ),
+          );
+          await worker.synchronize();
+          expect(syncRemote.sentBatches, isEmpty);
+          final next = (await sync.readProjection() as Success<SyncProjection>)
+              .value
+              .nextRetryAt;
+          expect(next, isNotNull);
+          expect(next!.isAfter(clock.now()), isTrue);
+          unavailable = false;
+          await worker.synchronize();
+          expect(syncRemote.sentBatches, isEmpty);
+          clock.current = next;
+          await worker.synchronize();
+          final sent = syncRemote.sentBatches.single;
+          expect(sent.operationId, sealed.operationId);
+          if (encrypted) {
+            expect(
+              sent.targets.single.recipientDeviceId,
+              sealed.targets.last.recipientDeviceId,
+            );
+            expect(
+              sent.targets.single.exactCiphertext,
+              sealed.targets.last.exactCiphertext,
+            );
+          }
+        },
+      );
+    }
+
+    test('unavailable trust cannot remove a direct profile route', () async {
+      await seedMutual();
+      await contacts.saveLocalContact(
+        userId: peerUserId,
+        username: 'bob',
+        localDeviceId: localDeviceId,
+        ownUserId: localUserId,
+      );
+      var unavailable = true;
+      final repository = DriftContactRepository(
+        device.database,
+        crypto: _IdentityCrypto(unavailable: () => unavailable),
+      );
+      final result = await device.store.computeEligibleAudience(
+        localUserId,
+        contacts: repository,
+      );
+      expect(result, isA<FailureResult<Map<String, String?>>>());
+      unavailable = false;
+      final retry = await device.store.computeEligibleAudience(
+        localUserId,
+        contacts: repository,
+      );
+      expect((retry as Success<Map<String, String?>>).value, {
+        peerUserId: null,
+      });
+    });
+
+    test(
+      'own-device verification retries when attestation is unavailable',
+      () async {
+        await seedVerifiedPeer();
+        var unavailable = true;
+        final authentication = ClientAuthenticationService(
+          local: contacts,
+          remote: remote,
+          clock: clock,
+          crypto: _IdentityCrypto(unavailable: () => unavailable),
+        );
+        final bytes = await encodeKind3Notice(
+          signerId: localUserId,
+          signerSigning: ownSigning,
+          subjectId: peerUserId,
+          subjectMaster: peerMaster,
+          replyRequested: false,
+        );
+        final record =
+            (await controlCrypto.decodeContactControl(bytes)
+                        as Success<ContactControlPayload>)
+                    .value
+                as MasterVerificationNoticeRecord;
+        final failed = await authentication.prepareOwnDeviceVerification(
+          record: record,
+        );
+        expect(
+          failed,
+          isA<FailureResult<Object?>>().having(
+            (result) => result.failure,
+            'failure',
+            isA<StorageFailure>(),
+          ),
+        );
+        unavailable = false;
+        expect(
+          await authentication.prepareOwnDeviceVerification(record: record),
+          isA<Success<Object?>>(),
+        );
+      },
+    );
+
+    for (final kind in ['edit', 'receipt', 'unsupported', 'notice']) {
+      test('temporary verification leaves a direct $kind pending', () async {
+        await seedMutual();
+        final db = device.database;
+        final session = _fill(0x5a, 16);
+        await device.holdSession(
+          peerUserId: peerUserId,
+          peerDeviceId: peerDeviceId,
+          sessionId: session,
+        );
+        final before = await device.sessionWith(peerDeviceId);
+        final target = sequentialId(9);
+        final edit = kind == 'edit';
+        if (edit || kind == 'receipt') {
+          await applyCommit(
+            db,
+            applicationCommit(
+              eventId: target,
+              conversationId: peerDirectConvBytes,
+              kind: ApplicationEventKind.messageCreate,
+              senderUser: edit ? peerUserId : localUserId,
+              senderDevice: edit ? peerDeviceId : localDeviceId,
+              counter: 1,
+              body: MessageCreateBody(messageId: target, text: 'fixture'),
+              localOrigin: !edit,
+            ),
+          );
+        }
+        final Uint8List inner;
+        if (kind == 'notice') {
+          inner = await encodeKind3Notice(
+            signerId: peerUserId,
+            signerSigning: peerSigning,
+            subjectId: localUserId,
+            subjectMaster: ownMaster,
+            replyRequested: false,
+          );
+        } else if (kind == 'unsupported') {
+          inner = protocol.registerUnsupported(
+            senderUserId: protocolUuidBytes(peerUserId),
+            senderDeviceId: protocolUuidBytes(peerDeviceId),
+            eventId: sequentialId(10),
+            conversationId: peerDirectConvBytes,
+            senderCounter: 2,
+          );
+        } else {
+          final event = applicationCommit(
+            eventId: sequentialId(10),
+            conversationId: peerDirectConvBytes,
+            kind: edit
+                ? ApplicationEventKind.messageEdit
+                : ApplicationEventKind.receiptDelivered,
+            senderUser: peerUserId,
+            senderDevice: peerDeviceId,
+            counter: 2,
+            body: edit
+                ? MessageEditBody(
+                    targetMessageId: target,
+                    replacementText: 'edited',
+                    revision: 1,
+                  )
+                : ReceiptBody(messageIds: [target]),
+          );
+          inner =
+              (await protocol.encode(event.event) as Success<Uint8List>).value;
+        }
+        final id = protocolUuidString(sequentialId(1));
+        syncRemote.drainQueue.add(
+          SyncEnvelope(
+            id: id,
+            sequence: 1,
+            exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+              sessionId: session,
+              messageNumber: 1,
+              recipientDeviceId: localDeviceId,
+              inner: inner,
+            ),
+          ),
+        );
+        var unavailable = true;
+        contacts = DriftContactRepository(
+          db,
+          crypto: _IdentityCrypto(unavailable: () => unavailable),
+          clock: clock.now,
+        );
+        configureInbox(senders);
+        await engine.synchronize();
+        expect(syncRemote.acked, isEmpty);
+        expect(await db.select(db.pairwiseReplayMarkers).get(), isEmpty);
+        expect(
+          (await device.sessionWith(peerDeviceId))?.stateVersion,
+          before?.stateVersion,
+        );
+        final waiting = await db.select(db.inboxEnvelopes).getSingle();
+        expect(waiting.inspectionFailures, 0);
+        unavailable = false;
+        clock.current = waiting.nextAttemptAt!.toUtc();
+        await engine.synchronize();
+        expect(syncRemote.acked, [id]);
+        expect(await db.select(db.pairwiseReplayMarkers).get(), hasLength(1));
+        if (kind == 'notice') {
+          expect(await contacts.readVerificationClaim(peerUserId), isNotNull);
+        }
+      });
     }
 
     test('released signed notice survives a concurrent durable send', () async {
@@ -2432,7 +3157,8 @@ final class _InboxRemote implements SyncRemotePort {
 }
 
 final class _IdentityCrypto implements IdentityCryptoPort {
-  const _IdentityCrypto();
+  const _IdentityCrypto({this.unavailable});
+  final bool Function()? unavailable;
 
   @override
   Future<Result<void>> verifyIdentity({
@@ -2489,6 +3215,11 @@ final class _IdentityCrypto implements IdentityCryptoPort {
     required Uint8List peerMasterPublic,
     required UserSigningAttestation attestation,
   }) async {
+    if (unavailable?.call() ?? false) {
+      return const Result.failure(
+        CryptoCoreFailure(CryptoCoreFailureCode.resourceExhausted),
+      );
+    }
     final expected = _sig(
       signerUserId,
       signerUserSigningPublic,
@@ -2507,6 +3238,32 @@ final class _IdentityCrypto implements IdentityCryptoPort {
 
   @override
   Never noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+final class _Storage
+    implements PlatformProtectedStoragePort, LocalArtifactCleanupPort {
+  _Storage({this.locked = false});
+  final bool locked;
+  @override
+  Future<bool> isAvailable() async => true;
+  @override
+  Future<PlatformStorageUnlock> loadOrCreateStorageKey() async =>
+      PlatformStorageUnlock(
+        status: locked
+            ? PlatformStorageKeyStatus.unavailable
+            : PlatformStorageKeyStatus.ready,
+        protection: PlatformStorageProtection.software,
+        databaseKey: Uint8List(32),
+      );
+  @override
+  Future<void> destroyWrappingKey() async {}
+  @override
+  Future<CleanupReport> cleanupBounded({required int maximumEntries}) async =>
+      const CleanupReport(removedEntries: 0, hasMore: false);
+  @override
+  Future<void> erasePersistentArtifacts() async {}
+  @override
+  Future<void> clearVolatilePlaintext() async {}
 }
 
 final class _ControlCodec implements ContactControlCryptoPort {

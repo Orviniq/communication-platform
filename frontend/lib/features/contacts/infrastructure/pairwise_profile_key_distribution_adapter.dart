@@ -8,6 +8,7 @@ import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/contacts/application/ports/contact_ports.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
+import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
@@ -371,8 +372,12 @@ final class PairwiseProfileKeyDistributionAdapter
     try {
       final peer = pending.peerUserId;
       if (pending.localUserId != ownUserId ||
-          pending.localDeviceId != deviceId ||
-          !await mayDeliver(pending.operationId, peer)) {
+          pending.localDeviceId != deviceId) {
+        return const Result.failure(
+          StorageFailure(StorageFailureKind.unavailable),
+        );
+      }
+      if (!await mayDeliver(pending.operationId, peer)) {
         return transport.settleSendPreparation(pending.operationId);
       }
       return coordinator.prepareOwedSend(
@@ -397,7 +402,7 @@ final class PairwiseProfileKeyDistributionAdapter
 
   Future<Result<void>> _atomic(Future<void> Function() action) async {
     try {
-      await db.writeTransaction(action);
+      await db.guardedWrite(transport.ownershipGuard, action);
       return const Result.success(null);
     } on _ProfileFailure catch (error) {
       return Result.failure(error.failure);

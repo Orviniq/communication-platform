@@ -8,6 +8,7 @@ import 'package:communication_platform/core/protocol/contact_control_model.dart'
 import 'package:communication_platform/core/protocol/identity_protocol_model.dart';
 import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
+import 'package:communication_platform/features/contacts/domain/contact_evidence.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/contacts/infrastructure/drift_contact_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
@@ -803,11 +804,11 @@ void main() {
         guardedRepo.storeVerificationClaim(
           validClaimA.copyWith(fromSnapshot: true),
         ),
-        throwsStateError,
+        throwsA(isA<ContactEvidenceUnavailable>()),
       );
       await expectLater(
         guardedRepo.deleteVerificationClaim(_verifiedPeerId),
-        throwsStateError,
+        throwsA(isA<ContactEvidenceUnavailable>()),
       );
 
       // Existing stored row for A remains intact under restarted un-revoked store.

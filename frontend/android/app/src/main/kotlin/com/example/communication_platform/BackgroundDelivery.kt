@@ -107,10 +107,11 @@ internal object BackgroundDelivery {
 
     private val main = Handler(Looper.getMainLooper())
 
-    private var foreground: MethodChannel? = null
+    private val owners = DeliveryOwners<MethodChannel>()
+    private val foreground get() = owners.foreground
+    private val ticks = DeliveryTick<MethodChannel>()
     private var headless: HeadlessRun? = null
-    private var abandonForeground: (() -> Unit)? = null
-    private val ownershipWaiters = mutableListOf<MethodChannel.Result>()
+    private val ownershipWaiters = mutableMapOf<MethodChannel.Result, MethodChannel>()
 
     /**
      * Kept so that a sustained run can be started from a callback that has no
@@ -189,20 +190,15 @@ internal object BackgroundDelivery {
      * would otherwise wait for is already winding up.
      */
     fun attachForeground(channel: MethodChannel) {
-        foreground = channel
-        headless?.requestStandDown()
-        // The service keeps running: it is what stops this process being
-        // cached, and the isolate the user is now looking at is the one that
-        // holds the connection from here. Only its *isolate* gives way.
-        SustainedDelivery.requestStandDown()
+        owners.attach(channel, SustainedDelivery.isRunning()) {
+            headless?.requestStandDown()
+            SustainedDelivery.requestStandDown()
+        }
     }
 
     fun detachForeground(channel: MethodChannel) {
-        if (foreground === channel) {
-            foreground = null
-            // The user closed the application while sustained delivery is
-            // armed. Nothing owns delivery now, and the service is still
-            // holding the process open for exactly this.
+        ticks.cancel(channel)
+        owners.detach(channel) {
             applicationContext?.let(::beginSustainedIfIdle)
         }
     }
@@ -219,7 +215,11 @@ internal object BackgroundDelivery {
         if (foreground != null || headless != null) {
             return
         }
-        SustainedDelivery.beginRun(context) { releaseOwnershipWaitersIfIdle() }
+        SustainedDelivery.beginRun(context) { channel ->
+            ticks.cancel(channel)
+            releaseOwnershipWaitersIfIdle()
+            owners.sustainedFinished { beginSustainedIfIdle(context) }
+        }
     }
 
     internal fun onSustainedServiceStarted(context: Context) {
@@ -243,11 +243,12 @@ internal object BackgroundDelivery {
         if (headless != null || SustainedDelivery.isRunning()) {
             return
         }
-        val waiting = ownershipWaiters.toList()
+        val waiting = ownershipWaiters.toMap()
         ownershipWaiters.clear()
-        waiting.forEach { waiter ->
+        waiting.forEach { (waiter, channel) ->
             try {
-                waiter.success(null)
+                if (foreground === channel) waiter.success(null)
+                else waiter.error("displaced", null, null)
             } catch (_: Exception) {
                 // Caller engine already tore down after timeout/cancel.
             }
@@ -275,15 +276,17 @@ internal object BackgroundDelivery {
                     is Long -> value
                     else -> 0L
                 }
-                schedule(context, requested)
+                if (foreground === channel) schedule(context, requested)
                 result.success(null)
             }
             "cancel" -> {
-                cancel(context)
+                if (foreground === channel || headless?.let { it.channel === channel && !it.isDisplaced() } == true) cancel(context)
                 result.success(null)
             }
             "awaitExclusiveOwnership" -> {
-                if (headless == null && !SustainedDelivery.isRunning()) {
+                if (foreground !== channel) {
+                    result.error("displaced", null, null)
+                } else if (headless == null && !SustainedDelivery.isRunning()) {
                     result.success(null)
                 } else {
                     // Another root isolate is in flight - a deferred catch-up,
@@ -293,7 +296,7 @@ internal object BackgroundDelivery {
                     // is a worse trade than a few seconds of waiting. Both have
                     // already been asked to stand down by `attachForeground`,
                     // which runs before this engine's Dart entry point does.
-                    ownershipWaiters.add(result)
+                    ownershipWaiters[result] = channel
                 }
             }
             "finished" -> {
@@ -315,30 +318,32 @@ internal object BackgroundDelivery {
      * flight, or a live foreground isolate has no delivery owner listening, in
      * which case there is no session to deliver to anyway.
      */
-    fun beginCatchUp(context: Context, onDone: () -> Unit): Boolean {
-        if (headless != null) {
-            return false
-        }
-        if (foreground != null && SustainedDelivery.isRunning()) {
-            return false
-        }
-        // Ranked, not merely excluded. The activity's isolate is the best owner
-        // when it exists; the sustained run is the next best, because it is
-        // already draining continuously and a tick only asks it for one more
-        // cycle. A second engine beside either of them is precisely the hazard.
-        val live = foreground ?: SustainedDelivery.channelOfRun()
-        if (live != null) {
-            return deliverToForeground(live, onDone)
-        }
-        val applicationContext = context.applicationContext
+    fun beginCatchUp(context: Context, onDone: () -> Unit): Boolean =
+        owners.route(
+            deferredRunning = headless != null,
+            sustained = SustainedDelivery.channelOfRun(),
+            deliver = { channel ->
+                ticks.begin(
+                    channel,
+                    arm = { main.postDelayed(it, FOREGROUND_TICK_TIMEOUT_MS) },
+                    disarm = { main.removeCallbacks(it) },
+                    invoke = { target, method, done ->
+                        target.invokeMethod(method, null, object : MethodChannel.Result {
+                            override fun success(value: Any?) = done()
+                            override fun error(code: String, message: String?, details: Any?) = done()
+                            override fun notImplemented() = done()
+                        })
+                    },
+                    complete = onDone,
+                )
+            },
+            startDeferred = { startDeferred(context.applicationContext, onDone) },
+        )
+
+    private fun startDeferred(applicationContext: Context, onDone: () -> Unit): Boolean {
         lateinit var run: HeadlessRun
         run = HeadlessRun(
             context = applicationContext,
-            // A run started while an activity is already attaching is displaced
-            // before it has done anything, which is the cheapest moment there
-            // is. Both callbacks are on one looper, so this reads a value that
-            // cannot change underneath it.
-            standDownImmediately = foreground != null,
             attachChannels = { messenger ->
                 // A headless engine reaches only the plugins Flutter registers
                 // automatically. Everything this application owns has to be put
@@ -356,7 +361,15 @@ internal object BackgroundDelivery {
                         }
                     }
                 MessageAlertChannel(applicationContext).attach(messenger)
-                attach(applicationContext, messenger)
+                DeliveryChannels(
+                    sustained = false,
+                    background = { attach(applicationContext, messenger) },
+                    service = {
+                        SustainedDelivery.attach(applicationContext, messenger) {
+                            headless === run && !run.isDisplaced()
+                        }
+                    },
+                ).lifecycle
             },
             onDone = {
                 headless = null
@@ -364,8 +377,11 @@ internal object BackgroundDelivery {
                 // A catch-up that ran because the sustained service had not yet
                 // started its isolate must hand delivery back to it rather than
                 // leave this process ownerless until the next tick.
-                beginSustainedIfIdle(applicationContext)
-                onDone()
+                try {
+                    beginSustainedIfIdle(applicationContext)
+                } finally {
+                    onDone()
+                }
             },
         )
         headless = run
@@ -386,39 +402,8 @@ internal object BackgroundDelivery {
      * anything inconsistent behind — every durable write is a transaction.
      */
     fun abandonCatchUp() {
-        headless?.abandon()
-        abandonForeground?.invoke()
-    }
-
-    private fun deliverToForeground(channel: MethodChannel, onDone: () -> Unit): Boolean {
-        var settled = false
-        lateinit var done: () -> Unit
-        val timeout = Runnable { done() }
-        done = {
-            if (!settled) {
-                settled = true
-                main.removeCallbacks(timeout)
-                abandonForeground = null
-                onDone()
-            }
-        }
-        abandonForeground = done
-        main.postDelayed(timeout, FOREGROUND_TICK_TIMEOUT_MS)
-        channel.invokeMethod(
-            "runCatchUp",
-            null,
-            object : MethodChannel.Result {
-                override fun success(value: Any?) = done()
-
-                override fun error(code: String, message: String?, details: Any?) = done()
-
-                // No delivery owner is listening in that isolate: it is not
-                // signed in, or its session failed to compose. Either way there
-                // is nothing this job can add.
-                override fun notImplemented() = done()
-            },
-        )
-        return true
+        headless?.requestStandDown()
+        ticks.cancel()
     }
 
     /**
@@ -431,7 +416,6 @@ internal object BackgroundDelivery {
      */
     private class HeadlessRun(
         private val context: Context,
-        private val standDownImmediately: Boolean,
         private val attachChannels: (BinaryMessenger) -> MethodChannel,
         private val onDone: () -> Unit,
     ) {
@@ -440,6 +424,8 @@ internal object BackgroundDelivery {
         var channel: MethodChannel? = null
             private set
         private var settled = false
+        private var displaced = false
+        fun isDisplaced() = displaced || settled
         private val timeout = Runnable { finish() }
 
         fun isSettled(): Boolean = settled
@@ -456,9 +442,6 @@ internal object BackgroundDelivery {
                 created.dartExecutor.executeDartEntrypoint(
                     DartExecutor.DartEntrypoint(loader.findAppBundlePath(), ENTRYPOINT),
                 )
-                if (standDownImmediately) {
-                    requestStandDown()
-                }
                 true
             } catch (_: Exception) {
                 handler.removeCallbacks(timeout)
@@ -480,7 +463,8 @@ internal object BackgroundDelivery {
             if (settled) {
                 return
             }
-            channel?.invokeMethod("standDown", null)
+            displaced = true
+            runCatching { channel?.invokeMethod("standDown", null) }
         }
 
         /** The ordinary end: the Dart side reported that its run is over. */
@@ -491,22 +475,17 @@ internal object BackgroundDelivery {
             settled = true
             handler.removeCallbacks(timeout)
             channel = null
-            destroy()
-            onDone()
+            try {
+                destroy()
+            } finally {
+                onDone()
+            }
         }
 
-        /**
-         * The platform is stopping this job. Tearing the engine down here is
-         * equivalent to the process death the durable engine is already
-         * designed to survive: every write is a transaction, so an abandoned
-         * drain leaves committed state consistent and the envelope it was
-         * inspecting is picked up again next time.
-         */
-        fun abandon() = finish()
-
         private fun destroy() {
-            engine?.destroy()
+            val closing = engine
             engine = null
+            runCatching { closing?.destroy() }
         }
     }
 }
