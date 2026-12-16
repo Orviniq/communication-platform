@@ -186,6 +186,19 @@ no pairwise state and authorizes no acknowledgement. This also covers direct edi
 receipts, unsupported events and verification notices. A completed negative check
 still follows ADR-106.
 
+**Inspection order.** Before claiming a regular pairwise envelope, the store looks for
+an earlier pending regular on the same session, or an earlier pending initial if there
+is no established session. Either can carry the verification notice. The follower
+keeps its original bytes and sequence in the bounded inbox. It spends no attempt,
+creates no held-sender entry and owes no acknowledgement yet. The predecessor's
+deadline wakes the queue across restarts. Other sessions remain eligible.
+
+The public session ID only orders candidates. Once the predecessor leaves inspection,
+the inspector authenticates the next candidate normally. A resolved unverified initial
+uses the existing held path, including its single acknowledgement, limits and expiry.
+A refused initial confers no identity or exception on its followers. An unknown
+regular without an eligible predecessor still takes the ordinary rejection path.
+
 **Dropped vs. quarantined direct events outside `MUTUAL`** ([ADR-106](decisions/106-mutual-verification-and-admission.md)). When a direct-conversation
 application event arrives from a sender whose conversation is not `MUTUAL` (on an already
 accepted session or after an accepted initial), `PairwiseOpaqueEnvelopeInspector` returns a
@@ -299,6 +312,12 @@ failure records the next attempt using the shared retry policy and honors
 due. See [ADR-106](decisions/106-mutual-verification-and-admission.md) for
 verification and fan-out rules.
 
+A direct local echo waits for that peer's initial notice to reach the outbox.
+The sealing transaction rechecks the obligation because confirmation can race a
+device lookup or claim. A newer primary or ratchet revision that wins during
+guarded preparation rolls back the stale work. The next attempt loads current state.
+Once sealed, only the stored ciphertext is eligible for transport.
+
 A send arrives at the engine as a row in `pending_send_preparations`: its event is
 committed and projected, and its per-recipient ciphertext is owed. The engine decides when
 that work runs and what a failure costs; it owns none of what the work does, which is
@@ -344,6 +363,16 @@ queued -> preparing -> ready -> sending -> accepted
 - The operation snapshots eligible devices, sorts targets by UUID bytes, and creates one
   durable target row containing the exact encrypted blob for every recipient. Pending
   targets are sent in deterministic batches of at most 256, matching the backend limit.
+- Selection checks dependencies before sorting operation IDs, including when resuming
+  interrupted sends. A regular target waits for relay acceptance of its own device
+  and session's initial. Direct events wait for pending verification notices to the
+  peer. A later regular resend that needs an already sealed initial cannot block that
+  initial. The notice batch waits together when a target needs session establishment.
+- A full mailbox backs off from the time of the response with a one-second minimum.
+  A terminal starter fails dependent ciphertext. Blocking cancels outstanding direct
+  work even during backoff. A failed initial verification obligation leaves a local
+  failure marker until another notice reaches the relay. The timeline reflects failed
+  sends and requires explicit retry. Relay acceptance never grants trust on receipt.
 - An HTTP 202 marks every target in that request except returned `stale_devices` accepted;
   returned stale targets are terminal and their sessions are invalidated. The accepted
   count must equal `request targets - stale_devices`, otherwise the response is treated

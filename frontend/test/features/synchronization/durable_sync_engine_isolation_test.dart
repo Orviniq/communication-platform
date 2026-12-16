@@ -12,6 +12,8 @@ import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../support/volatile_pairwise_harness.dart';
+
 /// One unopenable envelope used to end the run that found it.
 ///
 /// Every stage of a cycle propagated its first failure straight out of `_run`,
@@ -257,6 +259,134 @@ void main() {
         await outboxDepth(database),
         0,
         reason: 'acceptance is recorded against the durable row',
+      );
+    },
+  );
+
+  Future<void> enqueue(
+    String id, {
+    bool initial = false,
+    int peer = 900,
+  }) async {
+    final session = Uint8List.fromList(List.filled(16, 5));
+    final target = uuid(peer);
+    final bytes = initial
+        ? FakeRatchetCrypto.initialEnvelope(
+            sessionId: session,
+            senderUserId: uuid(1),
+            senderDeviceId: uuid(2),
+            senderIdentityPublic: Uint8List(64),
+            recipientDeviceId: target,
+            inner: blob(1),
+          )
+        : FakeRatchetCrypto.regularEnvelope(
+            sessionId: session,
+            messageNumber: 1,
+            recipientDeviceId: target,
+            inner: blob(2),
+          );
+    expect(
+      await store.queuePreparedOperation(
+        operationId: id,
+        eventId: id,
+        targets: [
+          PreparedOutboxTarget(
+            recipientUserId: uuid(peer + 1),
+            recipientDeviceId: target,
+            exactCiphertext: bytes,
+          ),
+        ],
+      ),
+      isA<Success<void>>(),
+    );
+  }
+
+  Future<OutboxBatch?> nextBatch() async =>
+      (await store.beginNextOutboxBatch(now: clock.now())
+              as Success<OutboxBatch?>)
+          .value;
+
+  test(
+    'a reversed operation ID cannot precede its initial after an offline burst',
+    () async {
+      await enqueue('z', initial: true);
+      await enqueue('a');
+      await engineWith().synchronize();
+      expect(remote.sentBatches.map((b) => b.operationId), ['z', 'a']);
+    },
+  );
+
+  test(
+    'a lost response delays only that session and retries identical bytes',
+    () async {
+      await enqueue('z', initial: true);
+      final first = (await nextBatch())!;
+      final retryAt = clock.now().add(const Duration(minutes: 1));
+      await store.recordOutboxRetry(batch: first, retryAt: retryAt);
+      await enqueue('a');
+      await enqueue('b', peer: 902);
+      await engineWith().synchronize();
+      expect(remote.sentBatches.map((b) => b.operationId), ['b']);
+      clock.value = retryAt;
+      await engineWith().synchronize();
+      expect(remote.sentBatches.map((b) => b.operationId), ['b', 'z', 'a']);
+      expect(
+        remote.sentBatches[1].targets.single.exactCiphertext,
+        first.targets.single.exactCiphertext,
+      );
+    },
+  );
+
+  test(
+    'a handoff with an interrupted regular send observes the initial deadline',
+    () async {
+      await enqueue('a');
+      expect((await nextBatch())!.operationId, 'a');
+      // Reproduce an older queue on upgrade. The regular row was already
+      // claimed by the previous owner when the initial entered retry wait.
+      await enqueue('z', initial: true);
+      final due = clock.now().add(const Duration(minutes: 1));
+      await database.customStatement(
+        "UPDATE outbox_operations SET attempt_state=2, next_attempt_at=? WHERE operation_id='z'",
+        [due.millisecondsSinceEpoch ~/ 1000],
+      );
+      expect(await nextBatch(), isNull);
+      clock.value = due;
+      await engineWith().synchronize();
+      expect(remote.sentBatches.map((batch) => batch.operationId), ['z', 'a']);
+    },
+  );
+
+  test(
+    'permanent refusal of an initial fails its dependents visibly',
+    () async {
+      await enqueue('z', initial: true);
+      final first = (await nextBatch())!;
+      await enqueue('a');
+      await store.recordOutboxPermanentFailure(batch: first, now: clock.now());
+      expect(await nextBatch(), isNull);
+      final rows = await database.select(database.outboxOperations).get();
+      expect(
+        rows.map((r) => r.attemptState),
+        everyElement(OutboxAttemptState.permanentlyFailed.index),
+      );
+    },
+  );
+
+  test(
+    'a full mailbox cannot consume a run in a zero-jitter retry loop',
+    () async {
+      await enqueue('z', initial: true);
+      remote.full = true;
+      remote.onSend = () =>
+          clock.value = clock.now().add(const Duration(seconds: 2));
+      await engineWith().synchronize();
+      expect(remote.sentBatches, hasLength(1));
+      expect(
+        (await database.select(database.outboxOperations).getSingle())
+            .nextAttemptAt!
+            .isAfter(clock.now()),
+        isTrue,
       );
     },
   );
@@ -526,6 +656,8 @@ final class ScriptedInspector implements OpaqueEnvelopeInspector {
 }
 
 final class FakeSyncRemote implements SyncRemotePort {
+  bool full = false;
+  void Function()? onSend;
   final List<DrainPage> pages = [];
   final List<OutboxBatch> sentBatches = [];
   final List<List<String>> acknowledgedIds = [];
@@ -546,9 +678,13 @@ final class FakeSyncRemote implements SyncRemotePort {
   @override
   Future<Result<OutboxAcceptance>> send(OutboxBatch batch) async {
     sentBatches.add(batch);
+    onSend?.call();
     return Result.success(
       OutboxAcceptance(
-        accepted: batch.targets.length,
+        accepted: full ? 0 : batch.targets.length,
+        fullDeviceIds: full
+            ? {batch.targets.single.recipientDeviceId}
+            : const {},
         staleDeviceIds: const {},
       ),
     );

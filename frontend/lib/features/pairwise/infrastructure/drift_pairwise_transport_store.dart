@@ -383,6 +383,9 @@ final class DriftPairwiseTransportStore
             !_sameLocalApplication(existingLocal, commit)) {
           throw const _PairwiseConflict();
         }
+        if (existingLocal != null && commit.canCommit != null) {
+          await _checkNoticeBeforeSealing(commit.eventId);
+        }
 
         final currentCount = await _outboxCount();
         if (currentCount + sorted.length > maximumOutboxTargets) {
@@ -399,14 +402,33 @@ final class DriftPairwiseTransportStore
                 .getSingleOrNull();
         if (deviceState == null ||
             deviceState.stateRevision != commit.expectedDeviceStateVersion) {
+          if (deviceState != null &&
+              deviceState.stateRevision > commit.expectedDeviceStateVersion) {
+            throw const _PairwiseSessionAdvanced();
+          }
           throw const _PairwiseConflict();
         }
         for (final target in sorted) {
+          final transition = target.sessionTransition;
           final demoted = target.demotedExistingSessionTransition;
           if (demoted != null) {
             await _applyDemotedExistingTransition(demoted);
+          } else if (transition.expectedStateVersion == null) {
+            // A primary established during the claim wins. Only an
+            // authenticated inbound simultaneous initiation may demote it.
+            final winner = await _readPrimary(
+              transition.localDeviceId,
+              transition.remoteDeviceId,
+            );
+            if (winner != null) {
+              if (winner.remoteUserId != transition.remoteUserId ||
+                  _bytesEqual(winner.sessionId, transition.sessionId)) {
+                throw const _PairwiseConflict();
+              }
+              throw const _PairwiseSessionAdvanced();
+            }
           }
-          await _applySessionTransition(target.sessionTransition);
+          await _applySessionTransition(transition);
         }
         if (await _skippedKeyTotal() > maximumSkippedKeysPerAccount) {
           throw const _PairwiseCapacity();
@@ -444,7 +466,14 @@ final class DriftPairwiseTransportStore
       return const Result.success(null);
     } on _PairwiseSendRefused catch (rejected) {
       return Result.failure(rejected.failure);
-    } on _PairwiseConflict {
+    } on _PairwiseConflict catch (conflict) {
+      // Guarded DM and notice preparations can restart after rollback.
+      // Raw stale commits and other conflicts remain terminal.
+      if (conflict is _PairwiseSessionAdvanced && commit.canCommit != null) {
+        return const Result.failure(
+          CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+        );
+      }
       return const Result.failure(
         ValidationFailure(ValidationFailureKind.conflict),
       );
@@ -457,6 +486,41 @@ final class DriftPairwiseTransportStore
         StorageFailure(StorageFailureKind.unavailable),
       );
     }
+  }
+
+  // The verification transaction can win while peer resolution or a claim
+  // is in flight. Check again before installing an initial that the notice
+  // would then depend on. No queue or ratchet write survives a refusal.
+  Future<void> _checkNoticeBeforeSealing(String eventId) async {
+    final flags = await database
+        .customSelect(
+          '''
+      SELECT pref.preference_key AS key
+      FROM application_events event
+      JOIN conversations chat ON chat.conversation_id = event.conversation_id
+      JOIN local_preferences pref ON pref.preference_key IN (
+        '${DriftContactRepository.pendingInitialNoticePrefix}' || chat.peer_user_id,
+        '${DriftContactRepository.failedInitialNoticePrefix}' || chat.peer_user_id
+      )
+      WHERE event.event_id = ? AND event.local_origin = 1
+        AND chat.kind = ${ConversationKind.direct.index}
+    ''',
+          variables: [Variable.withString(eventId)],
+        )
+        .get();
+    if (flags.isEmpty) return;
+    if (flags.any(
+      (flag) => flag
+          .read<String>('key')
+          .startsWith(DriftContactRepository.pendingInitialNoticePrefix),
+    )) {
+      throw const _PairwiseSendRefused(
+        CancellationFailure(CancellationFailureKind.lifecycleInterrupted),
+      );
+    }
+    throw const _PairwiseSendRefused(
+      SecurityFailure(SecurityFailureKind.policyBlocked),
+    );
   }
 
   Future<void> stageOwnControlInsideTransaction({
@@ -2764,7 +2828,7 @@ final class _PairwiseConflict implements Exception {
   const _PairwiseConflict();
 }
 
-/// Stale sends and volatile operations still see an ordinary conflict.
+/// Raw sends and volatile operations still see an ordinary conflict.
 final class _PairwiseSessionAdvanced extends _PairwiseConflict {
   const _PairwiseSessionAdvanced();
 }

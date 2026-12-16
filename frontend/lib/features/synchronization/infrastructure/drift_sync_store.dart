@@ -625,6 +625,28 @@ WHERE c.singleton_id = 1
     return (await probe.get()).isNotEmpty;
   }
 
+  // An earlier retry can be the initial, or a notice carried on an
+  // established session. Leave dependents untouched until that row exits
+  // inspection. Its deadline alone drives the wake. Held/acknowledging rows
+  // leave this index, so ADR-093 still owns their follow-ups. A colliding
+  // initial cannot stall traffic on an already established session.
+  static final _inspectionReady = CustomExpression<bool>('''
+    NOT (${PairwiseQueueSql.regular('envelope_ciphertext')}) OR NOT EXISTS (
+      SELECT 1 FROM inbox_envelopes prior
+      WHERE prior.processing_state IN (0, 1)
+        AND substr(prior.envelope_ciphertext, 7, 16) =
+            substr(inbox_envelopes.envelope_ciphertext, 7, 16)
+        AND prior.sequence < inbox_envelopes.sequence
+        AND (${PairwiseQueueSql.regular('prior.envelope_ciphertext')} OR (
+          ${PairwiseQueueSql.initial('prior.envelope_ciphertext')}
+          AND NOT EXISTS (
+            SELECT 1 FROM pairwise_sessions
+            WHERE session_id = substr(prior.envelope_ciphertext, 7, 16)
+          )
+        ))
+    )
+  ''');
+
   @override
   Future<Result<SyncEnvelope?>> beginNextEnvelopeInspection({
     required DateTime now,
@@ -645,6 +667,7 @@ WHERE c.singleton_id = 1
                     row.processingState.equals(
                       InboxProcessingState.inspecting.index,
                     )) &
+                _inspectionReady &
                 (row.nextAttemptAt.isNull() |
                     row.nextAttemptAt.isSmallerOrEqualValue(now)),
           )
@@ -1501,6 +1524,21 @@ ORDER BY held_sender_user_id
     );
   });
 
+  // A locally mutual sender may still owe the notice that admits the DM
+  // on the other phone. Keep its local echo unsealed until the notice has
+  // an outbox row. A block must still reach the ordinary policy refusal.
+  static final _preparationReady = CustomExpression<bool>('''
+    NOT EXISTS (
+      SELECT 1 FROM local_preferences pref
+      JOIN application_events event ON event.event_id = pending_send_preparations.event_id
+      JOIN conversations chat ON chat.conversation_id = event.conversation_id
+      WHERE chat.kind = ${ConversationKind.direct.index} AND event.local_origin = 1
+        AND chat.peer_user_id = pending_send_preparations.peer_user_id
+        AND pref.preference_key = '${DriftContactRepository.pendingInitialNoticePrefix}' || chat.peer_user_id
+        AND NOT EXISTS (SELECT 1 FROM blocked_peers b WHERE b.user_id = chat.peer_user_id AND b.blocked = 1)
+    )
+  ''');
+
   @override
   Future<Result<PendingSendPreparation?>> beginNextSendPreparation({
     required DateTime now,
@@ -1511,6 +1549,7 @@ ORDER BY held_sender_user_id
                 ..where(
                   (item) =>
                       item.state.equals(_preparationOwed) &
+                      _preparationReady &
                       (item.nextAttemptAt.isNull() |
                           item.nextAttemptAt.isSmallerOrEqualValue(now)),
                 )
@@ -1723,10 +1762,8 @@ END
           .go();
 
   Future<void> _stopBlockedDirectOutbox(DateTime now) async {
-    if (identityCrypto != null) {
-      await _stopNonMutualDirectOutbox(now);
-      return;
-    }
+    // Blocking cancels even a future retry. Unblocking must not silently
+    // send a DM the user has not retried (§5.6).
     final blocked = await database
         .customSelect(
           '''
@@ -1750,6 +1787,7 @@ WHERE chat.kind = ${ConversationKind.direct.index}
         )
         .get();
     await _failDirectOutboxRowsInsideTransaction(blocked, now);
+    if (identityCrypto != null) await _stopNonMutualDirectOutbox(now);
   }
 
   Future<void> _stopNonMutualDirectOutbox(DateTime now) async {
@@ -1863,6 +1901,131 @@ WHERE chat.kind = ${ConversationKind.direct.index}
     }
   }
 
+  // Derive the dependency from the exact durable copy, never from the
+  // operation ID, wall clock, or today's primary (which can change).
+  static String _requiresInitial(String target, {bool failed = false}) =>
+      '''
+    ${PairwiseQueueSql.regular('$target.exact_recipient_ciphertext')} AND EXISTS (
+      SELECT 1 FROM outbox_operations starter
+      WHERE starter.recipient_device_id = $target.recipient_device_id
+        AND substr(starter.exact_recipient_ciphertext, 7, 16) =
+            substr($target.exact_recipient_ciphertext, 7, 16)
+        AND starter.attempt_state <> 3
+        AND ${PairwiseQueueSql.initial('starter.exact_recipient_ciphertext')}
+        ${failed ? 'AND starter.attempt_state IN (4, 5, 6)' : ''}
+    )
+  ''';
+
+  static final _deliveryReady = CustomExpression<bool>('''
+    NOT (${_requiresInitial('outbox_operations')})
+    AND NOT EXISTS (
+      SELECT 1 FROM application_events event
+      JOIN conversations chat ON chat.conversation_id = event.conversation_id
+      WHERE event.event_id = outbox_operations.event_id AND event.local_origin = 1
+        AND chat.kind = ${ConversationKind.direct.index}
+        AND chat.peer_user_id = outbox_operations.recipient_user_id
+        AND (EXISTS (
+          SELECT 1 FROM local_preferences pref
+          WHERE pref.preference_key = '${DriftContactRepository.pendingInitialNoticePrefix}' || chat.peer_user_id
+        ) OR EXISTS (
+          SELECT 1 FROM outbox_operations notice
+          WHERE notice.recipient_device_id = outbox_operations.recipient_device_id
+            AND notice.attempt_state IN (0, 1, 2)
+            AND ${PairwiseQueueSql.notice('notice.operation_id')}
+            -- A later resend may itself require this already sealed
+            -- initial. Only the initial can go first in that case.
+            AND NOT (
+              ${PairwiseQueueSql.initial('outbox_operations.exact_recipient_ciphertext')}
+              AND ${PairwiseQueueSql.regular('notice.exact_recipient_ciphertext')}
+              AND substr(notice.exact_recipient_ciphertext, 7, 16) =
+                  substr(outbox_operations.exact_recipient_ciphertext, 7, 16)
+            )
+        ))
+    )
+    AND (NOT ${PairwiseQueueSql.notice('outbox_operations.operation_id')} OR NOT EXISTS (
+      SELECT 1 FROM outbox_operations sibling
+      WHERE sibling.operation_id = outbox_operations.operation_id
+        AND sibling.attempt_state IN (0, 1, 2)
+        AND ${_requiresInitial('sibling')}
+    ))
+  ''');
+
+  Future<void> _retireFailedDependencies(DateTime now) async {
+    final preparations = await database.customSelect('''
+      SELECT prep.operation_id, prep.event_id FROM pending_send_preparations prep
+      JOIN application_events event ON event.event_id = prep.event_id
+      JOIN conversations chat ON chat.conversation_id = event.conversation_id
+      WHERE prep.state = $_preparationOwed AND event.local_origin = 1
+        AND chat.kind = ${ConversationKind.direct.index}
+        AND chat.peer_user_id = prep.peer_user_id
+        AND (EXISTS (SELECT 1 FROM blocked_peers b WHERE b.user_id = prep.peer_user_id AND b.blocked = 1)
+          OR EXISTS (SELECT 1 FROM local_preferences failed WHERE failed.preference_key =
+            '${DriftContactRepository.failedInitialNoticePrefix}' || prep.peer_user_id))
+    ''').get();
+    final projector = DriftApplicationEventProjector(database);
+    for (final row in preparations) {
+      await (database.update(database.pendingSendPreparations)..where(
+            (prep) =>
+                prep.operationId.equals(row.read<String>('operation_id')) &
+                prep.state.equals(_preparationOwed),
+          ))
+          .write(
+            const PendingSendPreparationsCompanion(
+              state: Value(_preparationFailed),
+              nextAttemptAt: Value(null),
+            ),
+          );
+      await projector.refreshTransportForEventInsideTransaction(
+        row.read<String>('event_id'),
+      );
+    }
+    // Notices have no application event. Cancel the entire unsent operation
+    // if the peer was blocked, including any own-device copies.
+    final blocked = await database.customSelect('''
+      SELECT DISTINCT n.operation_id, n.recipient_user_id FROM outbox_operations n
+      JOIN blocked_peers b ON b.user_id = n.recipient_user_id
+      WHERE b.blocked = 1 AND n.attempt_state IN (0, 1, 2)
+        AND ${PairwiseQueueSql.notice('n.operation_id')}
+    ''').get();
+    for (final row in blocked) {
+      final operation = row.read<String>('operation_id');
+      if (operation.startsWith(PairwiseQueueSql.initialNoticePrefix)) {
+        await DriftContactRepository(
+          database,
+        ).recordFailedNoticeInsideTransaction(
+          row.read<String>('recipient_user_id'),
+        );
+      }
+      await (database.update(database.outboxOperations)..where(
+            (ob) =>
+                ob.operationId.equals(operation) &
+                ob.attemptState.isIn([0, 1, 2]),
+          ))
+          .write(
+            OutboxOperationsCompanion(
+              attemptState: Value(OutboxAttemptState.permanentlyFailed.index),
+              terminalAt: Value(now),
+              nextAttemptAt: const Value(null),
+            ),
+          );
+    }
+    final rows = await database.customSelect('''
+      SELECT ob.operation_id, ob.event_id, ob.recipient_device_id
+      FROM outbox_operations ob WHERE ob.attempt_state IN (0, 1, 2) AND (
+        (${_requiresInitial('ob', failed: true)}) OR EXISTS (
+          SELECT 1 FROM application_events event
+          JOIN conversations chat ON chat.conversation_id = event.conversation_id
+          JOIN local_preferences failed ON failed.preference_key =
+            '${DriftContactRepository.failedInitialNoticePrefix}' || chat.peer_user_id
+          WHERE event.event_id = ob.event_id AND event.local_origin = 1
+            AND chat.kind = ${ConversationKind.direct.index}
+            AND chat.peer_user_id = ob.recipient_user_id
+        )
+      )
+    ''').get();
+    await _failDirectOutboxRowsInsideTransaction(rows, now);
+  }
+
   @override
   Future<Result<OutboxBatch?>> beginNextOutboxBatch({
     required DateTime now,
@@ -1870,14 +2033,17 @@ WHERE chat.kind = ${ConversationKind.direct.index}
     try {
       final batch = await database.guardedWrite(ownershipGuard, () async {
         await _stopBlockedDirectOutbox(now);
+        await _retireFailedDependencies(now);
         // Each skipped grant is no longer due. Keep unrelated work moving.
         while (true) {
           var first =
               await (database.select(database.outboxOperations)
                     ..where(
-                      (row) => row.attemptState.equals(
-                        OutboxAttemptState.sending.index,
-                      ),
+                      (row) =>
+                          _deliveryReady &
+                          row.attemptState.equals(
+                            OutboxAttemptState.sending.index,
+                          ),
                     )
                     ..orderBy([
                       (row) => OrderingTerm.asc(row.operationId),
@@ -1898,7 +2064,8 @@ WHERE chat.kind = ${ConversationKind.direct.index}
                               )) &
                           (row.nextAttemptAt.isNull() |
                               row.nextAttemptAt.isSmallerOrEqualValue(now)) &
-                          _historyPrerequisitesAccepted,
+                          _historyPrerequisitesAccepted &
+                          _deliveryReady,
                     )
                     ..orderBy([
                       (row) => OrderingTerm.asc(row.operationId),
@@ -1916,6 +2083,7 @@ WHERE chat.kind = ${ConversationKind.direct.index}
                       (row) =>
                           row.operationId.equals(first!.operationId) &
                           row.batchIndex.equals(first.batchIndex) &
+                          _deliveryReady &
                           (row.attemptState.equals(
                                 OutboxAttemptState.queued.index,
                               ) |
@@ -2076,6 +2244,16 @@ WHERE chat.kind = ${ConversationKind.direct.index}
                     terminalAt: Value(now),
                   ),
           );
+      if (!stale &&
+          !full &&
+          PairwiseQueueSql.noticePrefixes.any(batch.operationId.startsWith)) {
+        await (database.delete(database.localPreferences)..where(
+              (pref) => pref.preferenceKey.equals(
+                '${DriftContactRepository.failedInitialNoticePrefix}${target.recipientUserId}',
+              ),
+            ))
+            .go();
+      }
       if (!stale) {
         continue;
       }
@@ -2294,6 +2472,15 @@ WHERE chat.kind = ${ConversationKind.direct.index}
     OutboxBatch batch,
     OutboxOperationsCompanion companion,
   ) => _write(() async {
+    if (companion.attemptState.value ==
+            OutboxAttemptState.permanentlyFailed.index &&
+        batch.operationId.startsWith(PairwiseQueueSql.initialNoticePrefix)) {
+      final contacts = DriftContactRepository(database);
+      for (final peer
+          in batch.targets.map((target) => target.recipientUserId).toSet()) {
+        await contacts.recordFailedNoticeInsideTransaction(peer);
+      }
+    }
     final ids = batch.targets
         .map((target) => target.recipientDeviceId)
         .toList(growable: false);

@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:communication_platform/core/protocol/application_message_model.dart';
 import 'package:communication_platform/core/protocol/contact_control_model.dart';
+import 'package:communication_platform/core/result/failure.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/synchronization/application/durable_sync_engine.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
@@ -264,6 +265,82 @@ void main() {
       expect((await run()).heldEnvelopes, 1);
       expect(harness.crypto.accepted, 0);
       expect(await harness.sync.watchHeldSenders().first, isEmpty);
+    },
+  );
+
+  test('deferred resolution precedes holding, release and one ack', () async {
+    harness.senders.failure = const StorageFailure(
+      StorageFailureKind.unavailable,
+    );
+    serveThreeMessages();
+    final db = harness.device.database;
+    final first = await run();
+    expect(first.quarantinedEnvelopes, 0);
+    expect(first.heldEnvelopes, 0);
+    expect(remote.acknowledgedIds, isEmpty);
+    expect(await harness.sync.watchHeldSenders().first, isEmpty);
+    expect(
+      await harness.sync.readEarliestHoldTime(),
+      isA<Success<DateTime?>>().having((r) => r.value, 'hold', isNull),
+    );
+    for (final row in await db.select(db.inboxEnvelopes).get()) {
+      expect(row.heldAt, isNull);
+      expect(row.inspectionFailures, 0);
+      expect(row.readyToAcknowledge, isFalse);
+    }
+    harness.senders.failure = null;
+    clock.advance(const Duration(seconds: 2));
+    expect((await run()).heldEnvelopes, 3);
+    expect(await openedCounters(), isEmpty);
+    harness.senders.verified = true;
+    await run(trust: VerifiedSenders()..verified.add(peerUserId));
+    expect(await openedCounters(), [1, 2, 3]);
+    expect(await queuedReceipts(), 3);
+    expect(remote.acknowledgedIds.expand((ids) => ids), [
+      uuid(1),
+      uuid(2),
+      uuid(3),
+    ]);
+  });
+
+  test(
+    'a refused predecessor releases unrelated unknown and forged input to quarantine',
+    () async {
+      harness.senders.failure = const TransportFailure(
+        TransportFailureKind.offline,
+      );
+      serve([
+        harness.initial(1),
+        ...List.generate(
+          8,
+          (i) => harness.followUp(i + 2, messageNumber: i + 1),
+        ),
+        FakeRatchetCrypto.regularEnvelope(
+          sessionId: Uint8List(16),
+          messageNumber: 1,
+          recipientDeviceId: localDeviceId,
+          inner: harness.message(10),
+        ),
+        Uint8List(1024),
+      ]);
+      await run();
+      expect(remote.acknowledgedIds.expand((ids) => ids), [uuid(10)]);
+      harness.senders.failure = const SecurityFailure(
+        SecurityFailureKind.unauthenticatedInput,
+      );
+      clock.advance(const Duration(seconds: 2));
+      expect((await run()).quarantinedEnvelopes, 9);
+      // A malformed public header keeps the normal bounded native-refusal budget.
+      for (var i = 2; i < 8; i++) {
+        clock.advance(const Duration(seconds: 2));
+        await run();
+      }
+      expect(remote.acknowledgedIds.expand((ids) => ids), contains(uuid(11)));
+      final db = harness.device.database;
+      expect(await db.select(db.inboxEnvelopes).get(), isEmpty);
+      expect(await db.select(db.pairwiseReplayMarkers).get(), isEmpty);
+      expect(await openedCounters(), isEmpty);
+      expect(await queuedReceipts(), 0);
     },
   );
 

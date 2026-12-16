@@ -69,8 +69,21 @@ final class DriftContactRepository implements ContactLocalPort {
   static const _trustPrefix = 'contact.trust.v1.';
   static const pendingInitialNoticePrefix =
       'contact.pending_initial_notice.v1.';
+  static const failedInitialNoticePrefix = 'contact.failed_initial_notice.v1.';
   static const _identitySecretId = 'account-cross-signing-state-v1';
   static const _formatVersion = 1;
+
+  /// A terminal refusal must be visible to a local echo even after the
+  /// obligation is removed. Only relay acceptance of another notice clears it.
+  Future<void> recordFailedNoticeInsideTransaction(String peerId) => database
+      .into(database.localPreferences)
+      .insertOnConflictUpdate(
+        LocalPreferencesCompanion.insert(
+          preferenceKey: '$failedInitialNoticePrefix$peerId',
+          valueCiphertext: Uint8List.fromList([1]),
+          valueVersion: _formatVersion,
+        ),
+      );
 
   final LocalDatabase database;
   final IdentityCryptoPort? crypto;
@@ -1782,6 +1795,7 @@ ORDER BY peer_user_id
   Future<Result<bool>> replacePendingInitialVerificationNotice({
     required PendingInitialVerificationNotice expected,
     required PendingInitialVerificationNotice? replacement,
+    bool failed = false,
     String? satisfiedClaimSubjectUserId,
   }) async {
     try {
@@ -1798,6 +1812,9 @@ ORDER BY peer_user_id
         }
         final key = '$pendingInitialNoticePrefix${expected.peerUserId}';
         if (replacement == null) {
+          if (failed) {
+            await recordFailedNoticeInsideTransaction(expected.peerUserId);
+          }
           final captured = expected.capturedClaimRawNoticeBytes;
           if (satisfiedClaimSubjectUserId != null && captured != null) {
             await clearVerificationClaimReplyRequested(

@@ -55,7 +55,6 @@ Held unopened initial envelopes and their follow-ups from `unverified` senders i
 - **Verification:** Covered by host and widget suites over in-memory databases: [local_database_migration_test.dart](../../../test/features/local_storage/infrastructure/local_database_migration_test.dart), [local_database_index_plan_test.dart](../../../test/features/local_storage/infrastructure/local_database_index_plan_test.dart), [contact_selective_pairwise_claim_adapter_test.dart](../../../test/features/pairwise/contact_selective_pairwise_claim_adapter_test.dart), [pairwise_opaque_envelope_inspector_test.dart](../../../test/features/synchronization/pairwise_opaque_envelope_inspector_test.dart), [durable_sync_engine_test.dart](../../../test/features/synchronization/durable_sync_engine_test.dart), [drift_sync_store_test.dart](../../../test/features/synchronization/drift_sync_store_test.dart), [prekey_maintenance_service_test.dart](../../../test/features/devices/application/prekey_maintenance_service_test.dart), [held_inbound_diagnostics_test.dart](../../../test/features/diagnostics/held_inbound_diagnostics_test.dart), [held_first_message_flow_test.dart](../../../test/features/synchronization/held_first_message_flow_test.dart), [chats_held_senders_test.dart](../../../test/widget/chats_held_senders_test.dart), [chat_undelivered_hint_test.dart](../../../test/widget/chat_undelivered_hint_test.dart), and [group_message_actions_test.dart](../../../test/widget/group_message_actions_test.dart), plus 12 storage/engine mutation checks and 5 UI mutation checks.
 - **Left open / not verified:**
   - **No device run:** Neither two-phone verification/release nor the 1-hour hint under Doze-stretched catch-up has run on hardware; Persian copy awaits native-speaker review.
-  - **Follow-ups behind transiently deferred initials:** D13 matches held initials only; a regular envelope inspected while its verified sender's initial is transiently deferred still finds no session and quarantines at once.
   - **No sender name lookup:** Senders absent from contacts display `chatShortIdentity` (`CLIENT_CONTRACT.md` §P forbids unrequested lookups; the server has no user-ID-to-name route).
   - **Hint placement:** `ChatUndeliveredHint` sits below the timeline rather than scrolling inside it so message view-model caching stays stable.
 
@@ -69,10 +68,11 @@ Held unopened initial envelopes and their follow-ups from `unverified` senders i
 
 ## Reversal Trigger
 
-Reopen if the Rust core adds caller-supplied prune days to `prepare_rotation` (removing D17's rotation postponement), if follow-up matching is extended to transiently deferred initials, or when implementing mutual-verification / `CPCTV001` verification-notice handling ([CRYPTO.md](../../contracts/CRYPTO.md), [STATUS.md](../../STATUS.md)).
+Reopen if the Rust core adds caller-supplied prune days to `prepare_rotation` (removing D17's rotation postponement) or if the held admission or acknowledgement policy changes.
 
 ## History, Amendments, and Supersession
 
 - **2026-10-17 (`76cd553f`):** Proposed ADR-093 design for holding unverified first messages and follow-ups.
 - **2026-10-17 – 2026-10-18 (`f2d78018`–`938c4a1c`, PR #85 `0db432f1`):** Implemented schema 25, hold/release/expiry/eviction, D17 key retention, Chats held-sender rows, and `ChatUndeliveredHint`; amended `contracts/PAIRWISE-V1.md` and `contracts/CRYPTO.md`; accepted ADR-093.
 - **2026-10-18 ([ADR-095](095-prekey-maintenance.md)):** Wired `PrekeyMaintenanceService` into `DurableSyncEngine` with D17 unchanged.
+- **2026-12-16:** Revisited D13 for [mutual verification](106-mutual-verification-and-admission.md). [Inspection order](../SYNC.md#incoming-durable-envelopes) now leaves regular follow-ups in the ordinary inbox during a predecessor's temporary failure. D13 still correlates only resolved held initials. The [held flow tests](../../../test/features/synchronization/held_first_message_flow_test.dart) cover transition into holding and rejection after a refused predecessor.

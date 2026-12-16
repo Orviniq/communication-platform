@@ -14,6 +14,30 @@ import 'package:drift/drift.dart';
 
 part 'local_database.g.dart';
 
+/// Only pass column names from the local schema. The initial bit also
+/// covers one-time prekeys and authenticated repair replacements.
+abstract final class PairwiseQueueSql {
+  static String initial(String bytes) =>
+      '''
+    substr($bytes, 1, 2) = X'0101' AND substr($bytes, 5, 1) = X'01'
+    AND substr($bytes, 6, 1) IN (X'01', X'03', X'05', X'07', X'09', X'0B', X'0D', X'0F')
+  ''';
+
+  static String regular(String bytes) =>
+      "substr($bytes, 1, 6) = X'0101003A0100'";
+
+  static const initialNoticePrefix = 'verify-notice:';
+  static const noticePrefixes = [
+    initialNoticePrefix,
+    'reply-notice:',
+    'manual-notice:',
+    'gap-notice:',
+  ];
+
+  static String notice(String operation) =>
+      '(${noticePrefixes.map((prefix) => "$operation GLOB '$prefix*'").join(" OR ")})';
+}
+
 abstract class _NamedTable extends Table {
   DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
 }
@@ -1514,8 +1538,29 @@ final class LocalDatabase extends _$LocalDatabase {
   LocalDatabase(super.executor, {StorageMigrationHooks? migrationHooks})
     : _migrationHooks = migrationHooks ?? const StorageMigrationHooks();
 
-  static const currentSchemaVersion = 31;
+  static const currentSchemaVersion = 32;
   final StorageMigrationHooks _migrationHooks;
+
+  // Pairwise v1 has four outer bytes, a version and flags byte, then the
+  // public 16-byte session ID. These are scheduling hints only. Index the
+  // retained bytes directly so upgrades need no decoding or ciphertext copy.
+  Future<void> _createQueueIndexes() async {
+    await customStatement('''
+      CREATE INDEX IF NOT EXISTS inbox_pending_session
+      ON inbox_envelopes (substr(envelope_ciphertext, 7, 16), sequence)
+      WHERE processing_state IN (0, 1)
+    ''');
+    await customStatement('''
+      CREATE INDEX IF NOT EXISTS outbox_session_start
+      ON outbox_operations (recipient_device_id, substr(exact_recipient_ciphertext, 7, 16))
+      WHERE attempt_state <> 3 AND ${PairwiseQueueSql.initial('exact_recipient_ciphertext')}
+    ''');
+    await customStatement('''
+      CREATE INDEX IF NOT EXISTS outbox_verification_notice
+      ON outbox_operations (recipient_device_id, attempt_state)
+      WHERE ${PairwiseQueueSql.notice('operation_id')}
+    ''');
+  }
 
   @override
   int get schemaVersion => currentSchemaVersion;
@@ -1526,6 +1571,7 @@ final class LocalDatabase extends _$LocalDatabase {
       await transaction(() async {
         await _migrationHooks.beforeUpgrade(0, schemaVersion);
         await migrator.createAll();
+        await _createQueueIndexes();
         await _migrationHooks.afterUpgrade(0, schemaVersion);
       });
     },
@@ -2269,6 +2315,9 @@ final class LocalDatabase extends _$LocalDatabase {
         }
         if (from < 31) {
           await migrator.alterTable(TableMigration(devices));
+        }
+        if (from < 32) {
+          await _createQueueIndexes();
         }
         await _migrationHooks.afterUpgrade(from, to);
       });

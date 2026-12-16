@@ -981,6 +981,7 @@ final class ClientAuthenticationService
           final cleared = await local.replacePendingInitialVerificationNotice(
             expected: pending,
             replacement: null,
+            failed: !value.hasPeerTarget,
             satisfiedClaimSubjectUserId:
                 !pending.replyRequested && value.hasPeerTarget
                 ? pending.subjectUserId
@@ -1100,6 +1101,7 @@ final class ClientAuthenticationService
     await local.replacePendingInitialVerificationNotice(
       expected: pending,
       replacement: replacement,
+      failed: !transient,
     );
   }
 
