@@ -431,27 +431,23 @@ final class DurableSyncEngine {
           }
           continue;
         }
-        final delay = retryPolicy.delayFor(
-          attempt: owed.attempt,
-          failure: failure,
-          jitter: _jitter,
-        );
+        final delay = _retryDelay(attempt: owed.attempt, failure: failure);
         final retry = await _store.recordSendPreparationRetry(
           preparation: owed,
-          retryAt: now.add(
-            delay < limits.minimumInspectionRetry
-                ? limits.minimumInspectionRetry
-                : delay,
-          ),
+          retryAt: _clock.now().add(delay),
         );
         if (retry case FailureResult(failure: final storageFailure)) {
           return Result.failure(storageFailure);
         }
         progress.fail(failure);
-        // A missing local check may only affect this peer. Its next attempt
-        // is now scheduled, so the next operation can still be prepared.
-        if (failure is StorageFailure &&
-            failure.kind == StorageFailureKind.unavailable) {
+        // Missing evidence and a lost ratchet race can affect just this
+        // peer. Its retry is durable. Check ownership again at the top of
+        // the loop before taking another peer's work.
+        if (failure
+            case StorageFailure(kind: StorageFailureKind.unavailable) ||
+                CancellationFailure(
+                  kind: CancellationFailureKind.lifecycleInterrupted,
+                )) {
           progress.deferred = true;
           continue;
         }
@@ -543,11 +539,10 @@ final class DurableSyncEngine {
         // backoff rather than being re-offered on the next pass of this run.
         // The attempt is the batch's, so a device that stays full backs off
         // further each time instead of spending the run on refusals.
-        retryFullAt: now.add(
-          retryPolicy.delayFor(
+        retryFullAt: _clock.now().add(
+          _retryDelay(
             attempt: batch.attempt,
             failure: const StorageFailure(StorageFailureKind.capacityExceeded),
-            jitter: _jitter,
           ),
         ),
       );
@@ -814,20 +809,26 @@ final class DurableSyncEngine {
       );
     }
     progress.failedInspections += 1;
-    final backoff = retryPolicy.delayFor(
-      attempt: envelope.attempt,
-      failure: failure,
-      jitter: _jitter,
-    );
     return _store.recordEnvelopeInspectionRetry(
       envelopeId: envelope.id,
       retryAt: _clock.now().add(
-        backoff < limits.minimumInspectionRetry
-            ? limits.minimumInspectionRetry
-            : backoff,
+        _retryDelay(attempt: envelope.attempt, failure: failure),
       ),
       countsAgainstBudget: !transient,
     );
+  }
+
+  // A zero draw (or a sub-second deadline rounded down by Drift) must not
+  // make the same batch immediately eligible in this pass.
+  Duration _retryDelay({required int attempt, required Failure failure}) {
+    final delay = retryPolicy.delayFor(
+      attempt: attempt,
+      failure: failure,
+      jitter: _jitter,
+    );
+    return delay < limits.minimumInspectionRetry
+        ? limits.minimumInspectionRetry
+        : delay;
   }
 
   Future<Result<void>> _quarantineEnvelope({

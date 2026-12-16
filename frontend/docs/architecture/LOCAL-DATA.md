@@ -572,3 +572,17 @@ authenticated listing supplies a creation date. The first listing refresh
 after upgrade ignores a version-1 ETag because older contact writes could
 erase rows that the tag covered. It stores a version-2 ETag with the full
 listing in one transaction.
+
+### Schema 32
+
+Three partial indexes support [ordered delivery](SYNC.md#outbox).
+`inbox_pending_session` orders pending envelopes by the public pairwise session
+ID and mailbox sequence. `outbox_session_start` finds unaccepted initial copies by
+recipient device and session ID. `outbox_verification_notice` finds notices by
+recipient device and attempt state. Creation and upgrades build them transactionally
+over existing rows. No ciphertext, retry time or held metadata is rewritten.
+
+The account store records terminal failure of an initial verification obligation
+under `contact.failed_initial_notice.v1.<peer>` in `local_preferences`. This flag
+can only stop a send. Acceptance of a later verification notice to that peer clears
+it in the outbox transaction. It carries no identity or verification evidence.

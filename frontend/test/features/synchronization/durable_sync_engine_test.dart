@@ -347,6 +347,38 @@ void main() {
       );
     });
 
+    test(
+      'a lost session race leaves the next peer eligible in this run',
+      () async {
+        await owe('application:aa', 'aa');
+        await database
+            .into(database.pendingSendPreparations)
+            .insert(
+              PendingSendPreparationsCompanion.insert(
+                operationId: 'application:bb',
+                eventId: 'bb',
+                localUserId: uuid(1),
+                localDeviceId: uuid(11),
+                peerUserId: uuid(3),
+              ),
+            );
+        final preparer = SelectivePreparer(
+          database,
+          refuse: 'application:aa',
+          failure: const CancellationFailure(
+            CancellationFailureKind.lifecycleInterrupted,
+          ),
+        );
+        await engineWith(preparer).synchronize();
+        final remaining = await database
+            .select(database.pendingSendPreparations)
+            .get();
+        expect(remaining, hasLength(1));
+        expect(remaining.single.operationId, 'application:aa');
+        expect(remaining.single.nextAttemptAt!.isAfter(clock.now()), isTrue);
+      },
+    );
+
     test('a transport that will not answer leaves the send owed', () async {
       await owe('application:bb', 'bb');
       final preparer = FailingPreparer(

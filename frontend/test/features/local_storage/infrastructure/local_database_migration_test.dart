@@ -268,6 +268,82 @@ void main() {
     },
   );
 
+  test('schema 32 indexes queued copies atomically without changing retries', () async {
+    final current = LocalDatabase(NativeDatabase(databaseFile));
+    await current.customSelect('SELECT 1').getSingle();
+    await current.close();
+    const indexes = [
+      'inbox_pending_session',
+      'outbox_session_start',
+      'outbox_verification_notice',
+    ];
+    final old = sqlite3.open(databaseFile.path);
+    for (final name in indexes) {
+      old.execute('DROP INDEX $name');
+    }
+    final bytes = Uint8List(4096)..setAll(0, [1, 1, 6, 0, 1, 7]);
+    old
+      ..execute(
+        "INSERT INTO inbox_envelopes (envelope_id,sequence,envelope_ciphertext,processing_state,next_attempt_at) VALUES ('e',1,?,0,123)",
+        [bytes],
+      )
+      ..execute(
+        "INSERT INTO outbox_operations (operation_id,event_id,recipient_device_id,batch_index,exact_recipient_ciphertext,attempt_state,next_attempt_at) VALUES ('verify-notice:n','n','device',0,?,2,456)",
+        [bytes],
+      )
+      ..execute('PRAGMA user_version = 31')
+      ..close();
+    final failed = LocalDatabase(
+      NativeDatabase(databaseFile),
+      migrationHooks: _FailAfterSchemaCreation(),
+    );
+    await expectLater(
+      failed.customSelect('SELECT 1').getSingle(),
+      throwsA(anything),
+    );
+    await failed.close();
+    final restored = sqlite3.open(databaseFile.path);
+    expect(restored.select('PRAGMA user_version').single['user_version'], 31);
+    for (final name in indexes) {
+      expect(
+        restored.select('SELECT 1 FROM sqlite_master WHERE name=?', [name]),
+        isEmpty,
+      );
+    }
+    restored.close();
+    final upgraded = LocalDatabase(NativeDatabase(databaseFile));
+    addTearDown(upgraded.close);
+    final inbox = await upgraded.select(upgraded.inboxEnvelopes).getSingle();
+    final outbox = await upgraded.select(upgraded.outboxOperations).getSingle();
+    expect(inbox.envelopeCiphertext, bytes);
+    expect(outbox.exactRecipientCiphertext, bytes);
+    expect(inbox.nextAttemptAt!.millisecondsSinceEpoch, 123000);
+    expect(outbox.nextAttemptAt!.millisecondsSinceEpoch, 456000);
+    expect(outbox.attemptState, 2);
+    for (final (name, query) in [
+      (
+        indexes[0],
+        "SELECT sequence FROM inbox_envelopes WHERE processing_state IN (0, 1) AND substr(envelope_ciphertext,7,16)=zeroblob(16) AND sequence<2",
+      ),
+      (
+        indexes[1],
+        "SELECT 1 FROM outbox_operations WHERE recipient_device_id='device' AND attempt_state<>3 AND ${PairwiseQueueSql.initial('exact_recipient_ciphertext')} AND substr(exact_recipient_ciphertext,7,16)=zeroblob(16)",
+      ),
+      (
+        indexes[2],
+        "SELECT 1 FROM outbox_operations WHERE recipient_device_id='device' AND attempt_state IN (0,1,2) AND ${PairwiseQueueSql.notice('operation_id')}",
+      ),
+    ]) {
+      final plan = await upgraded
+          .customSelect('EXPLAIN QUERY PLAN $query')
+          .get();
+      expect(
+        plan.map((r) => r.read<String>('detail')),
+        contains(contains(name)),
+      );
+    }
+  });
+
   test('version-five upgrade adds piece-fifteen local flags safely', () async {
     final current = LocalDatabase(NativeDatabase(databaseFile));
     await current.customSelect('SELECT 1').getSingle();
@@ -570,6 +646,9 @@ void main() {
         'application_events_sender_counter on application_events',
         'attachments_by_message on attachments',
         'outbox_operations_by_event on outbox_operations',
+        'inbox_pending_session on inbox_envelopes',
+        'outbox_session_start on outbox_operations',
+        'outbox_verification_notice on outbox_operations',
         // The held envelopes' partial indexes, which the schema-25 step adds
         // on the way up (ADR-093 D11).
         'inbox_envelopes_held_by_sender on inbox_envelopes',

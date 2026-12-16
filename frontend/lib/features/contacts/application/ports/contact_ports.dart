@@ -239,6 +239,7 @@ abstract interface class ContactLocalPort implements Port {
   Future<Result<bool>> replacePendingInitialVerificationNotice({
     required PendingInitialVerificationNotice expected,
     required PendingInitialVerificationNotice? replacement,
+    bool failed = false,
     String? satisfiedClaimSubjectUserId,
   });
 

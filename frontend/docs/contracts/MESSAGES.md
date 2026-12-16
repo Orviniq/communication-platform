@@ -269,6 +269,7 @@ Per [contacts and trust §§5.5–5.6](../../../docs/client/CLIENT_CONTACTS_AND_
 - **Dropped outside `MUTUAL`:** When a direct application event arrives while the conversation is not `MUTUAL` (`blocked`, `deviceProblem`, `keyChanged`, `unverified`, `peerSaysVerified`, `awaitingPeer`), the inspector commits the pairwise session transition and replay marker, commits no message/receipt/notification/unsupported row, and acknowledges the envelope immediately without spending retry budget.
 - **Allowlist outside `MUTUAL`:** Session establishment for a sender this device has verified, `CPCTV001` kind `3` verification notices, `CPCTV001` kind `4` protocol notices, and `session.repair` remain admitted (group payloads, voice-room payloads, device-log gossip, and own-device envelopes/snapshots are unchanged).
 - **Outbound send gate:** `PairwiseSendPreparationAdapter`, `PairwiseFanoutCoordinator`, `SendConversationEvents`, and queued outbox batches refuse direct-conversation events with `policyBlocked` unless the conversation is `MUTUAL`.
+- [Delivery order](../architecture/SYNC.md#outbox) keeps the first DM behind the owed verification notice and session establishment. A temporary inspection failure delays dependent envelopes before their first inspection. A completed non-mutual decision remains final under [§§5.6–5.7](../../../docs/client/CLIENT_CONTACTS_AND_TRUST.md#57-ordering-and-what-a-lag-can-cost).
 
 ## Blocking
 

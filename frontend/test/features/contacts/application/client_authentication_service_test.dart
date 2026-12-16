@@ -2370,6 +2370,7 @@ final class _Local implements ContactLocalPort {
   Future<Result<bool>> replacePendingInitialVerificationNotice({
     required PendingInitialVerificationNotice expected,
     required PendingInitialVerificationNotice? replacement,
+    bool failed = false,
     String? satisfiedClaimSubjectUserId,
   }) async {
     final peerId = expected.peerUserId;

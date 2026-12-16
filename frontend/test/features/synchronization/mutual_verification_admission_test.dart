@@ -53,6 +53,7 @@ import 'package:communication_platform/features/messaging/infrastructure/pairwis
 import 'package:communication_platform/features/networking/domain/session_tokens.dart';
 import 'package:communication_platform/features/networking/infrastructure/api/dio_rest_client.dart';
 import 'package:communication_platform/features/notifications/domain/message_alert_model.dart';
+import 'package:communication_platform/features/notifications/infrastructure/drift_message_alert_store.dart';
 import 'package:communication_platform/features/pairwise/application/pairwise_fanout_coordinator.dart';
 import 'package:communication_platform/features/pairwise/application/ports/pairwise_orchestration_ports.dart';
 import 'package:communication_platform/features/pairwise/domain/pairwise_model.dart';
@@ -92,6 +93,7 @@ import '../../support/application_event_harness.dart';
 import '../../support/device_projection_fixtures.dart';
 import '../../support/local_send_harness.dart';
 import '../../support/volatile_pairwise_harness.dart';
+import 'durable_sync_engine_test.dart' show MaximumJitter;
 import 'sync_lifecycle_supervisor_test.dart' as lifecycle;
 
 void main() {
@@ -895,6 +897,144 @@ void main() {
       );
     }
 
+    Future<void> reopenInbox() async {
+      final temp = await Directory.systemTemp.createTemp('inbox-restart');
+      restartDirectory = temp;
+      final file = File('${temp.path}/protected.sqlite');
+      await device.database.customStatement('VACUUM INTO ?', [file.path]);
+      await device.close();
+      device = await VolatileDevice.open(
+        userId: localUserId,
+        deviceId: localDeviceId,
+        existingDatabase: LocalDatabase(NativeDatabase(file)),
+      );
+      contacts = DriftContactRepository(
+        device.database,
+        crypto: const _IdentityCrypto(),
+        clock: clock.now,
+      );
+      sync = DriftSyncStore(
+        device.database,
+        identityCrypto: const _IdentityCrypto(),
+        clock: clock,
+      );
+      configureAuthentication();
+      configureInbox(senders);
+    }
+
+    test(
+      'deferred first DM survives duplicate pages, another session, restart and a lost ack',
+      () async {
+        await seedMutual();
+        senders.unavailable = true;
+        String id(int i) => protocolUuidString(sequentialId(i));
+        final session = _fill(0x5a, 16);
+        final other = _fill(0x69, 16);
+        await device.holdSession(
+          peerUserId: peerUserId,
+          peerDeviceId: secondPeerDeviceId,
+          sessionId: other,
+        );
+        final first = SyncEnvelope(
+          id: id(1),
+          sequence: 1,
+          exactCiphertext: initialFromPeer(await encodeDmMessage(1)),
+        );
+        Future<SyncEnvelope> regular(int i, {bool independent = false}) async =>
+            SyncEnvelope(
+              id: id(i),
+              sequence: i,
+              exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+                sessionId: independent ? other : session,
+                messageNumber: independent ? 0 : i - 1,
+                recipientDeviceId: localDeviceId,
+                inner: await encodeDmMessage(
+                  i,
+                  senderDevice: independent ? secondPeerDeviceId : peerDeviceId,
+                ),
+              ),
+            );
+        final second = await regular(2);
+        final third = await regular(3);
+        syncRemote.drainQueue.addAll([
+          first,
+          second,
+          third,
+          await regular(4, independent: true),
+        ]);
+        await engine.synchronize();
+        expect(syncRemote.acked, [id(4)]);
+        syncRemote.drainQueue.addAll([first, second, third, await regular(5)]);
+        await engine.synchronize();
+        expect(syncRemote.acked, [id(4)]);
+        await reopenInbox();
+        final db = device.database;
+        final pending = (await db.select(db.inboxEnvelopes).get()).where(
+          (r) => r.sequence != 4,
+        );
+        expect(pending, hasLength(4));
+        expect(
+          pending.every(
+            (r) =>
+                r.inspectionFailures == 0 &&
+                r.heldAt == null &&
+                !r.readyToAcknowledge,
+          ),
+          isTrue,
+        );
+        expect(await db.select(db.quarantineRecords).get(), isEmpty);
+        expect(await db.select(db.messages).get(), hasLength(1));
+        expect(await device.sessionWith(peerDeviceId), isNull);
+        senders.unavailable = false;
+        syncRemote.loseAck = true;
+        clock.current = clock.current.add(const Duration(seconds: 2));
+        await engine.synchronize();
+        final expected = [
+          for (var i = 1; i <= 5; i++) protocolBytesToHex(sequentialId(i)),
+        ];
+        final alerts = DriftMessageAlertStore(db);
+        final work =
+            (await alerts.readPending(limit: 10)
+                    as Success<List<PendingMessageAlert>>)
+                .value;
+        expect(work.map((r) => r.messageId), unorderedEquals(expected));
+        expect(work.every((r) => !r.alerted), isTrue);
+        await alerts.markAlerted(expected);
+        syncRemote.loseAck = false;
+        syncRemote.drainQueue.addAll([first, second, third]);
+        clock.current = clock.current.add(const Duration(seconds: 2));
+        await engine.synchronize();
+        expect(syncRemote.acked, [id(4), id(1), id(2), id(3), id(5)]);
+        expect(
+          (await db.select(db.messages).get()).map((r) => r.messageId),
+          unorderedEquals(expected),
+        );
+        expect((await db.select(db.conversations).getSingle()).unreadCount, 5);
+        expect(
+          (await db.select(db.pendingApplicationReceipts).get()).map(
+            (r) => r.messageId,
+          ),
+          unorderedEquals(expected),
+        );
+        expect(
+          (await alerts.readPending(limit: 10)
+                  as Success<List<PendingMessageAlert>>)
+              .value
+              .every((r) => r.alerted),
+          isTrue,
+        );
+        expect((await device.sessionWith(peerDeviceId))!.stateVersion, 4);
+        expect(await db.select(db.pairwiseReplayMarkers).get(), hasLength(5));
+        expect(await db.select(db.pairwiseConsumedPrekeys).get(), hasLength(1));
+        expect(await db.select(db.inboxEnvelopes).get(), isEmpty);
+        expect(
+          (await db.select(db.syncCheckpoints).getSingle())
+              .highestContiguousAckedSequence,
+          5,
+        );
+      },
+    );
+
     for (final initial in [true, false]) {
       for (final fault in ['identity', 'verification']) {
         test(
@@ -1497,6 +1637,63 @@ void main() {
         }
       });
     }
+
+    test(
+      'a temporary notice verification failure cannot lose the following DM on an established session',
+      () async {
+        await seedVerifiedPeer();
+        final session = _fill(0x58, 16);
+        await device.holdSession(
+          peerUserId: peerUserId,
+          peerDeviceId: peerDeviceId,
+          sessionId: session,
+        );
+        var unavailable = true;
+        contacts = DriftContactRepository(
+          device.database,
+          crypto: _IdentityCrypto(
+            unavailable: () {
+              final failed = unavailable;
+              unavailable = false;
+              return failed;
+            },
+          ),
+          clock: clock.now,
+        );
+        configureInbox(senders);
+        final notice = await encodeKind3Notice(
+          signerId: peerUserId,
+          signerSigning: peerSigning,
+          subjectId: localUserId,
+          subjectMaster: ownMaster,
+          replyRequested: false,
+        );
+        final dm = await encodeDmMessage(2);
+        for (final (n, bytes) in [notice, dm].indexed) {
+          syncRemote.drainQueue.add(
+            SyncEnvelope(
+              id: protocolUuidString(sequentialId(n + 1)),
+              sequence: n + 1,
+              exactCiphertext: FakeRatchetCrypto.regularEnvelope(
+                sessionId: session,
+                messageNumber: n,
+                recipientDeviceId: localDeviceId,
+                inner: bytes,
+              ),
+            ),
+          );
+        }
+        await engine.synchronize();
+        expect(syncRemote.acked, isEmpty);
+        unavailable = false;
+        clock.current = clock.current.add(const Duration(seconds: 2));
+        await engine.synchronize();
+        expect(syncRemote.acked, hasLength(2));
+        final db = device.database;
+        expect(await db.select(db.messages).get(), hasLength(1));
+        expect(await db.select(db.pairwiseReplayMarkers).get(), hasLength(2));
+      },
+    );
 
     test('a regular notice with an invalid signature stays terminal', () async {
       await seedVerifiedPeer();
@@ -2209,6 +2406,553 @@ void main() {
         );
       },
     );
+
+    void singleDevicePeers() {
+      remote.devicesByUser[localUserId]!.removeLast();
+      remote.devicesByUser[peerUserId]!.removeLast();
+    }
+
+    Future<void> queueDm(
+      VolatileDevice from,
+      PairwiseFanoutCoordinator coordinator,
+      int i,
+    ) async {
+      final to = from.userId == localUserId ? peerUserId : localUserId;
+      final id = sequentialId(i);
+      final hex = protocolBytesToHex(id);
+      final event = applicationCommit(
+        eventId: id,
+        conversationId: peerDirectConvBytes,
+        kind: ApplicationEventKind.messageCreate,
+        senderUser: from.userId,
+        senderDevice: from.deviceId,
+        counter: i,
+        createdMs: 1000 + i,
+        body: MessageCreateBody(messageId: id, text: 'hello $i'),
+        currentUser: from.userId,
+        currentDevice: from.deviceId,
+        conversationKind: ConversationKind.direct,
+        peer: to,
+        localOrigin: true,
+      );
+      expect(
+        await coordinator.commitLocalEcho(
+          operationId: 'application:$hex',
+          eventId: hex,
+          currentUserId: from.userId,
+          currentDeviceId: from.deviceId,
+          peerUserId: to,
+          openedOpaquePayload:
+              (await protocol.encode(event.event) as Success<Uint8List>).value,
+          applicationEvent: event,
+        ),
+        isA<Success<void>>(),
+      );
+    }
+
+    DurableSyncEngine senderEngine() => DurableSyncEngine(
+      store: sync,
+      remote: syncRemote,
+      inspector: inspector,
+      staleDeviceRefresh: const _NoopStaleRefresh(),
+      clock: clock,
+      jitter: const MaximumJitter(),
+      heldSenderTrust: ContactHeldSenderTrust(contacts),
+      postInboxCommitWork: _PostWork(authService, sync),
+      sendPreparation: PairwiseSendPreparationAdapter(fanout),
+    );
+
+    test(
+      'a competing initial during claim wins without a second outgoing chain',
+      () async {
+        singleDevicePeers();
+        await seedMutual();
+        await queueDm(device, fanout, 31);
+        final winner = _fill(6, 16);
+        remote.beforeClaim = () async {
+          remote.beforeClaim = null;
+          await device.holdSession(
+            peerUserId: peerUserId,
+            peerDeviceId: peerDeviceId,
+            sessionId: winner,
+          );
+        };
+        final worker = senderEngine();
+        await worker.synchronize();
+        expect(syncRemote.sentBatches, isEmpty);
+        expect((await device.sessionWith(peerDeviceId))!.sessionId, winner);
+        clock.current = clock.current.add(const Duration(seconds: 2));
+        await worker.synchronize();
+        expect(syncRemote.sentBatches, hasLength(1));
+        expect((await device.sessionWith(peerDeviceId))!.stateVersion, 2);
+      },
+    );
+
+    test(
+      'an outbound ratchet race rolls back and retries the owed DM',
+      () async {
+        singleDevicePeers();
+        await seedMutual();
+        await device.holdSession(
+          peerUserId: peerUserId,
+          peerDeviceId: peerDeviceId,
+          sessionId: _fill(5, 16),
+        );
+        await queueDm(device, fanout, 30);
+        crypto.beforeEncrypt = () async {
+          crypto.beforeEncrypt = null;
+          await advanceSender(durable: false);
+        };
+        final worker = senderEngine();
+        await worker.synchronize();
+        expect(syncRemote.sentBatches, isEmpty);
+        final db = device.database;
+        expect(
+          (await db.select(db.pendingSendPreparations).getSingle()).state,
+          0,
+        );
+        clock.current = clock.current.add(const Duration(seconds: 2));
+        await worker.synchronize();
+        expect(syncRemote.sentBatches, hasLength(1));
+        expect((await device.sessionWith(peerDeviceId))!.stateVersion, 3);
+        expect(await db.select(db.messages).get(), hasLength(1));
+      },
+    );
+
+    test(
+      'a notice owed during claim prevents committing a DM initial',
+      () async {
+        singleDevicePeers();
+        await seedMutual();
+        await queueDm(device, fanout, 40);
+        remote.beforeClaim = () async {
+          remote.beforeClaim = null;
+          final trust =
+              (await contacts.readTrust(peerUserId)
+                      as Success<ContactTrustRecord?>)
+                  .value!;
+          expect(
+            await contacts.writeVerifiedTrustWithInitialNotice(trust: trust),
+            isA<Success<PendingInitialVerificationNotice?>>(),
+          );
+        };
+        await senderEngine().synchronize();
+        final db = device.database;
+        expect(
+          (await db.select(db.pendingSendPreparations).getSingle()).state,
+          0,
+        );
+        expect(
+          (await db.select(db.outboxOperations).getSingle()).operationId,
+          startsWith('verify-notice:'),
+        );
+      },
+    );
+
+    test(
+      'a manual notice queued after an established mutual DM cannot deadlock its initial',
+      () async {
+        singleDevicePeers();
+        await seedMutual();
+        await queueDm(device, fanout, 41);
+        final owed =
+            (await sync.beginNextSendPreparation(now: clock.now())
+                    as Success<PendingSendPreparation?>)
+                .value!;
+        expect(
+          await PairwiseSendPreparationAdapter(fanout).prepare(owed),
+          isA<Success<void>>(),
+        );
+        expect(
+          await authService.sendManualVerificationNotice(peerUserId),
+          isA<Success<void>>(),
+        );
+        await senderEngine().synchronize();
+        expect(syncRemote.sentBatches.map((b) => b.operationId), [
+          startsWith('application:'),
+          startsWith('manual-notice:'),
+        ]);
+      },
+    );
+
+    test(
+      'a terminal initial notice preparation fails the waiting DM',
+      () async {
+        singleDevicePeers();
+        await seedMutual();
+        remote.batchedPeerStateFailure = const TransportFailure(
+          TransportFailureKind.offline,
+        );
+        await authService.confirmOutOfBand(
+          userId: peerUserId,
+          exactMasterPublic: peerMaster,
+        );
+        await queueDm(device, fanout, 38);
+        remote.batchedPeerStateFailure = const ValidationFailure(
+          ValidationFailureKind.invalidInput,
+        );
+        clock.current = clock.current.add(const Duration(seconds: 2));
+        await engine.synchronize();
+        remote.batchedPeerStateFailure = null;
+        await senderEngine().synchronize();
+        final db = device.database;
+        expect(syncRemote.sentBatches, isEmpty);
+        expect(
+          (await db.select(db.messages).getSingle()).status,
+          MessageTransportState.permanentlyFailed.index,
+        );
+        expect((await sync.watchProjection().first).outboxDepth, 0);
+        expect(await device.sessionWith(peerDeviceId), isNull);
+        expect(
+          await authService.sendManualVerificationNotice(peerUserId),
+          isA<Success<void>>(),
+        );
+        await senderEngine().synchronize();
+        expect(
+          syncRemote.sentBatches.single.operationId,
+          startsWith('manual-notice:'),
+        );
+        expect(
+          (await db.select(db.messages).getSingle()).status,
+          MessageTransportState.permanentlyFailed.index,
+        );
+        final operation =
+            (await db.select(db.pendingSendPreparations).getSingle())
+                .operationId;
+        expect(
+          (await fanout.retryFailedSend(operation) as Success<bool>).value,
+          isTrue,
+        );
+        await senderEngine().synchronize();
+        expect(syncRemote.sentBatches.last.operationId, operation);
+        expect(
+          (await db.select(db.messages).getSingle()).status,
+          MessageTransportState.relayAccepted.index,
+        );
+      },
+    );
+
+    for (final sealed in [false, true]) {
+      test(
+        'blocking cancels a waiting ${sealed ? "outbox target" : "preparation"} even before its deadline',
+        () async {
+          singleDevicePeers();
+          await seedMutual();
+          await device.holdSession(
+            peerUserId: peerUserId,
+            peerDeviceId: peerDeviceId,
+            sessionId: _fill(5, 16),
+          );
+          await queueDm(device, fanout, 42);
+          final owed =
+              (await sync.beginNextSendPreparation(now: clock.now())
+                      as Success<PendingSendPreparation?>)
+                  .value!;
+          final later = clock.now().add(const Duration(hours: 1));
+          if (sealed) {
+            expect(
+              await PairwiseSendPreparationAdapter(fanout).prepare(owed),
+              isA<Success<void>>(),
+            );
+            final batch =
+                (await sync.beginNextOutboxBatch(now: clock.now())
+                        as Success<OutboxBatch?>)
+                    .value!;
+            await sync.recordOutboxRetry(batch: batch, retryAt: later);
+          } else {
+            await sync.recordSendPreparationRetry(
+              preparation: owed,
+              retryAt: later,
+            );
+          }
+          await authService.confirmOutOfBand(
+            userId: peerUserId,
+            exactMasterPublic: peerMaster,
+          );
+          await contacts.setLocalBlock(
+            userId: peerUserId,
+            blocked: true,
+            localDeviceId: localDeviceId,
+            ownUserId: localUserId,
+          );
+          await senderEngine().synchronize();
+          expect(syncRemote.sentBatches, isEmpty);
+          expect((await sync.watchProjection().first).outboxDepth, 0);
+          final db = device.database;
+          expect(
+            (await db.select(db.messages).getSingle()).status,
+            MessageTransportState.permanentlyFailed.index,
+          );
+        },
+      );
+    }
+
+    for (final blocked in [true, false]) {
+      test(
+        'a queued notice cannot release a DM after ${blocked ? "blocking" : "permanent refusal"}',
+        () async {
+          singleDevicePeers();
+          await seedMutual();
+          await device.holdSession(
+            peerUserId: peerUserId,
+            peerDeviceId: peerDeviceId,
+            sessionId: _fill(5, 16),
+          );
+          await authService.confirmOutOfBand(
+            userId: peerUserId,
+            exactMasterPublic: peerMaster,
+          );
+          final db = device.database;
+          expect(await db.select(db.outboxOperations).get(), hasLength(1));
+          await queueDm(device, fanout, 37);
+          if (blocked) {
+            await contacts.setLocalBlock(
+              userId: peerUserId,
+              blocked: true,
+              localDeviceId: localDeviceId,
+              ownUserId: localUserId,
+            );
+          } else {
+            final notice =
+                (await sync.beginNextOutboxBatch(now: clock.now())
+                        as Success<OutboxBatch?>)
+                    .value!;
+            await sync.recordOutboxPermanentFailure(
+              batch: notice,
+              now: clock.now(),
+            );
+          }
+          await senderEngine().synchronize();
+          expect(syncRemote.sentBatches, isEmpty);
+          expect((await sync.watchProjection().first).outboxDepth, 0);
+          expect(
+            (await db.select(db.messages).getSingle()).status,
+            MessageTransportState.permanentlyFailed.index,
+          );
+          if (blocked) {
+            await contacts.setLocalBlock(
+              userId: peerUserId,
+              blocked: false,
+              localDeviceId: localDeviceId,
+              ownUserId: localUserId,
+            );
+            final op = (await db.select(db.pendingSendPreparations).getSingle())
+                .operationId;
+            expect(
+              (await fanout.retryFailedSend(op) as Success<bool>).value,
+              isTrue,
+            );
+            await senderEngine().synchronize();
+            expect(
+              syncRemote.sentBatches,
+              isEmpty,
+              reason: 'Unblocking does not deliver the cancelled notice.',
+            );
+            expect(
+              await authService.sendManualVerificationNotice(peerUserId),
+              isA<Success<void>>(),
+            );
+            await senderEngine().synchronize();
+            expect(
+              syncRemote.sentBatches.single.operationId,
+              startsWith('manual-notice:'),
+            );
+            expect(
+              (await fanout.retryFailedSend(op) as Success<bool>).value,
+              isTrue,
+            );
+            await senderEngine().synchronize();
+            expect(syncRemote.sentBatches.last.operationId, op);
+          }
+        },
+      );
+    }
+
+    for (final localFirst in [true, false]) {
+      test(
+        'both first DMs follow the delayed notice, local verifies first=$localFirst',
+        () async {
+          singleDevicePeers();
+          final other = await VolatileDevice.open(
+            userId: peerUserId,
+            deviceId: peerDeviceId,
+          );
+          addTearDown(other.close);
+          await _seedIdentity(
+            other.database,
+            master: peerMaster,
+            signing: peerSigning,
+            userId: peerUserId,
+            deviceId: peerDeviceId,
+          );
+          final otherContacts = DriftContactRepository(
+            other.database,
+            crypto: const _IdentityCrypto(),
+            clock: clock.now,
+          );
+          late PairwiseFanoutCoordinator otherFanout;
+          final otherAuth = ClientAuthenticationService(
+            remote: remote,
+            local: otherContacts,
+            crypto: const _IdentityCrypto(),
+            clock: clock,
+            controlCrypto: controlCrypto,
+            applicationProtocol: protocol,
+            noticeDispatch: PairwiseVerificationNoticeDispatcher(
+              coordinator: () async => otherFanout,
+              local: otherContacts,
+            ),
+          );
+          final otherResolver = ContactPairwiseLiveDeviceResolverAdapter(
+            delegate: otherAuth,
+            currentUserId: peerUserId,
+          );
+          otherFanout = PairwiseFanoutCoordinator(
+            store: other.store,
+            liveDevices: otherResolver,
+            claims: ContactSelectivePairwiseClaimAdapter(
+              delegate: otherAuth,
+              currentUserId: peerUserId,
+            ),
+            crypto: NativePairwiseOutboundPreparation(crypto),
+            clock: clock,
+            isDirectMutual: (id) async =>
+                await otherContacts.readDirectConversationTrustState(id) ==
+                DirectConversationTrustState.mutual,
+          );
+          final otherStore = DriftSyncStore(
+            other.database,
+            identityCrypto: const _IdentityCrypto(),
+            clock: clock,
+          );
+          final otherRemote = _InboxRemote();
+          final otherEngine = DurableSyncEngine(
+            store: otherStore,
+            remote: otherRemote,
+            inspector: buildInspector(
+              target: other,
+              repository: otherContacts,
+              syncStore: otherStore,
+              liveDevices: otherResolver,
+              authentication: otherAuth,
+            ),
+            staleDeviceRefresh: const _NoopStaleRefresh(),
+            clock: clock,
+            jitter: const MaximumJitter(),
+            heldSenderTrust: ContactHeldSenderTrust(otherContacts),
+            postInboxCommitWork: _PostWork(otherAuth, otherStore),
+            sendPreparation: PairwiseSendPreparationAdapter(otherFanout),
+          );
+          configureInbox(
+            ContactPairwiseLiveDeviceResolverAdapter(
+              delegate: authService,
+              currentUserId: localUserId,
+            ),
+          );
+          final localEngine = senderEngine();
+          final first = localFirst ? device : other;
+          final second = localFirst ? other : device;
+          final firstEngine = localFirst ? localEngine : otherEngine;
+          final secondEngine = localFirst ? otherEngine : localEngine;
+          final firstWire = localFirst ? syncRemote : otherRemote;
+          final secondWire = localFirst ? otherRemote : syncRemote;
+          final firstAuth = localFirst ? authService : otherAuth;
+          final secondAuth = localFirst ? otherAuth : authService;
+          final secondRepo = localFirst ? otherContacts : contacts;
+          Future<void> verify(
+            ClientAuthenticationService auth,
+            VolatileDevice target,
+          ) async {
+            expect(
+              await auth.confirmOutOfBand(
+                userId: target.userId,
+                exactMasterPublic: target == device ? ownMaster : peerMaster,
+              ),
+              isA<Success<ContactTrustRecord>>(),
+            );
+          }
+
+          SyncEnvelope deliver(OutboxBatch batch, int n) => SyncEnvelope(
+            id: protocolUuidString(sequentialId(n)),
+            sequence: n,
+            exactCiphertext: batch.targets.single.exactCiphertext,
+          );
+          await verify(firstAuth, second);
+          await firstEngine.synchronize();
+          secondWire.drainQueue.add(deliver(firstWire.sentBatches.single, 1));
+          await secondEngine.synchronize();
+          expect(
+            await secondRepo.readDirectConversationTrustState(first.userId),
+            DirectConversationTrustState.peerSaysVerified,
+          );
+          remote.batchedPeerStateFailure = const TransportFailure(
+            TransportFailureKind.offline,
+          );
+          await verify(secondAuth, first);
+          final owed = (await secondRepo.readPendingInitialVerificationNotice(
+            first.userId,
+          ))!;
+          remote.batchedPeerStateFailure = null;
+          await queueDm(second, localFirst ? otherFanout : fanout, 34);
+          await secondEngine.synchronize();
+          expect(secondWire.sentBatches, isEmpty);
+          expect(
+            await second.database
+                .select(second.database.pendingSendPreparations)
+                .get(),
+            hasLength(1),
+          );
+          clock.current = owed.nextAttemptAt!;
+          secondWire.loseSend = true;
+          await secondEngine.synchronize();
+          final notice = secondWire.sentBatches.single;
+          expect(notice.operationId, owed.operationId);
+          secondWire.loseSend = false;
+          await secondEngine.synchronize();
+          expect(secondWire.sentBatches, hasLength(1));
+          clock.current = clock.current.add(const Duration(seconds: 2));
+          await secondEngine.synchronize();
+          expect(secondWire.sentBatches.map((b) => b.operationId), [
+            owed.operationId,
+            owed.operationId,
+            startsWith('application:'),
+          ]);
+          expect(
+            secondWire.sentBatches[1].targets.single.exactCiphertext,
+            notice.targets.single.exactCiphertext,
+          );
+          firstWire.drainQueue.addAll([
+            deliver(notice, 1),
+            deliver(secondWire.sentBatches.last, 2),
+          ]);
+          await firstEngine.synchronize();
+          expect(
+            (await first.database
+                    .select(first.database.conversations)
+                    .getSingle())
+                .unreadCount,
+            1,
+          );
+          await queueDm(first, localFirst ? fanout : otherFanout, 35);
+          await firstEngine.synchronize();
+          secondWire.drainQueue.add(deliver(firstWire.sentBatches.last, 2));
+          await secondEngine.synchronize();
+          for (final db in [first.database, second.database]) {
+            expect(
+              (await db.select(db.messages).get()).map((r) => r.messageId),
+              unorderedEquals([
+                for (final i in [34, 35]) protocolBytesToHex(sequentialId(i)),
+              ]),
+            );
+            expect(
+              (await db.select(db.conversations).getSingle()).unreadCount,
+              1,
+            );
+            expect(await db.select(db.quarantineRecords).get(), isEmpty);
+          }
+        },
+      );
+    }
 
     test(
       'a warm coordinator queues the initial notice and a peer-only manual resend',
@@ -3032,9 +3776,9 @@ Future<void> _seedIdentity(
     ..addByte(0)
     ..add(protocolUuidBytes(userId))
     ..add(master)
-    ..add(_fill(0xa3, 32))
+    ..add(_fill(userId == peerUserId ? 0x21 : 0xa3, 32))
     ..add(signing)
-    ..add(_fill(0xa4, 64))
+    ..add(_fill(userId == peerUserId ? 0x22 : 0xa4, 64))
     ..add([0, 0, 0, 0, 0, 0])
     ..add(_fill(0xa5, 96));
   await db
@@ -3117,6 +3861,8 @@ final class _PostWork implements PostInboxCommitWorkPort {
 }
 
 final class _InboxRemote implements SyncRemotePort {
+  bool loseSend = false;
+  bool loseAck = false;
   Future<void> Function()? beforeAck;
   final drainQueue = <SyncEnvelope>[];
   final acked = <String>[];
@@ -3139,6 +3885,11 @@ final class _InboxRemote implements SyncRemotePort {
   @override
   Future<Result<int>> acknowledge(List<String> envelopeIds) async {
     await beforeAck?.call();
+    if (loseAck) {
+      return const Result.failure(
+        TransportFailure(TransportFailureKind.timeout),
+      );
+    }
     acked.addAll(envelopeIds);
     return Result.success(envelopeIds.length);
   }
@@ -3146,6 +3897,11 @@ final class _InboxRemote implements SyncRemotePort {
   @override
   Future<Result<OutboxAcceptance>> send(OutboxBatch batch) async {
     sentBatches.add(batch);
+    if (loseSend) {
+      return const Result.failure(
+        TransportFailure(TransportFailureKind.timeout),
+      );
+    }
     return Result.success(
       OutboxAcceptance(
         accepted: batch.targets.length,
@@ -3535,11 +4291,17 @@ final class _InboundResolver implements PairwiseLiveDeviceResolverPort {
   final Uint8List peerMaster;
   final Uint8List peerSigning;
   final verifiedUsers = <String>{};
+  bool unavailable = false;
 
   @override
   Future<Result<InboundSenderResolution>> resolveInboundSender(
     String userId,
   ) async {
+    if (unavailable) {
+      return const Result.failure(
+        StorageFailure(StorageFailureKind.unavailable),
+      );
+    }
     final normalized = userId.toLowerCase();
     if (normalized == localUserId.toLowerCase() ||
         verifiedUsers.contains(normalized)) {
@@ -3593,6 +4355,7 @@ final class _InboundResolver implements PairwiseLiveDeviceResolverPort {
 }
 
 final class _InitiatingFakeCrypto implements PairwiseSessionCryptoPort {
+  Future<void> Function()? beforeEncrypt;
   final FakeRatchetCrypto _delegate = FakeRatchetCrypto();
   var _nextSessionByte = 0x90;
 
@@ -3618,11 +4381,12 @@ final class _InitiatingFakeCrypto implements PairwiseSessionCryptoPort {
   }) async {
     final sessionId = _fill(_nextSessionByte++, 16);
     final recipientId = protocolUuidString(recipientDeviceId);
+    final own = protocolUuidString(senderDeviceId) == localDeviceId;
     final envelope = FakeRatchetCrypto.initialEnvelope(
       sessionId: sessionId,
-      senderUserId: localUserId,
+      senderUserId: own ? localUserId : peerUserId,
       senderDeviceId: protocolUuidString(senderDeviceId),
-      senderIdentityPublic: _fill(0x15, 64),
+      senderIdentityPublic: _fill(own ? 0x15 : 0x25, 64),
       recipientDeviceId: recipientId,
       inner: innerPayload,
     );
@@ -3712,14 +4476,17 @@ final class _InitiatingFakeCrypto implements PairwiseSessionCryptoPort {
     required PairwiseSessionState session,
     required Uint8List innerPayload,
     required int otherSessionsSkippedKeys,
-  }) => _delegate.encrypt(
-    deviceState: deviceState,
-    unixDay: unixDay,
-    recipientDeviceId: recipientDeviceId,
-    session: session,
-    innerPayload: innerPayload,
-    otherSessionsSkippedKeys: otherSessionsSkippedKeys,
-  );
+  }) async {
+    await beforeEncrypt?.call();
+    return _delegate.encrypt(
+      deviceState: deviceState,
+      unixDay: unixDay,
+      recipientDeviceId: recipientDeviceId,
+      session: session,
+      innerPayload: innerPayload,
+      otherSessionsSkippedKeys: otherSessionsSkippedKeys,
+    );
+  }
 
   @override
   Future<Result<PairwiseRatchetDecryptResult>> decrypt({
