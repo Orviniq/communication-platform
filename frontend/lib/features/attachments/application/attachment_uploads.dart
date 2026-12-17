@@ -234,6 +234,26 @@ final class AttachmentUploads {
     return Result.success(job);
   }
 
+  /// Runs only after the durable deletion commits. An already running echo
+  /// checks the same version in its transaction before installing a message.
+  Future<void> cancelConversation(String id, int version) async {
+    final drops = <Future<void>>[];
+    for (final job in List.of(_jobs)) {
+      if (job.conversationId != id ||
+          job.target.savedMessages ||
+          job.target.deleteVersion >= version) {
+        continue;
+      }
+      final signal = _signals[job.id];
+      if (signal != null) {
+        signal.cancel();
+      } else {
+        drops.add(_drop(job.id));
+      }
+    }
+    await Future.wait(drops);
+  }
+
   /// Stops job [id]: at once when it waits or failed, and at its next check
   /// when it runs. Its copy is deleted. A job that is committing its message
   /// is past the point a cancel can undo, and runs on.
@@ -340,6 +360,7 @@ final class AttachmentUploads {
         _fail(id, AttachmentUploadFailureKind.failed);
       }
     } finally {
+      if (signal.isCancelled && !_closed) await _drop(id);
       _signals.remove(id);
     }
   }
@@ -360,7 +381,7 @@ final class AttachmentUploads {
           current.copyWith(state: AttachmentUploadState.sending, progress: 1),
     );
     final sender = await messages();
-    if (_closed) {
+    if (await _stopped(id, signal)) {
       return;
     }
     final sent = await sender.send(
@@ -369,6 +390,11 @@ final class AttachmentUploads {
       caption: job.caption,
       imageMessage: descriptor.isInlineImage,
     );
+    if (await _stopped(id, signal)) return;
+    if (sent case FailureResult(failure: CancellationFailure())) {
+      await _drop(id);
+      return;
+    }
     if (sent case FailureResult()) {
       if (!_closed) {
         _fail(id, AttachmentUploadFailureKind.failed);

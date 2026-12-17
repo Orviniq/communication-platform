@@ -180,6 +180,21 @@ final attachmentTransferServiceProvider =
       );
     });
 
+/// One cancellation signal per protected storage generation.
+final directDeletionsProvider = Provider((ref) {
+  ref.watch(storageGenerationProvider);
+  final deletions = StreamController<({String id, int version})>.broadcast(
+    sync: true,
+  );
+  ref.onDispose(deletions.close);
+  return (
+    events: deletions.stream,
+    publish: (String id, int version) {
+      if (!deletions.isClosed) deletions.add((id: id, version: version));
+    },
+  );
+});
+
 /// The uploads of one session (ADR-089 D5).
 ///
 /// One queue for each [MessagingScope], kept for the life of the process so
@@ -187,6 +202,7 @@ final attachmentTransferServiceProvider =
 /// closes it: every job is cancelled and every copy deleted.
 final attachmentUploadsProvider =
     Provider.family<AttachmentUploads, MessagingScope>((ref, scope) {
+      final deletions = ref.watch(directDeletionsProvider);
       final runtime = ref.watch(localStorageRuntimeProvider);
       final generation = ref.watch(storageGenerationProvider);
       Future<T> requireSession<T>(Future<T> Function() action) async {
@@ -231,6 +247,10 @@ final attachmentUploadsProvider =
           );
         }),
       );
+      final subscription = deletions.events.listen((event) {
+        unawaited(uploads.cancelConversation(event.id, event.version));
+      });
+      ref.onDispose(subscription.cancel);
       final teardownParticipant = StorageTeardownCallback(
         (_) => uploads.close(),
       );
@@ -350,7 +370,10 @@ final class _ConversationAttachmentMessages implements AttachmentMessagePort {
       currentUserId: scope.userId,
       currentDeviceId: scope.deviceId,
       target: switch (target.peerUserId) {
-        final peer? => DirectConversationTarget(peer),
+        final peer? => DirectConversationTarget(
+          peer,
+          deleteVersion: target.deleteVersion,
+        ),
         null => const SavedConversationTarget(),
       },
       attachments: [descriptor],

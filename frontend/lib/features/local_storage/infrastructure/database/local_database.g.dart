@@ -11176,6 +11176,30 @@ class $ConversationsTable extends Conversations
     type: DriftSqlType.int,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _historyVersionMeta = const VerificationMeta(
+    'historyVersion',
+  );
+  @override
+  late final GeneratedColumn<int> historyVersion = GeneratedColumn<int>(
+    'history_version',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _deleteVersionMeta = const VerificationMeta(
+    'deleteVersion',
+  );
+  @override
+  late final GeneratedColumn<int> deleteVersion = GeneratedColumn<int>(
+    'delete_version',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
   static const VerificationMeta _tombstonedMeta = const VerificationMeta(
     'tombstoned',
   );
@@ -11279,6 +11303,8 @@ class $ConversationsTable extends Conversations
     kind,
     listProjectionCiphertext,
     sortKey,
+    historyVersion,
+    deleteVersion,
     tombstoned,
     pinned,
     peerUserId,
@@ -11337,6 +11363,24 @@ class $ConversationsTable extends Conversations
       );
     } else if (isInserting) {
       context.missing(_sortKeyMeta);
+    }
+    if (data.containsKey('history_version')) {
+      context.handle(
+        _historyVersionMeta,
+        historyVersion.isAcceptableOrUnknown(
+          data['history_version']!,
+          _historyVersionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('delete_version')) {
+      context.handle(
+        _deleteVersionMeta,
+        deleteVersion.isAcceptableOrUnknown(
+          data['delete_version']!,
+          _deleteVersionMeta,
+        ),
+      );
     }
     if (data.containsKey('tombstoned')) {
       context.handle(
@@ -11426,6 +11470,14 @@ class $ConversationsTable extends Conversations
         DriftSqlType.int,
         data['${effectivePrefix}sort_key'],
       )!,
+      historyVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}history_version'],
+      )!,
+      deleteVersion: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}delete_version'],
+      )!,
       tombstoned: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}tombstoned'],
@@ -11472,6 +11524,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
   final int kind;
   final Uint8List listProjectionCiphertext;
   final int sortKey;
+  final int historyVersion;
+  final int deleteVersion;
   final bool tombstoned;
   final bool pinned;
   final String? peerUserId;
@@ -11485,6 +11539,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     required this.kind,
     required this.listProjectionCiphertext,
     required this.sortKey,
+    required this.historyVersion,
+    required this.deleteVersion,
     required this.tombstoned,
     required this.pinned,
     this.peerUserId,
@@ -11503,6 +11559,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       listProjectionCiphertext,
     );
     map['sort_key'] = Variable<int>(sortKey);
+    map['history_version'] = Variable<int>(historyVersion);
+    map['delete_version'] = Variable<int>(deleteVersion);
     map['tombstoned'] = Variable<bool>(tombstoned);
     map['pinned'] = Variable<bool>(pinned);
     if (!nullToAbsent || peerUserId != null) {
@@ -11532,6 +11590,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
       kind: Value(kind),
       listProjectionCiphertext: Value(listProjectionCiphertext),
       sortKey: Value(sortKey),
+      historyVersion: Value(historyVersion),
+      deleteVersion: Value(deleteVersion),
       tombstoned: Value(tombstoned),
       pinned: Value(pinned),
       peerUserId: peerUserId == null && nullToAbsent
@@ -11565,6 +11625,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
         json['listProjectionCiphertext'],
       ),
       sortKey: serializer.fromJson<int>(json['sortKey']),
+      historyVersion: serializer.fromJson<int>(json['historyVersion']),
+      deleteVersion: serializer.fromJson<int>(json['deleteVersion']),
       tombstoned: serializer.fromJson<bool>(json['tombstoned']),
       pinned: serializer.fromJson<bool>(json['pinned']),
       peerUserId: serializer.fromJson<String?>(json['peerUserId']),
@@ -11589,6 +11651,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
         listProjectionCiphertext,
       ),
       'sortKey': serializer.toJson<int>(sortKey),
+      'historyVersion': serializer.toJson<int>(historyVersion),
+      'deleteVersion': serializer.toJson<int>(deleteVersion),
       'tombstoned': serializer.toJson<bool>(tombstoned),
       'pinned': serializer.toJson<bool>(pinned),
       'peerUserId': serializer.toJson<String?>(peerUserId),
@@ -11607,6 +11671,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     int? kind,
     Uint8List? listProjectionCiphertext,
     int? sortKey,
+    int? historyVersion,
+    int? deleteVersion,
     bool? tombstoned,
     bool? pinned,
     Value<String?> peerUserId = const Value.absent(),
@@ -11621,6 +11687,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     listProjectionCiphertext:
         listProjectionCiphertext ?? this.listProjectionCiphertext,
     sortKey: sortKey ?? this.sortKey,
+    historyVersion: historyVersion ?? this.historyVersion,
+    deleteVersion: deleteVersion ?? this.deleteVersion,
     tombstoned: tombstoned ?? this.tombstoned,
     pinned: pinned ?? this.pinned,
     peerUserId: peerUserId.present ? peerUserId.value : this.peerUserId,
@@ -11646,6 +11714,12 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           ? data.listProjectionCiphertext.value
           : this.listProjectionCiphertext,
       sortKey: data.sortKey.present ? data.sortKey.value : this.sortKey,
+      historyVersion: data.historyVersion.present
+          ? data.historyVersion.value
+          : this.historyVersion,
+      deleteVersion: data.deleteVersion.present
+          ? data.deleteVersion.value
+          : this.deleteVersion,
       tombstoned: data.tombstoned.present
           ? data.tombstoned.value
           : this.tombstoned,
@@ -11678,6 +11752,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
           ..write('kind: $kind, ')
           ..write('listProjectionCiphertext: $listProjectionCiphertext, ')
           ..write('sortKey: $sortKey, ')
+          ..write('historyVersion: $historyVersion, ')
+          ..write('deleteVersion: $deleteVersion, ')
           ..write('tombstoned: $tombstoned, ')
           ..write('pinned: $pinned, ')
           ..write('peerUserId: $peerUserId, ')
@@ -11696,6 +11772,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
     kind,
     $driftBlobEquality.hash(listProjectionCiphertext),
     sortKey,
+    historyVersion,
+    deleteVersion,
     tombstoned,
     pinned,
     peerUserId,
@@ -11716,6 +11794,8 @@ class Conversation extends DataClass implements Insertable<Conversation> {
             this.listProjectionCiphertext,
           ) &&
           other.sortKey == this.sortKey &&
+          other.historyVersion == this.historyVersion &&
+          other.deleteVersion == this.deleteVersion &&
           other.tombstoned == this.tombstoned &&
           other.pinned == this.pinned &&
           other.peerUserId == this.peerUserId &&
@@ -11737,6 +11817,8 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
   final Value<int> kind;
   final Value<Uint8List> listProjectionCiphertext;
   final Value<int> sortKey;
+  final Value<int> historyVersion;
+  final Value<int> deleteVersion;
   final Value<bool> tombstoned;
   final Value<bool> pinned;
   final Value<String?> peerUserId;
@@ -11751,6 +11833,8 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     this.kind = const Value.absent(),
     this.listProjectionCiphertext = const Value.absent(),
     this.sortKey = const Value.absent(),
+    this.historyVersion = const Value.absent(),
+    this.deleteVersion = const Value.absent(),
     this.tombstoned = const Value.absent(),
     this.pinned = const Value.absent(),
     this.peerUserId = const Value.absent(),
@@ -11766,6 +11850,8 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     required int kind,
     required Uint8List listProjectionCiphertext,
     required int sortKey,
+    this.historyVersion = const Value.absent(),
+    this.deleteVersion = const Value.absent(),
     this.tombstoned = const Value.absent(),
     this.pinned = const Value.absent(),
     this.peerUserId = const Value.absent(),
@@ -11784,6 +11870,8 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     Expression<int>? kind,
     Expression<Uint8List>? listProjectionCiphertext,
     Expression<int>? sortKey,
+    Expression<int>? historyVersion,
+    Expression<int>? deleteVersion,
     Expression<bool>? tombstoned,
     Expression<bool>? pinned,
     Expression<String>? peerUserId,
@@ -11800,6 +11888,8 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
       if (listProjectionCiphertext != null)
         'list_projection_ciphertext': listProjectionCiphertext,
       if (sortKey != null) 'sort_key': sortKey,
+      if (historyVersion != null) 'history_version': historyVersion,
+      if (deleteVersion != null) 'delete_version': deleteVersion,
       if (tombstoned != null) 'tombstoned': tombstoned,
       if (pinned != null) 'pinned': pinned,
       if (peerUserId != null) 'peer_user_id': peerUserId,
@@ -11819,6 +11909,8 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     Value<int>? kind,
     Value<Uint8List>? listProjectionCiphertext,
     Value<int>? sortKey,
+    Value<int>? historyVersion,
+    Value<int>? deleteVersion,
     Value<bool>? tombstoned,
     Value<bool>? pinned,
     Value<String?>? peerUserId,
@@ -11835,6 +11927,8 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
       listProjectionCiphertext:
           listProjectionCiphertext ?? this.listProjectionCiphertext,
       sortKey: sortKey ?? this.sortKey,
+      historyVersion: historyVersion ?? this.historyVersion,
+      deleteVersion: deleteVersion ?? this.deleteVersion,
       tombstoned: tombstoned ?? this.tombstoned,
       pinned: pinned ?? this.pinned,
       peerUserId: peerUserId ?? this.peerUserId,
@@ -11864,6 +11958,12 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
     }
     if (sortKey.present) {
       map['sort_key'] = Variable<int>(sortKey.value);
+    }
+    if (historyVersion.present) {
+      map['history_version'] = Variable<int>(historyVersion.value);
+    }
+    if (deleteVersion.present) {
+      map['delete_version'] = Variable<int>(deleteVersion.value);
     }
     if (tombstoned.present) {
       map['tombstoned'] = Variable<bool>(tombstoned.value);
@@ -11906,6 +12006,8 @@ class ConversationsCompanion extends UpdateCompanion<Conversation> {
           ..write('kind: $kind, ')
           ..write('listProjectionCiphertext: $listProjectionCiphertext, ')
           ..write('sortKey: $sortKey, ')
+          ..write('historyVersion: $historyVersion, ')
+          ..write('deleteVersion: $deleteVersion, ')
           ..write('tombstoned: $tombstoned, ')
           ..write('pinned: $pinned, ')
           ..write('peerUserId: $peerUserId, ')
@@ -29987,7 +30089,7 @@ abstract class _$LocalDatabase extends GeneratedDatabase {
   );
   late final Index messagesConversationOrdering = Index(
     'messages_conversation_ordering',
-    'CREATE INDEX IF NOT EXISTS messages_conversation_ordering ON messages (conversation_id, ordering_ms, ordering_event_id, message_id)',
+    'CREATE INDEX IF NOT EXISTS messages_conversation_ordering ON messages (conversation_id, deleted_for_me, ordering_ms, ordering_event_id, message_id)',
   );
   late final Index messagesPinnedByConversation = Index(
     'messages_pinned_by_conversation',
@@ -36533,6 +36635,8 @@ typedef $$ConversationsTableCreateCompanionBuilder =
       required int kind,
       required Uint8List listProjectionCiphertext,
       required int sortKey,
+      Value<int> historyVersion,
+      Value<int> deleteVersion,
       Value<bool> tombstoned,
       Value<bool> pinned,
       Value<String?> peerUserId,
@@ -36549,6 +36653,8 @@ typedef $$ConversationsTableUpdateCompanionBuilder =
       Value<int> kind,
       Value<Uint8List> listProjectionCiphertext,
       Value<int> sortKey,
+      Value<int> historyVersion,
+      Value<int> deleteVersion,
       Value<bool> tombstoned,
       Value<bool> pinned,
       Value<String?> peerUserId,
@@ -36636,6 +36742,16 @@ class $$ConversationsTableFilterComposer
 
   ColumnFilters<int> get sortKey => $composableBuilder(
     column: $table.sortKey,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get historyVersion => $composableBuilder(
+    column: $table.historyVersion,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get deleteVersion => $composableBuilder(
+    column: $table.deleteVersion,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -36759,6 +36875,16 @@ class $$ConversationsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<int> get historyVersion => $composableBuilder(
+    column: $table.historyVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get deleteVersion => $composableBuilder(
+    column: $table.deleteVersion,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get tombstoned => $composableBuilder(
     column: $table.tombstoned,
     builder: (column) => ColumnOrderings(column),
@@ -36824,6 +36950,16 @@ class $$ConversationsTableAnnotationComposer
 
   GeneratedColumn<int> get sortKey =>
       $composableBuilder(column: $table.sortKey, builder: (column) => column);
+
+  GeneratedColumn<int> get historyVersion => $composableBuilder(
+    column: $table.historyVersion,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get deleteVersion => $composableBuilder(
+    column: $table.deleteVersion,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<bool> get tombstoned => $composableBuilder(
     column: $table.tombstoned,
@@ -36949,6 +37085,8 @@ class $$ConversationsTableTableManager
                 Value<Uint8List> listProjectionCiphertext =
                     const Value.absent(),
                 Value<int> sortKey = const Value.absent(),
+                Value<int> historyVersion = const Value.absent(),
+                Value<int> deleteVersion = const Value.absent(),
                 Value<bool> tombstoned = const Value.absent(),
                 Value<bool> pinned = const Value.absent(),
                 Value<String?> peerUserId = const Value.absent(),
@@ -36963,6 +37101,8 @@ class $$ConversationsTableTableManager
                 kind: kind,
                 listProjectionCiphertext: listProjectionCiphertext,
                 sortKey: sortKey,
+                historyVersion: historyVersion,
+                deleteVersion: deleteVersion,
                 tombstoned: tombstoned,
                 pinned: pinned,
                 peerUserId: peerUserId,
@@ -36979,6 +37119,8 @@ class $$ConversationsTableTableManager
                 required int kind,
                 required Uint8List listProjectionCiphertext,
                 required int sortKey,
+                Value<int> historyVersion = const Value.absent(),
+                Value<int> deleteVersion = const Value.absent(),
                 Value<bool> tombstoned = const Value.absent(),
                 Value<bool> pinned = const Value.absent(),
                 Value<String?> peerUserId = const Value.absent(),
@@ -36993,6 +37135,8 @@ class $$ConversationsTableTableManager
                 kind: kind,
                 listProjectionCiphertext: listProjectionCiphertext,
                 sortKey: sortKey,
+                historyVersion: historyVersion,
+                deleteVersion: deleteVersion,
                 tombstoned: tombstoned,
                 pinned: pinned,
                 peerUserId: peerUserId,

@@ -268,6 +268,112 @@ void main() {
     },
   );
 
+  test('upgrade restores stranded DMs once and preserves local decisions', () async {
+    final current = LocalDatabase(NativeDatabase(databaseFile));
+    await current.customSelect('SELECT 1').getSingle();
+    await current.close();
+    final old = sqlite3.open(databaseFile.path);
+    for (final (id, kind) in [
+      ('read', 0),
+      ('unread', 0),
+      ('gone', 0),
+      ('group', 1),
+      ('saved', 2),
+    ]) {
+      old.execute(
+        "INSERT INTO conversations (conversation_id, kind, list_projection_ciphertext, sort_key, tombstoned, unread_count) VALUES (?, ?, X'01', 9, 1, 0)",
+        [id, kind],
+      );
+      old.execute(
+        "INSERT INTO messages (message_id,conversation_id,current_event_id,projection_ciphertext,status,revision,created_at,unread,alerted,delivered_receipt_sent,deleted_for_me,ordering_ms) VALUES (?,?,'event',X'02',0,0,0,?,?,1,?,8)",
+        [
+          id,
+          id,
+          id == 'unread' ? 1 : 0,
+          id == 'read' ? 1 : 0,
+          id == 'gone' ? 1 : 0,
+        ],
+      );
+    }
+    for (final column in ['history_version', 'delete_version']) {
+      if (old
+          .select('PRAGMA table_info(conversations)')
+          .any((r) => r['name'] == column)) {
+        old.execute('ALTER TABLE conversations DROP COLUMN $column');
+      }
+    }
+    old
+      ..execute('DROP INDEX messages_conversation_ordering')
+      ..execute(
+        'CREATE INDEX messages_conversation_ordering ON messages (conversation_id, ordering_ms, ordering_event_id, message_id)',
+      )
+      ..execute('PRAGMA user_version = 32')
+      ..close();
+    final failed = LocalDatabase(
+      NativeDatabase(databaseFile),
+      migrationHooks: _FailAfterSchemaCreation(),
+    );
+    await expectLater(
+      failed.customSelect('SELECT 1').getSingle(),
+      throwsA(anything),
+    );
+    await failed.close();
+    final check = sqlite3.open(databaseFile.path);
+    expect(check.select('PRAGMA user_version').single['user_version'], 32);
+    expect(
+      check.select('SELECT 1 FROM conversations WHERE NOT tombstoned'),
+      isEmpty,
+    );
+    check.close();
+    for (var pass = 0; pass < 2; pass++) {
+      final upgraded = LocalDatabase(NativeDatabase(databaseFile));
+      try {
+        final index = await upgraded
+            .customSelect('PRAGMA index_info(messages_conversation_ordering)')
+            .get();
+        expect(index.map((row) => row.read<String>('name')), [
+          'conversation_id',
+          'deleted_for_me',
+          'ordering_ms',
+          'ordering_event_id',
+          'message_id',
+        ]);
+        final chats = await upgraded.select(upgraded.conversations).get();
+        expect(
+          chats.where((c) => !c.tombstoned).map((c) => c.conversationId),
+          unorderedEquals(['read', 'unread']),
+        );
+        expect(
+          chats.singleWhere((c) => c.conversationId == 'unread').unreadCount,
+          1,
+        );
+        expect(
+          chats.singleWhere((c) => c.conversationId == 'read').unreadCount,
+          0,
+        );
+        expect(
+          chats
+              .singleWhere((c) => c.conversationId == 'gone')
+              .listProjectionCiphertext,
+          isEmpty,
+        );
+        final rows = await upgraded.select(upgraded.messages).get();
+        expect(rows.singleWhere((m) => m.messageId == 'read').alerted, isTrue);
+        expect(rows.every((m) => m.deliveredReceiptSent), isTrue);
+        expect(
+          await upgraded.select(upgraded.pendingApplicationReceipts).get(),
+          isEmpty,
+        );
+        expect(
+          await upgraded.select(upgraded.pendingSendPreparations).get(),
+          isEmpty,
+        );
+      } finally {
+        await upgraded.close();
+      }
+    }
+  });
+
   test('schema 32 indexes queued copies atomically without changing retries', () async {
     final current = LocalDatabase(NativeDatabase(databaseFile));
     await current.customSelect('SELECT 1').getSingle();

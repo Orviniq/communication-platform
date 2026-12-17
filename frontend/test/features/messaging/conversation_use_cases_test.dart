@@ -1452,6 +1452,14 @@ final class _Repository implements ConversationRepositoryPort {
       const Result.success(null);
 
   @override
+  Stream<LocalHistory> watchLocalHistory(String conversationId) =>
+      const Stream.empty();
+
+  @override
+  Future<Result<void>> clearHistory(String conversationId) async =>
+      const Result.success(null);
+
+  @override
   Future<Result<void>> deleteConversationForMe(String conversationId) async =>
       const Result.success(null);
 
@@ -1513,6 +1521,7 @@ final class _Repository implements ConversationRepositoryPort {
 
   @override
   Future<Result<void>> saveDraft({
+    int? historyVersion,
     required String conversationId,
     required String? text,
   }) async => const Result.success(null);

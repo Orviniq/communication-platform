@@ -381,6 +381,7 @@
   "chatsMarkReadAction": "Mark as read",
   "chatsMarkUnreadAction": "Mark as unread",
   "chatsDeleteAction": "Delete chat",
+  "chatsDeleteDirectBody": "This removes the chat and its history from this phone. Unsent messages and uploads will be cancelled. Messages already submitted may still arrive. Other devices keep their copies.",
   "chatsDeleteTitle": "Delete this chat?",
   "chatsDeleteLocalOnlyMessage": "Clearing a chat removes this device's local view only. It does not delete content already received by other devices.",
   "chatsItemSemantics": "{title}. {preview}. {unreadCount} unread messages.",

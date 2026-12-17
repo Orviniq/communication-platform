@@ -283,6 +283,7 @@ final class UnsupportedApplicationEvent extends DecodedApplicationEvent {
 /// Prepared data committed only after pairwise authentication and sender binding.
 final class ApplicationEventCommit {
   ApplicationEventCommit({
+    this.expectedDeleteVersion,
     required this.event,
     required Uint8List canonicalBytes,
     required this.currentUserId,
@@ -299,6 +300,8 @@ final class ApplicationEventCommit {
   final String currentDeviceId;
   final int conversationKind;
   final String? peerUserId;
+  // Local echo precondition only. Never encoded into an event.
+  final int? expectedDeleteVersion;
   final bool localOrigin;
   final DateTime authenticatedAt;
 

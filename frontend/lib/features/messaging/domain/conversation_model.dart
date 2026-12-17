@@ -29,6 +29,8 @@ enum MessageReceiptState { none, delivered, read }
 
 enum MessageTimestampState { plausible, skewed }
 
+typedef LocalHistory = ({int historyVersion, int deleteVersion, String? draft});
+
 final class ConversationSummary {
   const ConversationSummary({
     required this.conversationId,
@@ -42,6 +44,7 @@ final class ConversationSummary {
     required this.pinnedMessageIds,
     this.pinned = false,
     this.displayTitle,
+    this.deleteVersion = 0,
   });
 
   final String conversationId;
@@ -55,6 +58,7 @@ final class ConversationSummary {
   final Set<String> pinnedMessageIds;
   final bool pinned;
   final String? displayTitle;
+  final int deleteVersion;
 
   bool isMutedAt(DateTime now) =>
       mutedUntil != null && mutedUntil!.isAfter(now);
@@ -244,7 +248,9 @@ sealed class ConversationTarget {
 }
 
 final class DirectConversationTarget extends ConversationTarget {
-  const DirectConversationTarget(this.peerUserId);
+  const DirectConversationTarget(this.peerUserId, {this.deleteVersion});
+
+  final int? deleteVersion;
 
   final String peerUserId;
 }

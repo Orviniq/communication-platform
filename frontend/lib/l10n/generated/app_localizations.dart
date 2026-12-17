@@ -1634,6 +1634,12 @@ abstract class AppLocalizations {
   /// **'Delete chat'**
   String get chatsDeleteAction;
 
+  /// No description provided for @chatsDeleteDirectBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This removes the chat and its history from this phone. Unsent messages and uploads will be cancelled. Messages already submitted may still arrive. Other devices keep their copies.'**
+  String get chatsDeleteDirectBody;
+
   /// No description provided for @chatsDeleteTitle.
   ///
   /// In en, this message translates to:

@@ -30,6 +30,7 @@ import 'package:communication_platform/features/groups/presentation/group_chat_p
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
 import 'package:communication_platform/features/messaging/application/conversation_timeline.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
+import 'package:communication_platform/features/messaging/infrastructure/drift_conversation_domain_repository.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_composer_builder.dart';
 import 'package:communication_platform/features/messaging/presentation/direct_chat_page.dart';
 import 'package:communication_platform/features/settings/presentation/security_settings_page.dart';
@@ -39,6 +40,8 @@ import 'package:communication_platform/features/voice/domain/voice_call_model.da
 import 'package:communication_platform/features/voice/presentation/create_voice_room_page.dart';
 import 'package:communication_platform/features/voice/presentation/voice_call_page.dart';
 import 'package:communication_platform/features/voice/presentation/voice_room_info_page.dart';
+import 'package:communication_platform/l10n/generated/app_localizations.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -680,6 +683,56 @@ void main() {
   group('sheets keep clear of the system insets and the keyboard', () {
     final surface = find.byKey(const ValueKey('app-sheet-surface'));
 
+    for (final language in ['en', 'fa']) {
+      testWidgets(
+        'Delete chat discloses cancellation and reports a failed write in $language',
+        (tester) async {
+          final db = LocalDatabase(NativeDatabase.memory());
+          addTearDown(db.close);
+          await _pumpApp(
+            tester,
+            size: _narrow,
+            summaries: _summaries(),
+            contacts: _peerContacts(),
+            locale: Locale(language),
+            extra: [
+              conversationRepositoryProvider.overrideWith(
+                (ref) => DriftConversationDomainRepository(db),
+              ),
+            ],
+          );
+          final ctx = tester.element(find.text('peer-00'));
+          final strings = AppLocalizations.of(ctx);
+          await tester.longPress(find.text('peer-00'));
+          await _settle(tester);
+          await tester.tap(find.text(strings.chatsDeleteAction));
+          await _settle(tester);
+          expect(find.text(strings.chatsDeleteDirectBody), findsOneWidget);
+          expect(
+            strings.chatsDeleteDirectBody,
+            contains(language == 'en' ? 'may still arrive' : 'به مقصد برسند'),
+          );
+          expect(
+            strings.chatsDeleteDirectBody,
+            contains(language == 'en' ? 'will be cancelled' : 'لغو می‌شوند'),
+          );
+          expect(
+            Directionality.of(
+              tester.element(find.text(strings.chatsDeleteDirectBody)),
+            ),
+            language == 'en' ? TextDirection.ltr : TextDirection.rtl,
+          );
+          expect(
+            find.bySemanticsLabel(strings.chatsDeleteAction),
+            findsWidgets,
+          );
+          await tester.tap(find.text(strings.chatsDeleteAction));
+          await _settle(tester);
+          expect(find.text(strings.chatActionFailedMessage), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
     testWidgets("the Chats list's conversation menu rests above the gesture "
         'bar', (tester) async {
       fakeSystemInsets(tester);

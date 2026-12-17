@@ -894,6 +894,10 @@ class AppLocalizationsFa extends AppLocalizations {
   String get chatsDeleteAction => 'حذف گفت‌وگو';
 
   @override
+  String get chatsDeleteDirectBody =>
+      'این گفت‌وگو و سابقه‌اش از این گوشی حذف می‌شود. پیام‌های ارسال‌نشده و بارگذاری‌های در صف یا در حال انجام لغو می‌شوند. پیام‌هایی که قبلاً برای ارسال تحویل داده‌اید ممکن است همچنان به مقصد برسند. نسخه‌های روی دستگاه‌های دیگر باقی می‌مانند.';
+
+  @override
   String get chatsDeleteTitle => 'این گفت‌وگو حذف شود؟';
 
   @override

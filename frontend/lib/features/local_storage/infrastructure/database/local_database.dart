@@ -9,6 +9,7 @@ import 'package:communication_platform/core/protocol/contact_control_model.dart'
 import 'package:communication_platform/core/protocol/enrollment_crypto_model.dart'
     show EnrollmentCryptoFormatException, IdentityKeyPackage;
 import 'package:communication_platform/features/groups/domain/group_model.dart';
+import 'package:communication_platform/features/local_storage/infrastructure/database/stored_attachment_descriptor.dart';
 import 'package:communication_platform/features/voice/domain/room_model.dart';
 import 'package:drift/drift.dart';
 
@@ -37,6 +38,16 @@ abstract final class PairwiseQueueSql {
   static String notice(String operation) =>
       '(${noticePrefixes.map((prefix) => "$operation GLOB '$prefix*'").join(" OR ")})';
 }
+
+/// `unread`, unbound.
+///
+/// `messages_unread_by_conversation` is partial, and SQLite will only choose a
+/// partial index when the query's `WHERE` provably implies the index's. A bound
+/// `unread = ?` does not: the value is unknown when the statement is prepared,
+/// and the planner falls back to the ordering index and a row lookup for every
+/// message in the conversation — which is the linear pass the incremental path
+/// exists to remove, reintroduced in the one query that closes it.
+const _unreadRows = CustomExpression<bool>('unread');
 
 abstract class _NamedTable extends Table {
   DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
@@ -601,6 +612,9 @@ class Conversations extends Table {
   IntColumn get kind => integer().check(kind.isBetweenValues(0, 2))();
   BlobColumn get listProjectionCiphertext => blob()();
   IntColumn get sortKey => integer()();
+  // Stale drafts lose both actions. Only Delete chat revokes an unsent job.
+  IntColumn get historyVersion => integer().withDefault(const Constant(0))();
+  IntColumn get deleteVersion => integer().withDefault(const Constant(0))();
   BoolColumn get tombstoned => boolean().withDefault(const Constant(false))();
   BoolColumn get pinned => boolean().withDefault(const Constant(false))();
   TextColumn get peerUserId => text().nullable()();
@@ -619,14 +633,15 @@ class Conversations extends Table {
 /// The one index the timeline is read through.
 ///
 /// `conversation_id` is not the primary key, so every lookup by conversation
-/// was a scan of every message this device holds for anybody. The three
-/// ordering columns follow it in the order the timeline sorts by, which makes
+/// was a scan of every message this device holds for anybody. Within each
+/// conversation, skip the hidden rows in one seek. The three remaining
+/// columns follow the timeline's order, which makes
 /// the same index answer the `WHERE`, satisfy the `ORDER BY` in both
 /// directions without a temporary B-tree, and cover the keyset cursor probe
 /// outright.
 @TableIndex.sql(
   'CREATE INDEX IF NOT EXISTS messages_conversation_ordering '
-  'ON messages (conversation_id, ordering_ms, ordering_event_id, message_id)',
+  'ON messages (conversation_id, deleted_for_me, ordering_ms, ordering_event_id, message_id)',
 )
 /// Pinned messages, and only pinned messages.
 ///
@@ -1538,7 +1553,7 @@ final class LocalDatabase extends _$LocalDatabase {
   LocalDatabase(super.executor, {StorageMigrationHooks? migrationHooks})
     : _migrationHooks = migrationHooks ?? const StorageMigrationHooks();
 
-  static const currentSchemaVersion = 32;
+  static const currentSchemaVersion = 33;
   final StorageMigrationHooks _migrationHooks;
 
   // Pairwise v1 has four outer bytes, a version and flags byte, then the
@@ -2319,6 +2334,48 @@ final class LocalDatabase extends _$LocalDatabase {
         if (from < 32) {
           await _createQueueIndexes();
         }
+        if (from < 33) {
+          final columns = await customSelect(
+            'PRAGMA table_info(conversations)',
+          ).map((row) => row.read<String>('name')).get();
+          for (final column in [
+            conversations.historyVersion,
+            conversations.deleteVersion,
+          ]) {
+            if (!columns.contains(column.$name)) {
+              await migrator.addColumn(conversations, column);
+            }
+          }
+          if (from >= 17) {
+            await customStatement(
+              'DROP INDEX IF EXISTS messages_conversation_ordering',
+            );
+            await migrator.createIndex(messagesConversationOrdering);
+          }
+          // Earlier Delete chat marked every existing message deleted. A
+          // surviving live row therefore arrived after the action. Repair
+          // summaries only, without replaying events or spending alert flags.
+          final affected = await customSelect('''
+            SELECT conversation_id, tombstoned FROM conversations c
+            WHERE kind = 0 AND (tombstoned OR EXISTS (
+              SELECT 1 FROM messages m WHERE m.conversation_id = c.conversation_id AND m.deleted_for_me
+            ))
+          ''').get();
+          for (final row in affected) {
+            final id = row.read<String>('conversation_id');
+            if (row.read<bool>('tombstoned')) {
+              await customStatement(
+                '''
+                UPDATE conversations SET draft_ciphertext=NULL, tombstoned=NOT EXISTS (
+                  SELECT 1 FROM messages WHERE conversation_id=? AND NOT deleted_for_me AND NOT deleted_for_everyone
+                ) WHERE conversation_id=?
+              ''',
+                [id, id],
+              );
+            }
+            await refreshConversationAggregates(id);
+          }
+        }
         await _migrationHooks.afterUpgrade(from, to);
       });
     },
@@ -2335,6 +2392,83 @@ final class LocalDatabase extends _$LocalDatabase {
       }
     },
   );
+
+  /// The conversation-level aggregates, read back from what was projected.
+  ///
+  /// Local removals, migration, incremental updates and rebuilds share one
+  /// definition of the preview, ordering key, last activity and unread count.
+  ///
+  /// Neither read is a pass over the conversation. The newest visible message uses one
+  /// entry and one row through `messages_conversation_ordering`, whose column
+  /// order is this exact `ORDER BY` ([ADR-062](../../../../../docs/architecture/decisions/062-timeline-window.md)); the unread count
+  /// reads `messages_unread_by_conversation`, which is partial and therefore
+  /// holds only the rows being counted.
+  Future<void> refreshConversationAggregates(String conversationId) async {
+    final latest =
+        await (select(messages)
+              ..where(
+                (row) =>
+                    row.conversationId.equals(conversationId) &
+                    row.deletedForMe.equals(false),
+              )
+              ..orderBy([
+                (row) => OrderingTerm.desc(row.orderingMs),
+                (row) => OrderingTerm.desc(row.orderingEventId),
+              ])
+              ..limit(1))
+            .getSingleOrNull();
+    // `COUNT(*)` rather than `COUNT(message_id)`, because it needs no column
+    // and the partial index is therefore covering: the count reads index
+    // entries and no message rows at all.
+    final unread = countAll();
+    final counted =
+        await (selectOnly(messages)
+              ..addColumns([unread])
+              ..where(
+                messages.conversationId.equals(conversationId) & _unreadRows,
+              ))
+            .getSingle();
+    await (update(
+      conversations,
+    )..where((row) => row.conversationId.equals(conversationId))).write(
+      ConversationsCompanion(
+        listProjectionCiphertext: Value(
+          latest == null ? Uint8List(0) : await _listPreview(latest),
+        ),
+        sortKey: Value(latest?.orderingMs ?? 0),
+        lastActivityEventId: Value(latest?.orderingEventId),
+        unreadCount: Value(counted.read(unread) ?? 0),
+      ),
+    );
+  }
+
+  /// What the Chats list shows for [latest]: its text, or, when it carries an
+  /// attachment and no caption, the display name of its first attachment
+  /// (ADR-089 D10).
+  ///
+  /// The first attachment is the first row written for the message, which is
+  /// the first of the descriptor list: the rows of a message are inserted in
+  /// that order and a re-fold keeps them. One indexed read, and only for a
+  /// message with no text; a message deleted for everyone has neither.
+  Future<Uint8List> _listPreview(Message latest) async {
+    if (latest.projectionCiphertext.isNotEmpty || latest.deletedForEveryone) {
+      return latest.projectionCiphertext;
+    }
+    final first = await customSelect(
+      'SELECT encrypted_descriptor FROM attachments '
+      'WHERE message_id = ? ORDER BY rowid LIMIT 1',
+      variables: [Variable<String>(latest.messageId)],
+      readsFrom: {attachments},
+    ).getSingleOrNull();
+    final descriptor = first == null
+        ? null
+        : decodeStoredAttachmentDescriptor(
+            first.read<Uint8List>('encrypted_descriptor'),
+          );
+    return descriptor == null
+        ? Uint8List(0)
+        : Uint8List.fromList(utf8.encode(descriptor.displayName));
+  }
 
   Future<void> _migratePeerVerificationClaimsToSubjectBound(
     Migrator migrator,

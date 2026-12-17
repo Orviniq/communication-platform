@@ -1,6 +1,7 @@
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
+import 'package:communication_platform/features/messaging/presentation/chat_history_sheets.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -33,6 +34,7 @@ List<ChatMessageViewModel> conversationSearchMatches({
   }
   final matches = <ChatMessageViewModel>[];
   for (final message in messages) {
+    if (message.deleted) continue;
     final text = message.text;
     if (text != null && text.toLowerCase().contains(needle)) {
       matches.add(message);
@@ -63,9 +65,12 @@ Future<void> showConversationSearch({
     context: context,
     semanticLabel: strings.chatSearchAction,
     childScrolls: true,
-    child: _ConversationSearchSheet(
-      messages: messages,
-      onJumpToMessage: onJumpToMessage,
+    child: ChatHistoryScope.track(
+      context,
+      _ConversationSearchSheet(
+        messages: messages,
+        onJumpToMessage: onJumpToMessage,
+      ),
     ),
   );
 }

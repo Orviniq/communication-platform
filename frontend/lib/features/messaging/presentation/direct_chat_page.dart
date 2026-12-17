@@ -25,6 +25,7 @@ import 'package:communication_platform/features/messaging/presentation/chat_arri
 import 'package:communication_platform/features/messaging/presentation/chat_attachment_tiles.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_conversation_view.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_forward.dart';
+import 'package:communication_platform/features/messaging/presentation/chat_history_sheets.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_model_mapper.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
 import 'package:communication_platform/features/messaging/presentation/visible_conversation.dart';
@@ -172,6 +173,7 @@ class _ProjectedConversationPage extends ConsumerStatefulWidget {
 
 class _ProjectedConversationPageState
     extends ConsumerState<_ProjectedConversationPage> {
+  final _sheets = ChatHistorySheets();
   var _changingBlock = false;
   var _notifying = false;
 
@@ -392,7 +394,8 @@ class _ProjectedConversationPageState
         conversationId,
       ).select((projections) => projections.value?.isNotEmpty ?? false),
     );
-    final draft = ref.watch(conversationDraftProvider(conversationId)).value;
+    final history = ref.watch(localHistoryProvider(conversationId)).value;
+    final draft = history?.draft;
     final peerStatus = _watchPeerStatus(ref, peerUserId, savedMessages);
     final directTrustState =
         savedMessages || peerUserId == null || !contactResolved
@@ -520,6 +523,8 @@ class _ProjectedConversationPageState
             ? null
             : () => unawaited(_toggleBlock(peerUserId, isBlocked)),
         initialDraft: draft,
+        sheets: _sheets,
+        historyVersion: history?.historyVersion,
         forwardTargets: () => _forwardTargets(strings),
         // Attachments need the private cache to keep their files in, and
         // there is no other directory to fall back to (ADR-089 D8).
@@ -535,7 +540,7 @@ class _ProjectedConversationPageState
           publishedLimitsProvider.select((limits) => limits.attachmentTtlDays),
         ),
         now: ref.watch(timeSourceProvider).now,
-        onIntent: (intent) => _dispatch(context, intent),
+        onIntent: (intent) => _dispatch(context, intent, history),
       ),
     );
   }
@@ -559,31 +564,39 @@ class _ProjectedConversationPageState
   ///
   /// An attachment message carries no reply reference in this phase, so a
   /// reply the composer is holding stays for the next text message.
-  Future<void> _attach(BuildContext context) => runAttachmentSendFlow(
-    context: context,
-    session: () async {
-      try {
-        final deviceId = await ref.read(
-          currentMessagingDeviceIdProvider.future,
-        );
-        return ref.read(
-          attachmentUploadsProvider((
-            userId: widget.currentUserId,
-            deviceId: deviceId,
-          )),
-        );
-      } on Object {
-        // No device identity to send from: the flow says the action failed.
-        return null;
-      }
-    },
-    conversationId: widget.conversationId,
-    target: widget.savedMessages
-        ? const AttachmentUploadTarget.saved()
-        : AttachmentUploadTarget.direct(widget.peerUserId!),
-  );
+  Future<void> _attach(BuildContext context, int version) =>
+      runAttachmentSendFlow(
+        context: context,
+        session: () async {
+          try {
+            final deviceId = await ref.read(
+              currentMessagingDeviceIdProvider.future,
+            );
+            return ref.read(
+              attachmentUploadsProvider((
+                userId: widget.currentUserId,
+                deviceId: deviceId,
+              )),
+            );
+          } on Object {
+            // No device identity to send from: the flow says the action failed.
+            return null;
+          }
+        },
+        conversationId: widget.conversationId,
+        target: widget.savedMessages
+            ? const AttachmentUploadTarget.saved()
+            : AttachmentUploadTarget.direct(
+                widget.peerUserId!,
+                deleteVersion: version,
+              ),
+      );
 
-  Future<void> _dispatch(BuildContext context, ChatIntent intent) async {
+  Future<void> _dispatch(
+    BuildContext context,
+    ChatIntent intent,
+    LocalHistory? history,
+  ) async {
     final conversationId = widget.conversationId;
     final currentUserId = widget.currentUserId;
     final savedMessages = widget.savedMessages;
@@ -596,7 +609,11 @@ class _ProjectedConversationPageState
       final manager = await ref.read(
         manageLocalConversationStateProvider.future,
       );
-      await manager.saveDraft(conversationId: conversationId, text: text);
+      await manager.saveDraft(
+        conversationId: conversationId,
+        text: text,
+        historyVersion: history?.historyVersion ?? 0,
+      );
       return;
     }
     // Typing (ADR-098 D3). Saved Messages has nobody to tell.
@@ -615,7 +632,14 @@ class _ProjectedConversationPageState
       final manager = await ref.read(
         manageLocalConversationStateProvider.future,
       );
-      await manager.deleteConversationForMe(conversationId);
+      final result = await manager.clearHistory(conversationId);
+      if (context.mounted && result is FailureResult<void>) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(AppLocalizations.of(context).chatActionFailedMessage),
+          ),
+        );
+      }
       return;
     }
     if (intent case OpenAttachmentIntent(:final attachment)) {
@@ -623,20 +647,22 @@ class _ProjectedConversationPageState
         return;
       }
       if (attachment == null) {
-        await _attach(context);
+        await _attach(context, history?.deleteVersion ?? 0);
         return;
       }
       await showAppSheet<void>(
         context: context,
         // The sheet's own title: the file's name.
         semanticLabel: attachment.displayName,
-        child: AttachmentSheet.details(
-          descriptor: attachment,
-          retentionDays: ref.read(publishedLimitsProvider).attachmentTtlDays,
-          actions: AttachmentFileActions(
-            platform: ref.read(attachmentPlatformProvider),
-            files: (attachmentId) async =>
-                (await _downloads())?.open(attachmentId),
+        child: _sheets.track(
+          AttachmentSheet.details(
+            descriptor: attachment,
+            retentionDays: ref.read(publishedLimitsProvider).attachmentTtlDays,
+            actions: AttachmentFileActions(
+              platform: ref.read(attachmentPlatformProvider),
+              files: (attachmentId) async =>
+                  (await _downloads())?.open(attachmentId),
+            ),
           ),
         ),
       );
@@ -710,7 +736,10 @@ class _ProjectedConversationPageState
           currentDeviceId: deviceId,
           target: savedMessages
               ? const SavedConversationTarget()
-              : DirectConversationTarget(peerUserId!),
+              : DirectConversationTarget(
+                  peerUserId!,
+                  deleteVersion: history?.deleteVersion ?? 0,
+                ),
           text: text,
           replyToMessageId: replyToMessageId,
           quoteFallback: quoteFallback,
@@ -766,7 +795,10 @@ class _ProjectedConversationPageState
           currentDeviceId: deviceId,
           target: savedMessages
               ? const SavedConversationTarget()
-              : DirectConversationTarget(peerUserId!),
+              : DirectConversationTarget(
+                  peerUserId!,
+                  deleteVersion: history?.deleteVersion ?? 0,
+                ),
           messageId: message.id,
           text: message.text ?? '',
           replyToMessageId: message.replyToMessageId,

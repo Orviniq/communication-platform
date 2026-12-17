@@ -6,6 +6,7 @@ import 'package:communication_platform/app/dependencies/sync_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
+import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/authentication/presentation/authentication_controller.dart';
 import 'package:communication_platform/features/contacts/domain/contact_model.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
@@ -275,10 +276,13 @@ class _ChatsListPageState extends State<ChatsListPage> with ChatListMuteClock {
         );
       case _ConversationAction.delete:
         if (!mounted) return;
-        await showAppDialog<void>(
+        final direct = !item.savedMessages && !item.group;
+        final confirmed = await showAppDialog<bool>(
           context: context,
           title: strings.chatsDeleteTitle,
-          body: strings.chatsDeleteLocalOnlyMessage,
+          body: direct
+              ? strings.chatsDeleteDirectBody
+              : strings.chatsDeleteLocalOnlyMessage,
           actions: [
             AppButton(
               label: strings.chatCancelAction,
@@ -286,15 +290,23 @@ class _ChatsListPageState extends State<ChatsListPage> with ChatListMuteClock {
               onPressed: () => popAppModal(context),
             ),
             AppButton(
-              label: strings.chatDeleteForMeAction,
+              label: direct
+                  ? strings.chatsDeleteAction
+                  : strings.chatDeleteForMeAction,
               kind: AppButtonKind.danger,
-              onPressed: () {
-                popAppModal(context);
-                unawaited(manager.deleteConversationForMe(item.conversationId));
-              },
+              onPressed: () => popAppModal<bool>(context, true),
             ),
           ],
         );
+        if (confirmed != true || !mounted) return;
+        final result = await manager.deleteConversationForMe(
+          item.conversationId,
+        );
+        if (result is FailureResult<void> && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(strings.chatActionFailedMessage)),
+          );
+        }
     }
   }
 }

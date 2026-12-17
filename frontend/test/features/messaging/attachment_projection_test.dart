@@ -4,7 +4,10 @@ import 'package:communication_platform/core/protocol/application_message_model.d
 import 'package:communication_platform/core/protocol/attachment_crypto_model.dart';
 import 'package:communication_platform/core/result/result.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
+import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_conversation_domain_repository.dart';
+import 'package:communication_platform/features/notifications/domain/message_alert_model.dart';
+import 'package:communication_platform/features/notifications/infrastructure/drift_message_alert_store.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -289,6 +292,181 @@ void main() {
       expect(await rows(), isEmpty);
     },
   );
+
+  for (final delete in [false, true]) {
+    for (final outgoing in [false, true]) {
+      test(
+        'local DM history delete=$delete outgoing=$outgoing preserves only new creations',
+        () async {
+          final id = protocolBytesToHex(harnessConversationId);
+          final old = await peerSends(
+            seed: 1,
+            text: 'hidden',
+            attachments: [
+              testAttachmentDescriptor(capability: testCapability(1)),
+            ],
+          );
+          await markDownloaded(testCapability(1));
+          final mute = DateTime.utc(2030);
+          await repository.setMutedUntil(conversationId: id, mutedUntil: mute);
+          await repository.saveDraft(conversationId: id, text: 'old');
+          final alerts = DriftMessageAlertStore(database);
+          Future<List<PendingMessageAlert>> pending() async =>
+              (await alerts.readPending(limit: 10)
+                      as Success<List<PendingMessageAlert>>)
+                  .value;
+          Future<ConversationMessagePage> page() => repository
+              .watchMessages(
+                currentUserId: localUserId,
+                conversationId: id,
+                window: const NewestConversationMessages(5),
+              )
+              .first;
+          Future<List<ConversationSummary>> chats() =>
+              repository.watchConversations(localUserId).first;
+          expect(await pending(), hasLength(1));
+          final prior = await repository.watchLocalHistory(id).first;
+          expect(
+            delete
+                ? await repository.deleteConversationForMe(id)
+                : await repository.clearHistory(id),
+            isA<Success<void>>(),
+          );
+          expect(await rows(), isEmpty);
+          expect(await pending(), isEmpty);
+          expect((await page()).messages, isEmpty);
+          expect((await chats()).length, delete ? 0 : 1);
+          expect((await repository.watchLocalHistory(id).first).draft, isNull);
+          expect(
+            await repository.saveDraft(
+              conversationId: id,
+              text: 'late',
+              historyVersion: prior.historyVersion,
+            ),
+            isA<FailureResult<void>>(),
+          );
+          await repository.saveDraft(
+            conversationId: id,
+            text: 'new draft',
+            historyVersion: 1,
+          );
+          final duplicate = applicationCommit(
+            eventId: sequentialId(1),
+            kind: ApplicationEventKind.messageCreate,
+            senderUser: peerUserId,
+            senderDevice: peerDeviceId,
+            counter: 1,
+            body: MessageCreateBody(messageId: old, text: 'hidden'),
+          );
+          await applyCommit(database, duplicate);
+          await peerMutates(
+            2,
+            old,
+            ApplicationEventKind.messageEdit,
+            MessageEditBody(
+              targetMessageId: old,
+              replacementText: 'late edit',
+              revision: 1,
+            ),
+          );
+          await react(3, old, '👍');
+          await peerMutates(
+            4,
+            old,
+            ApplicationEventKind.pinSet,
+            PinSetBody(targetMessageId: old, pinned: true),
+          );
+          await peerMutates(
+            5,
+            old,
+            ApplicationEventKind.receiptRead,
+            ReceiptBody(messageIds: [old]),
+          );
+          await peerMutates(
+            6,
+            old,
+            ApplicationEventKind.messageDelete,
+            MessageDeleteBody(targetMessageId: old),
+          );
+          await rebuildConversation(database, harnessConversationId);
+          expect((await chats()).length, delete ? 0 : 1);
+          expect((await page()).pinned, isEmpty);
+          expect((await page()).messages, isEmpty);
+          expect(await pending(), isEmpty);
+          if (!delete) expect((await chats()).single.lastMessage, isNull);
+          final next = applicationCommit(
+            eventId: sequentialId(7),
+            kind: ApplicationEventKind.messageCreate,
+            senderUser: outgoing ? localUserId : peerUserId,
+            senderDevice: outgoing ? localDeviceId : peerDeviceId,
+            counter: 7,
+            localOrigin: outgoing,
+            body: MessageCreateBody(
+              messageId: sequentialId(7),
+              text: '',
+              contentType: MessageContentType.attachment,
+              attachments: [
+                testAttachmentDescriptor(
+                  capability: testCapability(2),
+                  displayName: 'new.pdf',
+                ),
+              ],
+            ),
+          );
+          await applyCommit(database, next);
+          final visible = (await chats()).single;
+          expect(visible.lastMessage, 'new.pdf');
+          expect(visible.unreadCount, outgoing ? 0 : 1);
+          expect(visible.mutedUntil, mute);
+          expect(
+            (await page()).messages.single.attachments.single.displayName,
+            'new.pdf',
+          );
+          expect(await rows(), hasLength(1));
+          if (!outgoing) {
+            final alert = (await pending()).single;
+            expect(alert.mutedUntil?.toUtc(), mute);
+            await alerts.markAlerted([alert.messageId]);
+          }
+          final owed = await database
+              .select(database.pendingApplicationReceipts)
+              .get();
+          await applyCommit(database, next);
+          await rebuildConversation(database, harnessConversationId);
+          expect(
+            await database.select(database.pendingApplicationReceipts).get(),
+            owed,
+          );
+          expect((await pending()).where((a) => !a.alerted), isEmpty);
+          expect((await page()).messages, hasLength(1));
+          expect((await page()).hasMoreBefore, isFalse);
+          await repository.deleteForMe(protocolBytesToHex(sequentialId(7)));
+          expect((await chats()).single.lastMessage, isNull);
+          expect(await pending(), isEmpty);
+          expect(await rows(), isEmpty);
+          if (delete) {
+            await repository.deleteConversationForMe(id);
+          } else {
+            await repository.clearHistory(id);
+          }
+          final text = applicationCommit(
+            eventId: sequentialId(8),
+            kind: ApplicationEventKind.messageCreate,
+            senderUser: outgoing ? localUserId : peerUserId,
+            senderDevice: outgoing ? localDeviceId : peerDeviceId,
+            counter: 8,
+            localOrigin: outgoing,
+            body: MessageCreateBody(messageId: sequentialId(8), text: 'fresh'),
+          );
+          await applyCommit(database, text);
+          expect((await chats()).single.lastMessage, 'fresh');
+          expect((await page()).messages.single.text, 'fresh');
+          expect((await page()).hasMoreBefore, isFalse);
+          expect(await pending(), hasLength(outgoing ? 0 : 1));
+        },
+      );
+    }
+  }
 
   test('clearing the history keeps no row for any message, and a re-fold '
       'inserts none', () async {

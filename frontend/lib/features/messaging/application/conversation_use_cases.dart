@@ -116,6 +116,11 @@ final class SendConversationEvents {
         SecurityFailure(SecurityFailureKind.policyBlocked),
       );
     }
+    final allowed = await repository.requireOriginalSender(
+      messageId: messageId,
+      senderUserId: currentUserId,
+    );
+    if (allowed is FailureResult<void>) return allowed;
     final rearmed = await fanout.retryFailedSend('application:$messageId');
     if (rearmed case FailureResult(failure: final failure)) {
       return Result.failure(failure);
@@ -635,6 +640,7 @@ final class SendConversationEvents {
         conversationKind: conversation.kind.index,
         peerUserId: conversation.peerUserId,
         localOrigin: true,
+        expectedDeleteVersion: conversation.deleteVersion,
         authenticatedAt: clock.now().toUtc(),
       ),
     );
@@ -703,6 +709,7 @@ final class SendConversationEvents {
         DirectConversationTarget() => _deriveDirect(
           currentUserId,
           target.peerUserId,
+          target.deleteVersion,
         ),
         SavedConversationTarget() => _deriveSaved(currentUserId),
         GroupConversationTarget() => _existingGroup(target.groupId),
@@ -731,6 +738,7 @@ final class SendConversationEvents {
   Future<Result<_OutboundConversation>> _deriveDirect(
     String currentUserId,
     String peerUserId,
+    int? deleteVersion,
   ) async {
     if (currentUserId.toLowerCase() == peerUserId.toLowerCase()) {
       return const Result.failure(
@@ -747,6 +755,7 @@ final class SendConversationEvents {
           id: id,
           kind: ConversationKind.direct,
           peerUserId: peerUserId.toLowerCase(),
+          deleteVersion: deleteVersion,
         ),
       ),
       onFailure: Result.failure,
@@ -788,6 +797,7 @@ final class SendConversationEvents {
               id: _hexBytes(conversation.conversationId, expectedLength: 32),
               kind: conversation.kind,
               peerUserId: conversation.peerUserId,
+              deleteVersion: conversation.deleteVersion,
             ),
           );
         } on Object {
@@ -813,9 +823,14 @@ final class ManageLocalConversationState {
   final AttachmentSweepPort attachments;
 
   Future<Result<void>> saveDraft({
+    int? historyVersion,
     required String conversationId,
     required String? text,
-  }) => repository.saveDraft(conversationId: conversationId, text: text);
+  }) => repository.saveDraft(
+    conversationId: conversationId,
+    text: text,
+    historyVersion: historyVersion,
+  );
 
   Future<Result<void>> mute({
     required String conversationId,
@@ -841,7 +856,10 @@ final class ManageLocalConversationState {
     required bool starred,
   }) => repository.setStar(messageId: messageId, starred: starred);
 
-  /// Clears the conversation's history on this device.
+  Future<Result<void>> clearHistory(String conversationId) =>
+      _thenSweep(repository.clearHistory(conversationId));
+
+  /// Removes the chat and cancels pending direct sends on this device.
   Future<Result<void>> deleteConversationForMe(String conversationId) =>
       _thenSweep(repository.deleteConversationForMe(conversationId));
 
@@ -1030,12 +1048,14 @@ final class _NewEventIdentity {
 
 final class _OutboundConversation {
   _OutboundConversation({
+    this.deleteVersion,
     required Uint8List id,
     required this.kind,
     required this.peerUserId,
   }) : id = Uint8List.fromList(id);
 
   final Uint8List id;
+  final int? deleteVersion;
   final ConversationKind kind;
   final String? peerUserId;
 }

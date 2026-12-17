@@ -5,7 +5,6 @@ import 'package:communication_platform/core/protocol/attachment_crypto_model.dar
 import 'package:communication_platform/features/groups/domain/group_model.dart';
 import 'package:communication_platform/features/groups/infrastructure/drift_group_repository.dart';
 import 'package:communication_platform/features/local_storage/infrastructure/database/local_database.dart';
-import 'package:communication_platform/features/local_storage/infrastructure/database/stored_attachment_descriptor.dart';
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/synchronization/domain/sync_model.dart';
 import 'package:drift/drift.dart';
@@ -168,7 +167,7 @@ final class DriftApplicationEventProjector {
             );
 
     // `sort_key` is the newest message already projected into this
-    // conversation, refreshed by `_refreshConversationAggregates` at the end of
+    // conversation, refreshed by `database.refreshConversationAggregates` at the end of
     // every apply. The row is in hand, so the floor costs no read at all.
     final orderingMs = _orderingTimestamp(
       event,
@@ -312,7 +311,23 @@ final class DriftApplicationEventProjector {
         roster: roster,
       );
     }
-    await _refreshConversationAggregates(conversation.conversationId);
+    if (conversation.kind == ConversationKind.direct.index &&
+        conversation.tombstoned &&
+        fact.row.kind == ApplicationEventKind.messageCreate.wireValue) {
+      // Only a newly admitted, actually projected creation can reopen a DM.
+      // Reconciliation, duplicate checks and full rebuilds never enter here.
+      final created = database.selectOnly(database.messages)
+        ..addColumns([database.messages.conversationId])
+        ..where(
+          database.messages.conversationId.equals(conversation.conversationId) &
+              database.messages.orderingEventId.equals(fact.row.eventId) &
+              database.messages.deletedForMe.equals(false),
+        );
+      await (database.update(database.conversations)
+            ..where((c) => c.conversationId.isInQuery(created)))
+          .write(const ConversationsCompanion(tombstoned: Value(false)));
+    }
+    await database.refreshConversationAggregates(conversation.conversationId);
   }
 
   /// Writes, or removes, the projection of one message.
@@ -487,85 +502,6 @@ final class DriftApplicationEventProjector {
       case null:
         return const {};
     }
-  }
-
-  /// The conversation-level aggregates, read back from what was projected.
-  ///
-  /// Both paths call this, which is what makes "identical to what a rebuild
-  /// would produce" true by construction rather than by argument: there is one
-  /// definition of the conversation's preview, ordering key, last activity and
-  /// unread count, and it is a function of the message rows rather than of
-  /// whichever messages the caller happened to touch.
-  ///
-  /// Neither read is a pass over the conversation. The newest message is one
-  /// entry and one row through `messages_conversation_ordering`, whose column
-  /// order is this exact `ORDER BY` ([ADR-062](../../../../docs/architecture/decisions/062-timeline-window.md)); the unread count
-  /// reads `messages_unread_by_conversation`, which is partial and therefore
-  /// holds only the rows being counted.
-  Future<void> _refreshConversationAggregates(String conversationId) async {
-    final latest =
-        await (database.select(database.messages)
-              ..where((row) => row.conversationId.equals(conversationId))
-              ..orderBy([
-                (row) => OrderingTerm.desc(row.orderingMs),
-                (row) => OrderingTerm.desc(row.orderingEventId),
-              ])
-              ..limit(1))
-            .getSingleOrNull();
-    // `COUNT(*)` rather than `COUNT(message_id)`, because it needs no column
-    // and the partial index is therefore covering: the count reads index
-    // entries and no message rows at all.
-    final unread = countAll();
-    final counted =
-        await (database.selectOnly(database.messages)
-              ..addColumns([unread])
-              ..where(
-                database.messages.conversationId.equals(conversationId) &
-                    _unreadRows,
-              ))
-            .getSingle();
-    await (database.update(
-      database.conversations,
-    )..where((row) => row.conversationId.equals(conversationId))).write(
-      ConversationsCompanion(
-        listProjectionCiphertext: Value(
-          latest == null ? Uint8List(0) : await _listPreview(latest),
-        ),
-        sortKey: Value(latest?.orderingMs ?? 0),
-        lastActivityEventId: Value(latest?.orderingEventId),
-        unreadCount: Value(counted.read(unread) ?? 0),
-      ),
-    );
-  }
-
-  /// What the Chats list shows for [latest]: its text, or, when it carries an
-  /// attachment and no caption, the display name of its first attachment
-  /// (ADR-089 D10).
-  ///
-  /// The first attachment is the first row written for the message, which is
-  /// the first of the descriptor list: the rows of a message are inserted in
-  /// that order and a re-fold keeps them. One indexed read, and only for a
-  /// message with no text; a message deleted for everyone has neither.
-  Future<Uint8List> _listPreview(Message latest) async {
-    if (latest.projectionCiphertext.isNotEmpty || latest.deletedForEveryone) {
-      return latest.projectionCiphertext;
-    }
-    final first = await database
-        .customSelect(
-          'SELECT encrypted_descriptor FROM attachments '
-          'WHERE message_id = ? ORDER BY rowid LIMIT 1',
-          variables: [Variable<String>(latest.messageId)],
-          readsFrom: {database.attachments},
-        )
-        .getSingleOrNull();
-    final descriptor = first == null
-        ? null
-        : decodeStoredAttachmentDescriptor(
-            first.read<Uint8List>('encrypted_descriptor'),
-          );
-    return descriptor == null
-        ? Uint8List(0)
-        : Uint8List.fromList(utf8.encode(descriptor.displayName));
   }
 
   Future<void> retainUnsupportedInsideTransaction(
@@ -878,7 +814,7 @@ final class DriftApplicationEventProjector {
     await (database.delete(
       database.messages,
     )..where((row) => row.conversationId.equals(conversationId))).go();
-    await _refreshConversationAggregates(conversationId);
+    await database.refreshConversationAggregates(conversationId);
   }
 
   Future<void> _rebuildConversation(
@@ -977,7 +913,7 @@ final class DriftApplicationEventProjector {
       staleMessages.where((row) => row.messageId.isNotIn(projectedMessageIds));
     }
     await staleMessages.go();
-    await _refreshConversationAggregates(conversationId);
+    await database.refreshConversationAggregates(conversationId);
   }
 
   /// One message's projection, from the facts about that message.
@@ -1176,7 +1112,7 @@ final class DriftApplicationEventProjector {
       edited: winnerEdit != null,
       deletedForEveryone: deletedForEveryone,
       deletedForMe: localState?.deletedForMe ?? false,
-      pinned: pinned,
+      pinned: pinned && !(localState?.deletedForMe ?? false),
       unread: unread,
       reactions: reactions,
       receipts: receipts,
@@ -1760,16 +1696,6 @@ int _compareMutationFacts(_EventFact left, _EventFact right) {
   final counter = left.row.senderCounter.compareTo(right.row.senderCounter);
   return counter != 0 ? counter : left.row.eventId.compareTo(right.row.eventId);
 }
-
-/// `unread`, unbound.
-///
-/// `messages_unread_by_conversation` is partial, and SQLite will only choose a
-/// partial index when the query's `WHERE` provably implies the index's. A bound
-/// `unread = ?` does not: the value is unknown when the statement is prepared,
-/// and the planner falls back to the ordering index and a row lookup for every
-/// message in the conversation — which is the linear pass the incremental path
-/// exists to remove, reintroduced in the one query that closes it.
-const _unreadRows = CustomExpression<bool>('unread');
 
 /// The projected body, as the map that is both stored and folded.
 ///

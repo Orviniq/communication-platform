@@ -63,6 +63,7 @@ abstract interface class ConversationRepositoryPort implements RepositoryPort {
   Future<Result<ConversationSummary?>> readConversation(String conversationId);
 
   Future<Result<void>> saveDraft({
+    int? historyVersion,
     required String conversationId,
     required String? text,
   });
@@ -83,6 +84,10 @@ abstract interface class ConversationRepositoryPort implements RepositoryPort {
     required String messageId,
     required bool starred,
   });
+
+  Stream<LocalHistory> watchLocalHistory(String conversationId);
+
+  Future<Result<void>> clearHistory(String conversationId);
 
   Future<Result<void>> deleteConversationForMe(String conversationId);
 

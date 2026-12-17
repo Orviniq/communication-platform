@@ -10,6 +10,7 @@ import 'package:communication_platform/features/messaging/presentation/chat_atta
 import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_composer_builder.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_forward.dart';
+import 'package:communication_platform/features/messaging/presentation/chat_history_sheets.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_pinned_banner.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_timeline_adapter.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
@@ -38,6 +39,8 @@ class ChatConversationView extends StatefulWidget {
     this.onNotifyAgain,
     this.onUnblock,
     this.initialDraft,
+    this.historyVersion,
+    this.sheets,
     this.forwardTargets,
     this.attachments = ChatAttachmentAvailability.notBuilt,
     this.uploads,
@@ -71,6 +74,10 @@ class ChatConversationView extends StatefulWidget {
   final VoidCallback? onUnblock;
   final String? initialDraft;
 
+  /// Null until this chat's first local history snapshot arrives.
+  final int? historyVersion;
+  final ChatHistorySheets? sheets;
+
   /// What the composer's paperclip does here.
   final ChatAttachmentAvailability attachments;
 
@@ -103,6 +110,7 @@ class ChatConversationView extends StatefulWidget {
 }
 
 class _ChatConversationViewState extends State<ChatConversationView> {
+  late final _sheets = widget.sheets ?? ChatHistorySheets();
   final GlobalKey<ChatComposerBuilderState> _composerKey = GlobalKey();
 
   /// The last jump a tap here asked for. Every tap makes a new request, so a
@@ -115,11 +123,44 @@ class _ChatConversationViewState extends State<ChatConversationView> {
   @override
   void didUpdateWidget(covariant ChatConversationView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final reset =
+        (oldWidget.historyVersion != null &&
+            widget.historyVersion != oldWidget.historyVersion) ||
+        widget.model.conversationId != oldWidget.model.conversationId;
+    if (reset ||
+        !identical(widget.model.messages, oldWidget.model.messages) ||
+        !identical(
+          widget.model.pinnedMessages,
+          oldWidget.model.pinnedMessages,
+        )) {
+      final live = {
+        for (final m in [
+          ...widget.model.messages,
+          ...widget.model.pinnedMessages,
+        ])
+          if (!m.deleted) m.id,
+      };
+      if (reset ||
+          oldWidget.model.messages.any(
+            (m) => !m.deleted && !live.contains(m.id),
+          ) ||
+          oldWidget.model.pinnedMessages.any((m) => !live.contains(m.id))) {
+        _sheets.invalidate();
+        _composerKey.currentState?.forgetRemoved(live, reset: reset);
+        _jump = null;
+      }
+    }
     if (widget.peerUserId != oldWidget.peerUserId ||
         (oldWidget.dailyNoticeSentToday && !widget.dailyNoticeSentToday)) {
       _notifiedToday = false;
       _notifyInFlight = false;
     }
+  }
+
+  @override
+  void dispose() {
+    _sheets.invalidate();
+    super.dispose();
   }
 
   Future<void> _handleNotifyAgain() async {
@@ -209,7 +250,12 @@ class _ChatConversationViewState extends State<ChatConversationView> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ChatHistoryScope(
+    sheets: _sheets,
+    child: Builder(builder: _buildChat),
+  );
+
+  Widget _buildChat(BuildContext context) {
     final strings = AppLocalizations.of(context);
     final model = ChatTimelineViewModel(
       state: widget.model.state,
@@ -294,13 +340,13 @@ class _ChatConversationViewState extends State<ChatConversationView> {
             AppIconButton(
               icon: AppIcons.search,
               semanticLabel: strings.chatSearchAction,
-              onPressed: _showSearch,
+              onPressed: () => _showSearch(context),
               kind: AppButtonKind.ghost,
             ),
             AppIconButton(
               icon: AppIcons.more,
               semanticLabel: strings.chatMoreAction,
-              onPressed: _showConversationMenu,
+              onPressed: () => _showConversationMenu(context),
               kind: AppButtonKind.ghost,
             ),
           ],
@@ -313,7 +359,7 @@ class _ChatConversationViewState extends State<ChatConversationView> {
                 onJump: () => _handleIntent(
                   JumpToMessageIntent(widget.model.pinnedMessages.first.id),
                 ),
-                onExpand: _showPinnedMessages,
+                onExpand: () => _showPinnedMessages(context),
               ),
             Expanded(
               child: Center(
@@ -447,17 +493,18 @@ class _ChatConversationViewState extends State<ChatConversationView> {
     );
   }
 
-  Future<void> _showSearch() => showConversationSearch(
+  Future<void> _showSearch(BuildContext context) => showConversationSearch(
     context: context,
     messages: widget.model.messages,
     onJumpToMessage: (id) => _handleIntent(JumpToMessageIntent(id)),
   );
 
-  Future<void> _showPinnedMessages() => showChatPinnedMessages(
-    context: context,
-    pinned: widget.model.pinnedMessages,
-    onIntent: _handleIntent,
-  );
+  Future<void> _showPinnedMessages(BuildContext context) =>
+      showChatPinnedMessages(
+        context: context,
+        pinned: widget.model.pinnedMessages,
+        onIntent: _handleIntent,
+      );
 
   Future<void> _showForwardPicker(ChatMessageViewModel message) =>
       showChatForwardPicker(
@@ -466,44 +513,26 @@ class _ChatConversationViewState extends State<ChatConversationView> {
         // Resolved here, once, because here is where it is wanted.
         targets:
             widget.forwardTargets?.call() ?? const <ChatListItemViewModel>[],
-        onForward: (targets) => widget.onIntent(
-          ForwardToConversationsIntent(message: message, targets: targets),
-        ),
+        onForward: (targets) {
+          if (!mounted) return;
+          final current = widget.model.messages
+              .where((m) => m.id == message.id && !m.deleted)
+              .firstOrNull;
+          if (current != null) {
+            widget.onIntent(
+              ForwardToConversationsIntent(message: current, targets: targets),
+            );
+          }
+        },
       );
 
-  /// Clearing is local, and the dialog says so.
-  ///
-  /// It removes this device's copy of the conversation and nothing else:
-  /// the peer keeps theirs, this account's other devices keep theirs, and no
-  /// request is sent asking anybody to forget anything. Wording that implied
-  /// otherwise would be the promise §17 forbids a destructive dialog from
-  /// making.
   Future<void> _confirmClearHistory() async {
-    final strings = AppLocalizations.of(context);
-    final confirmed = await showAppDialog<bool>(
-      context: context,
-      title: strings.chatClearHistoryTitle,
-      body: strings.chatClearHistoryBody,
-      actions: [
-        AppButton(
-          label: strings.chatCancelAction,
-          kind: AppButtonKind.ghost,
-          onPressed: () => popAppModal<bool>(context, false),
-        ),
-        AppButton(
-          key: const ValueKey('chat-clear-history-confirm'),
-          label: strings.chatClearHistoryAction,
-          kind: AppButtonKind.danger,
-          onPressed: () => popAppModal<bool>(context, true),
-        ),
-      ],
-    );
-    if (confirmed ?? false) {
+    if (await confirmClearHistory(context) && mounted) {
       _handleIntent(const ClearConversationHistoryIntent());
     }
   }
 
-  Future<void> _showConversationMenu() async {
+  Future<void> _showConversationMenu(BuildContext context) async {
     final strings = AppLocalizations.of(context);
     await showAppSheet<void>(
       context: context,
@@ -529,7 +558,7 @@ class _ChatConversationViewState extends State<ChatConversationView> {
             icon: AppIcons.pin,
             onTap: () {
               popAppModal(context);
-              unawaited(_showPinnedMessages());
+              unawaited(_showPinnedMessages(context));
             },
           ),
           if (widget.onToggleBlock != null)

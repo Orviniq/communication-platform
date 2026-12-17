@@ -410,6 +410,10 @@ Future<void> _pumpDirectChat(
       typingProjectionsProvider.overrideWith(
         (ref, id) => Stream.value(const []),
       ),
+      localHistoryProvider.overrideWith(
+        (ref, id) =>
+            Stream.value((historyVersion: 0, deleteVersion: 0, draft: null)),
+      ),
       conversationDraftProvider.overrideWith((ref, id) => null),
       peerStatusProvider.overrideWith((ref, id) => const Stream.empty()),
       attachmentCacheRootProvider.overrideWith(

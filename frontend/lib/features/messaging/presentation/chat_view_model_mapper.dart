@@ -95,6 +95,7 @@ abstract final class ChatViewModelMapper {
                   summary.peerUserId != null
               ? peerAvatarSeed?.call(summary.peerUserId!)
               : null,
+          deleteVersion: summary.deleteVersion,
           group: summary.kind == ConversationKind.group,
         ),
     ];
@@ -175,8 +176,8 @@ abstract final class ChatViewModelMapper {
           : message.attachments.every((attachment) => attachment.isInlineImage)
           ? ChatTimelineContentKind.image
           : ChatTimelineContentKind.attachment,
-      text: message.text,
-      attachments: message.attachments,
+      text: message.deletedForMe ? null : message.text,
+      attachments: message.deletedForMe ? const [] : message.attachments,
       attachmentStates: message.attachmentStates,
       timestamp: DateTime.fromMillisecondsSinceEpoch(
         message.createdMs,
@@ -191,16 +192,27 @@ abstract final class ChatViewModelMapper {
       starred: message.starred,
       unread: !outgoing && message.unread,
       timestampSkewed: message.timestampState == MessageTimestampState.skewed,
-      canEdit: !group && outgoing && !message.deletedForEveryone,
+      canEdit:
+          !group &&
+          outgoing &&
+          !message.deletedForEveryone &&
+          !message.deletedForMe,
       // A group member deletes an own message for everyone, and the owner
       // and the admins others' messages as their roles allow (ADR-096 D4,
       // D5).
       canDeleteForEveryone:
-          (outgoing || moderated) && !message.deletedForEveryone,
-      canPin: !group || moderation.pin,
+          (outgoing || moderated) &&
+          !message.deletedForEveryone &&
+          !message.deletedForMe,
+      canPin: !message.deletedForMe && (!group || moderation.pin),
       replyToMessageId: message.replyToMessageId,
       replyAuthor: replyAuthor,
-      replyQuote: _quoteOf(reply) ?? message.quoteFallback,
+      replyQuote:
+          message.deletedForMe ||
+              (reply?.deletedForMe ?? false) ||
+              (reply?.deletedForEveryone ?? false)
+          ? null
+          : _quoteOf(reply) ?? message.quoteFallback,
       reactions: [
         for (final entry in reactionCounts.entries)
           ChatReactionViewModel(

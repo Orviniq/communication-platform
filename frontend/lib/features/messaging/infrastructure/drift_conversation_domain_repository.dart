@@ -17,7 +17,27 @@ import 'package:drift/drift.dart';
 
 final class DriftConversationDomainRepository extends DriftRepositoryBase
     implements ConversationRepositoryPort {
-  const DriftConversationDomainRepository(super.database);
+  const DriftConversationDomainRepository(
+    super.database, {
+    this.onDirectDeleted,
+  });
+
+  final void Function(String conversationId, int version)? onDirectDeleted;
+
+  @override
+  Stream<LocalHistory> watchLocalHistory(String conversationId) {
+    return (database.select(database.conversations)
+          ..where((row) => row.conversationId.equals(conversationId)))
+        .watchSingleOrNull()
+        .map(
+          (row) => (
+            historyVersion: row?.historyVersion ?? 0,
+            deleteVersion: row?.deleteVersion ?? 0,
+            draft: _optionalText(row?.draftCiphertext),
+          ),
+        )
+        .distinct((old, next) => old.historyVersion == next.historyVersion);
+  }
 
   @override
   Stream<List<ConversationSummary>> watchConversations(String currentUserId) {
@@ -50,7 +70,11 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
     required ConversationMessageWindow window,
   }) {
     final query = database.select(database.messages)
-      ..where((row) => row.conversationId.equals(conversationId))
+      ..where(
+        (row) =>
+            row.conversationId.equals(conversationId) &
+            row.deletedForMe.equals(false),
+      )
       // Newest first, so a count-bounded window stops at the newest end and a
       // range-bounded one walks the index in the direction it is already
       // sorted. The page is reversed once, in memory, before it is handed on.
@@ -148,6 +172,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
         ])
         ..where(
           database.messages.conversationId.equals(conversationId) &
+              database.messages.deletedForMe.equals(false) &
               _strictlyBefore(database.messages, before),
         )
         ..orderBy([
@@ -187,6 +212,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
           await (database.select(database.messages)..where(
                 (item) =>
                     item.messageId.equals(messageId) &
+                    item.deletedForMe.equals(false) &
                     item.conversationId.equals(conversationId),
               ))
               .getSingleOrNull();
@@ -277,7 +303,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
     return true;
   }
 
-  /// Everything one emission of [watchMessages] needs, in five statements.
+  /// Everything one emission of [watchMessages] needs, plus a target lookup for replies.
   ///
   /// Four of them are set-based over the whole window rather than per message,
   /// which is the N+1 this replaces: the timeline used to run one reaction, one
@@ -304,11 +330,32 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
     final reactions = await _reactionsIn(conversationId, oldest);
     final receipts = await _receiptStatesIn(conversationId, oldest);
     final attachments = await _attachmentsIn(conversationId, oldest);
+    // The original may be older than this window. Look up only referenced
+    // targets, without binding a parameter per loaded message.
+    final hidden = <String>{};
+    if (newestFirst.any((m) => m.replyToMessageId != null)) {
+      final m = database.messages;
+      final targets = database.selectOnly(m)
+        ..addColumns([m.replyToMessageId])
+        ..where(_windowOf(conversationId, oldest));
+      final rows =
+          await (database.selectOnly(m)
+                ..addColumns([m.messageId])
+                ..where(
+                  m.conversationId.equals(conversationId) &
+                      m.messageId.isInQuery(targets) &
+                      (m.deletedForMe.equals(true) |
+                          m.deletedForEveryone.equals(true)),
+                ))
+              .get();
+      hidden.addAll(rows.map((r) => r.read(m.messageId)!));
+    }
     return ConversationMessagePage(
       messages: List.unmodifiable([
         for (final row in newestFirst.reversed)
           _message(
             row,
+            hideQuote: hidden.contains(row.replyToMessageId),
             reactions: reactions[row.messageId] ?? const [],
             receiptState: receipts[row.messageId] ?? MessageReceiptState.none,
             attachments: attachments[row.messageId] ?? const [],
@@ -326,6 +373,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
     ConversationMessageCursor oldest,
   ) =>
       database.messages.conversationId.equals(conversationId) &
+      database.messages.deletedForMe.equals(false) &
       _atOrAfter(database.messages, oldest);
 
   Future<bool> _existsBefore(
@@ -336,6 +384,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
       ..addColumns([database.messages.messageId])
       ..where(
         database.messages.conversationId.equals(conversationId) &
+            database.messages.deletedForMe.equals(false) &
             _strictlyBefore(database.messages, oldest),
       )
       ..limit(1);
@@ -430,7 +479,8 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
   /// `messages_pinned_by_conversation` holds only pinned rows — which is also
   /// why the predicate is spelled `pinned` and not `pinned = ?`: a bound
   /// parameter proves nothing at prepare time, so SQLite will not choose a
-  /// partial index for it.
+  /// partial index for it. Keep the visibility check as NOT deleted_for_me
+  /// here and below. An equality makes SQLite prefer the broader ordering index.
   Future<List<ConversationMessage>> _pinnedMessages(
     String conversationId,
   ) async {
@@ -439,7 +489,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
               (row) =>
                   row.conversationId.equals(conversationId) &
                   _pinnedRows &
-                  row.deletedForMe.equals(false),
+                  row.deletedForMe.not(),
             ))
             .get();
     // Ordered here rather than in SQL, and not for tidiness: an `ORDER BY` on
@@ -480,7 +530,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
       ])
       ..where(
         _pinnedRows &
-            database.messages.deletedForMe.equals(false) &
+            database.messages.deletedForMe.not() &
             database.messages.conversationId.isIn(conversationIds),
       );
     final grouped = <String, Set<String>>{};
@@ -500,6 +550,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
       conversationId: row.conversationId,
       kind: ConversationKind.values[row.kind],
       peerUserId: row.peerUserId,
+      deleteVersion: row.deleteVersion,
       lastMessage: _optionalText(row.listProjectionCiphertext),
       lastActivityMs: row.sortKey,
       unreadCount: row.unreadCount,
@@ -513,6 +564,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
 
   ConversationMessage _message(
     Message row, {
+    bool hideQuote = true,
     required List<MessageReaction> reactions,
     required MessageReceiptState receiptState,
     required List<_DecodedAttachment> attachments,
@@ -532,7 +584,9 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
         for (final attachment in attachments) attachment.state,
       ]),
       replyToMessageId: row.replyToMessageId,
-      quoteFallback: _optionalText(row.quoteFallbackCiphertext),
+      quoteFallback: hideQuote || row.deletedForEveryone
+          ? null
+          : _optionalText(row.quoteFallbackCiphertext),
       createdMs: row.createdAt.millisecondsSinceEpoch,
       orderingMs: row.orderingMs,
       orderingEventId: row.orderingEventId,
@@ -630,7 +684,9 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
       final message = await (database.select(
         database.messages,
       )..where((row) => row.messageId.equals(messageId))).getSingleOrNull();
-      if (message == null) {
+      if (message == null ||
+          message.deletedForMe ||
+          message.deletedForEveryone) {
         return const Result.failure(
           ValidationFailure(ValidationFailureKind.invalidInput),
         );
@@ -675,6 +731,7 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
 
   @override
   Future<Result<void>> saveDraft({
+    int? historyVersion,
     required String conversationId,
     required String? text,
   }) {
@@ -691,17 +748,22 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
     }
     return runWrite(() async {
       final updated =
-          await (database.update(
-            database.conversations,
-          )..where((row) => row.conversationId.equals(conversationId))).write(
-            ConversationsCompanion(
-              draftCiphertext: Value(
-                text == null || text.isEmpty
-                    ? null
-                    : Uint8List.fromList(utf8.encode(text)),
-              ),
-            ),
-          );
+          await (database.update(database.conversations)..where(
+                (row) =>
+                    row.conversationId.equals(conversationId) &
+                    (historyVersion == null
+                        ? const Constant(true)
+                        : row.historyVersion.equals(historyVersion)),
+              ))
+              .write(
+                ConversationsCompanion(
+                  draftCiphertext: Value(
+                    text == null || text.isEmpty
+                        ? null
+                        : Uint8List.fromList(utf8.encode(text)),
+                  ),
+                ),
+              );
       if (updated != 1) {
         throw const _MissingConversation();
       }
@@ -746,6 +808,8 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
         )..where((row) => row.messageId.equals(messageId))).write(
           const MessagesCompanion(
             deletedForMe: Value(true),
+            pinned: Value(false),
+            starred: Value(false),
             unread: Value(false),
           ),
         );
@@ -759,7 +823,10 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
     await (database.delete(
       database.attachments,
     )..where((row) => row.messageId.equals(messageId))).go();
-    await _refreshUnreadCountForMessage(messageId);
+    final message = await (database.select(
+      database.messages,
+    )..where((m) => m.messageId.equals(messageId))).getSingle();
+    await database.refreshConversationAggregates(message.conversationId);
   });
 
   @override
@@ -768,8 +835,11 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
     required bool starred,
   }) => runWrite(() async {
     final updated =
-        await (database.update(database.messages)
-              ..where((row) => row.messageId.equals(messageId)))
+        await (database.update(database.messages)..where(
+              (row) =>
+                  row.messageId.equals(messageId) &
+                  row.deletedForMe.equals(false),
+            ))
             .write(MessagesCompanion(starred: Value(starred)));
     if (updated != 1) {
       throw const _MissingMessage();
@@ -777,25 +847,58 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
   });
 
   @override
+  Future<Result<void>> clearHistory(String conversationId) =>
+      _removeHistory(conversationId, delete: false);
+
+  @override
   Future<Result<void>> deleteConversationForMe(String conversationId) =>
-      runWrite(() async {
-        // Every message is deleted for me below, so none keeps an attachment
-        // row, as `deleteForMe` does for one (ADR-089 D10).
-        if (!await tombstoneConversationInsideTransaction(
-          database,
-          conversationId,
-        )) {
-          throw const _MissingConversation();
-        }
+      _removeHistory(conversationId, delete: true);
+
+  Future<Result<void>> _removeHistory(String id, {required bool delete}) async {
+    int? cancelledAt;
+    final result = await runWrite<void>(() async {
+      final chat = await (database.select(
+        database.conversations,
+      )..where((c) => c.conversationId.equals(id))).getSingle();
+      final direct = chat.kind == ConversationKind.direct.index;
+      if (!await tombstoneConversationInsideTransaction(
+        database,
+        id,
+        hide: delete || !direct || chat.tombstoned,
+      )) {
+        throw const _MissingConversation();
+      }
+      await (database.update(
+        database.messages,
+      )..where((m) => m.conversationId.equals(id))).write(
+        const MessagesCompanion(
+          deletedForMe: Value(true),
+          unread: Value(false),
+          pinned: Value(false),
+          starred: Value(false),
+        ),
+      );
+      if (direct) {
         await (database.update(
-          database.messages,
-        )..where((row) => row.conversationId.equals(conversationId))).write(
-          const MessagesCompanion(
-            deletedForMe: Value(true),
-            unread: Value(false),
+          database.conversations,
+        )..where((c) => c.conversationId.equals(id))).write(
+          ConversationsCompanion(
+            historyVersion: Value(chat.historyVersion + 1),
+            deleteVersion: Value(chat.deleteVersion + (delete ? 1 : 0)),
+            pinned: delete ? const Value(false) : const Value.absent(),
           ),
         );
-      });
+        if (delete) {
+          await cancelDirectSendsInsideTransaction(database, id);
+          cancelledAt = chat.deleteVersion + 1;
+        }
+      }
+    });
+    if (result is Success<void> && cancelledAt != null) {
+      onDirectDeleted?.call(id, cancelledAt!);
+    }
+    return result;
+  }
 
   @override
   Future<Result<List<String>>> markConversationRead(String conversationId) =>
@@ -982,31 +1085,6 @@ final class DriftConversationDomainRepository extends DriftRepositoryBase
             ..where((row) => row.messageId.isIn(messageIds)))
           .write(const MessagesCompanion(deliveredReceiptSent: Value(true)));
     });
-  }
-
-  Future<void> _refreshUnreadCountForMessage(String messageId) async {
-    final message = await (database.select(
-      database.messages,
-    )..where((row) => row.messageId.equals(messageId))).getSingle();
-    final countExpression = database.messages.messageId.count();
-    final countRow =
-        await (database.selectOnly(database.messages)
-              ..addColumns([countExpression])
-              ..where(
-                database.messages.conversationId.equals(
-                      message.conversationId,
-                    ) &
-                    database.messages.unread.equals(true) &
-                    database.messages.deletedForMe.equals(false),
-              ))
-            .getSingle();
-    await (database.update(
-      database.conversations,
-    )..where((row) => row.conversationId.equals(message.conversationId))).write(
-      ConversationsCompanion(
-        unreadCount: Value(countRow.read(countExpression) ?? 0),
-      ),
-    );
   }
 }
 

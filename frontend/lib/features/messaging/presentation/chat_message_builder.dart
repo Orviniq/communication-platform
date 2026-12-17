@@ -7,6 +7,7 @@ import 'package:communication_platform/app/design_system/app_text_direction.dart
 import 'package:communication_platform/app/design_system/app_tokens.dart';
 import 'package:communication_platform/core/protocol/attachment_crypto_model.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_attachment_tiles.dart';
+import 'package:communication_platform/features/messaging/presentation/chat_history_sheets.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_message_readers.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
@@ -360,7 +361,8 @@ class ChatMessageBuilder extends StatelessWidget {
         // and would put the bubble back at its maximum. A failed send is always
         // this user's own, so the column's trailing alignment is already the
         // alignment this button wants.
-        if (message.delivery == ChatDeliveryViewState.failed)
+        if (!message.deleted &&
+            message.delivery == ChatDeliveryViewState.failed)
           TextButton.icon(
             onPressed: () => onIntent(RetryMessageIntent(message)),
             icon: AppIcon(AppIcons.retry, color: colors.danger, size: 16),
@@ -428,100 +430,109 @@ class ChatMessageBuilder extends StatelessWidget {
         },
         onExpand: () => unawaited(_expandReactions(context)),
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (readers != null)
-            ChatReadersRow(
-              readers: readers,
-              messageId: message.id,
-              onOpen: () {
+      child: ChatHistoryScope.track(
+        context,
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (readers != null)
+              ChatReadersRow(
+                readers: readers,
+                messageId: message.id,
+                onOpen: () {
+                  popAppModal(context);
+                  unawaited(
+                    showChatReaderList(
+                      context: context,
+                      readers: readers,
+                      messageId: message.id,
+                    ),
+                  );
+                },
+              ),
+            _MessageAction(
+              label: strings.chatReplyAction,
+              icon: AppIcons.reply,
+              onPressed: () {
                 popAppModal(context);
-                unawaited(
-                  showChatReaderList(
-                    context: context,
-                    readers: readers,
+                onIntent(ReplyToMessageIntent(message));
+              },
+            ),
+            if (message.canEdit)
+              _MessageAction(
+                label: strings.chatEditAction,
+                icon: AppIcons.edit,
+                onPressed: () {
+                  popAppModal(context);
+                  onIntent(BeginEditMessageIntent(message));
+                },
+              ),
+            // An attachment message forwards its attachments, with or without
+            // a caption (ADR-089 D11).
+            if (!message.deleted &&
+                (message.caption != null || message.attachments.isNotEmpty))
+              _MessageAction(
+                label: strings.chatForwardAction,
+                icon: AppIcons.forward,
+                onPressed: () {
+                  popAppModal(context);
+                  onIntent(ForwardMessageIntent(message));
+                },
+              ),
+            // The caption is what an attachment message has to copy, and one
+            // with none offers nothing.
+            if (!message.deleted && message.caption != null)
+              _MessageAction(
+                label: strings.chatCopyAction,
+                icon: AppIcons.copy,
+                onPressed: () {
+                  popAppModal(context);
+                  onIntent(CopyMessageIntent(message.caption!));
+                },
+              ),
+            _MessageAction(
+              label: message.starred
+                  ? strings.chatUnstarAction
+                  : strings.chatStarAction,
+              icon: AppIcons.star,
+              onPressed: () {
+                popAppModal(context);
+                onIntent(
+                  SetStarIntent(
                     messageId: message.id,
+                    starred: !message.starred,
                   ),
                 );
               },
             ),
-          _MessageAction(
-            label: strings.chatReplyAction,
-            icon: AppIcons.reply,
-            onPressed: () {
-              popAppModal(context);
-              onIntent(ReplyToMessageIntent(message));
-            },
-          ),
-          if (message.canEdit)
+            if (message.canPin)
+              _MessageAction(
+                label: message.pinned
+                    ? strings.chatUnpinAction
+                    : strings.chatPinAction,
+                icon: AppIcons.pin,
+                onPressed: () {
+                  popAppModal(context);
+                  onIntent(
+                    SetPinIntent(
+                      messageId: message.id,
+                      pinned: !message.pinned,
+                    ),
+                  );
+                },
+              ),
             _MessageAction(
-              label: strings.chatEditAction,
-              icon: AppIcons.edit,
+              label: strings.chatDeleteAction,
+              icon: AppIcons.delete,
+              danger: true,
               onPressed: () {
                 popAppModal(context);
-                onIntent(BeginEditMessageIntent(message));
+                unawaited(_showDeleteDialog(context));
               },
             ),
-          // An attachment message forwards its attachments, with or without
-          // a caption (ADR-089 D11).
-          if (!message.deleted &&
-              (message.caption != null || message.attachments.isNotEmpty))
-            _MessageAction(
-              label: strings.chatForwardAction,
-              icon: AppIcons.forward,
-              onPressed: () {
-                popAppModal(context);
-                onIntent(ForwardMessageIntent(message));
-              },
-            ),
-          // The caption is what an attachment message has to copy, and one
-          // with none offers nothing.
-          if (!message.deleted && message.caption != null)
-            _MessageAction(
-              label: strings.chatCopyAction,
-              icon: AppIcons.copy,
-              onPressed: () {
-                popAppModal(context);
-                onIntent(CopyMessageIntent(message.caption!));
-              },
-            ),
-          _MessageAction(
-            label: message.starred
-                ? strings.chatUnstarAction
-                : strings.chatStarAction,
-            icon: AppIcons.star,
-            onPressed: () {
-              popAppModal(context);
-              onIntent(
-                SetStarIntent(messageId: message.id, starred: !message.starred),
-              );
-            },
-          ),
-          if (message.canPin)
-            _MessageAction(
-              label: message.pinned
-                  ? strings.chatUnpinAction
-                  : strings.chatPinAction,
-              icon: AppIcons.pin,
-              onPressed: () {
-                popAppModal(context);
-                onIntent(
-                  SetPinIntent(messageId: message.id, pinned: !message.pinned),
-                );
-              },
-            ),
-          _MessageAction(
-            label: strings.chatDeleteAction,
-            icon: AppIcons.delete,
-            danger: true,
-            onPressed: () {
-              popAppModal(context);
-              unawaited(_showDeleteDialog(context));
-            },
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

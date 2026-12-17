@@ -168,9 +168,14 @@ final class AttachmentUploadQuote {
 /// Where the message of an upload goes: a direct chat with [peerUserId], or
 /// Saved Messages when it is null.
 final class AttachmentUploadTarget {
-  const AttachmentUploadTarget.direct(String this.peerUserId);
+  const AttachmentUploadTarget.direct(
+    String this.peerUserId, {
+    this.deleteVersion = 0,
+  });
 
-  const AttachmentUploadTarget.saved() : peerUserId = null;
+  const AttachmentUploadTarget.saved() : peerUserId = null, deleteVersion = 0;
+
+  final int deleteVersion;
 
   final String? peerUserId;
 

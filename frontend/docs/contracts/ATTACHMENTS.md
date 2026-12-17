@@ -208,6 +208,12 @@ the preview step are in [DM Chat Screen](../ui/SCREENS.md#dm-chat-screen) and
    between the steps — and deletes its copy. A job committing its message runs on. Discard
    deletes a failed job and its copy. Bytes that already reached the server stay there
    until they expire.
+   **Delete chat** also cancels older jobs for that DM after its local transaction
+   commits. The job carries the DM's deletion version. The local echo checks that
+   version in its own transaction, so a late upload cannot recreate a deleted chat.
+   If the echo committed first, [outbox cancellation](../architecture/SYNC.md#outbox)
+   applies. Clear history and Delete for me leave uploads alone. All three actions
+   remove affected message cache references for the next sweep (ADR-089 D10).
 7. **End of session.** When the session ends (`attachmentSessionActiveProvider`, the rule
    of `voiceSessionActiveProvider`), the queue cancels every job, deletes every copy, a
    preview step's too, and takes no more.

@@ -158,8 +158,9 @@ Future<Result<void>> forwardChatMessage(
   required ChatMessageViewModel message,
   required Iterable<ChatListItemViewModel> targets,
 }) async {
-  if (message.attachments.isEmpty &&
-      (message.text == null || message.text!.trim().isEmpty)) {
+  if (message.deleted ||
+      message.attachments.isEmpty &&
+          (message.text == null || message.text!.trim().isEmpty)) {
     return const Result.failure(
       ValidationFailure(ValidationFailureKind.invalidInput),
     );
@@ -218,7 +219,10 @@ Future<Result<void>> _forwardTo(
   if (target.savedMessages) {
     destination = const SavedConversationTarget();
   } else if (target.peerUserId case final peerUserId?) {
-    destination = DirectConversationTarget(peerUserId);
+    destination = DirectConversationTarget(
+      peerUserId,
+      deleteVersion: target.deleteVersion,
+    );
   } else {
     return const Result.failure(
       ValidationFailure(ValidationFailureKind.invalidInput),

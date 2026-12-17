@@ -915,6 +915,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatsDeleteAction => 'Delete chat';
 
   @override
+  String get chatsDeleteDirectBody =>
+      'This removes the chat and its history from this phone. Unsent messages and uploads will be cancelled. Messages already submitted may still arrive. Other devices keep their copies.';
+
+  @override
   String get chatsDeleteTitle => 'Delete this chat?';
 
   @override

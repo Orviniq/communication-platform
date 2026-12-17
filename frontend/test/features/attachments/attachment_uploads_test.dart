@@ -36,6 +36,7 @@ import 'package:communication_platform/features/pairwise/infrastructure/drift_pa
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../support/application_event_harness.dart';
 import '../../support/attachment_crypto_fake.dart';
 import '../../support/attachment_descriptor_fixture.dart';
 import '../../support/attachment_platform_fake.dart';
@@ -259,6 +260,88 @@ void main() {
     });
   });
 
+  for (final delete in [false, true]) {
+    test(
+      'an upload inside encode races history and a new arrival, delete=$delete',
+      () async {
+        final repo = DriftConversationDomainRepository(database);
+        final protocol = _Protocol();
+        final sender = SendConversationEvents(
+          repository: repo,
+          protocol: protocol,
+          fanout: PairwiseApplicationFanoutAdapter(
+            PairwiseFanoutCoordinator(
+              store: DriftPairwiseTransportStore(database),
+              liveDevices: _Unused(),
+              claims: _Unused(),
+              crypto: _Unused(),
+              clock: clock,
+            ),
+          ),
+          clock: clock,
+          attachments: const _NoSweep(),
+        );
+        final first = await sender.sendText(
+          currentUserId: localUserId,
+          currentDeviceId: localDeviceId,
+          target: const DirectConversationTarget(peerUserId),
+          text: 'first',
+        );
+        expect(first, isA<Success<SendMessageOutcome>>());
+        final id = protocolBytesToHex(seededBytes(9, 32));
+        final uploads = queue(
+          resolveMessages: () async => _SendAttachments(sender),
+        );
+        final copy = await picked();
+        final gate = Completer<void>();
+        protocol.attachmentGate = gate;
+        enqueue(uploads, copy, conversationId: id);
+        await protocol.encoding.future;
+        expect(
+          delete
+              ? await repo.deleteConversationForMe(id)
+              : await repo.clearHistory(id),
+          isA<Success<void>>(),
+        );
+        await applyCommit(
+          database,
+          applicationCommit(
+            eventId: sequentialId(101),
+            kind: ApplicationEventKind.messageCreate,
+            senderUser: peerUserId,
+            senderDevice: peerDeviceId,
+            counter: 1,
+            body: MessageCreateBody(
+              messageId: sequentialId(101),
+              text: 'arrival',
+            ),
+          ),
+        );
+        gate.complete();
+        await _until(() => uploads.jobs.isEmpty);
+        final chats = await repo.watchConversations(localUserId).first;
+        expect(chats.single.unreadCount, 1);
+        final page = await repo
+            .watchMessages(
+              currentUserId: localUserId,
+              conversationId: id,
+              window: const NewestConversationMessages(5),
+            )
+            .first;
+        expect(page.messages.where((m) => m.text == 'arrival'), hasLength(1));
+        expect(page.messages.length, delete ? 1 : 2);
+        expect(
+          await database.select(database.attachments).get(),
+          hasLength(delete ? 0 : 1),
+        );
+        expect(
+          await database.select(database.pendingSendPreparations).get(),
+          hasLength(delete ? 0 : 2),
+        );
+      },
+    );
+  }
+
   test('the committed message names the attachment, and the copy becomes '
       'the cached file', () async {
     final sender = SendConversationEvents(
@@ -454,6 +537,25 @@ void main() {
     expect(messages.sent, hasLength(1));
   });
 
+  test(
+    'chat deletion stops upload completion and only its waiting jobs',
+    () async {
+      transport.gate = Completer<void>();
+      final uploads = queue();
+      final first = enqueue(uploads, await picked());
+      enqueue(uploads, await picked());
+      enqueue(uploads, await picked(), conversationId: 'other');
+      await _until(
+        () =>
+            jobOf(uploads, first.id)?.state == AttachmentUploadState.uploading,
+      );
+      await uploads.cancelConversation('c-1', 1);
+      transport.gate!.complete();
+      await _until(() => uploads.jobs.isEmpty);
+      expect(messages.sent, hasLength(1));
+      expect(holds.live, isEmpty);
+    },
+  );
   group('cancel', () {
     test('during encryption deletes the copy and the job', () async {
       final started = Completer<void>();
@@ -876,7 +978,10 @@ final class _SendAttachments implements AttachmentMessagePort {
     final sent = await sender.sendAttachments(
       currentUserId: localUserId,
       currentDeviceId: localDeviceId,
-      target: DirectConversationTarget(target.peerUserId!),
+      target: DirectConversationTarget(
+        target.peerUserId!,
+        deleteVersion: target.deleteVersion,
+      ),
       attachments: [descriptor],
       caption: caption,
       imageMessage: imageMessage,
@@ -917,10 +1022,17 @@ final class _RowProbe implements AttachmentMessagePort {
 
 final class _Protocol implements ApplicationProtocolPort {
   var _events = 0;
+  final encoding = Completer<void>();
+  Completer<void>? attachmentGate;
 
   @override
-  Future<Result<Uint8List>> encode(ApplicationEventRecord event) async =>
-      Result.success(Uint8List.fromList([1, 2, 3, ...event.eventId]));
+  Future<Result<Uint8List>> encode(ApplicationEventRecord event) async {
+    if (attachmentGate != null) {
+      encoding.complete();
+      await attachmentGate!.future;
+    }
+    return Result.success(Uint8List.fromList([1, 2, 3, ...event.eventId]));
+  }
 
   @override
   Future<Result<DecodedApplicationEvent>> decode(Uint8List bytes) =>

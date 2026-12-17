@@ -80,7 +80,7 @@ void main() {
   }
 
   test(
-    'the timeline reads a conversation through its ordering index',
+    'the timeline reads only visible rows through the ordering index',
     () async {
       final plans = await plansOf(() async {
         await repository
@@ -112,7 +112,7 @@ void main() {
       expect(
         plans.first.details.single,
         'SEARCH messages USING INDEX messages_conversation_ordering '
-        '(conversation_id=?)',
+        '(conversation_id=? AND deleted_for_me=?)',
       );
       // The pins, through the partial index, which holds only pinned rows.
       expect(
@@ -132,8 +132,8 @@ void main() {
           (plan) => plan.details.any(
             (detail) => detail.contains(
               'SEARCH messages USING COVERING INDEX '
-              'messages_conversation_ordering (conversation_id=? AND '
-              'ordering_ms<?)',
+              'messages_conversation_ordering '
+              '(conversation_id=? AND deleted_for_me=? AND ordering_ms<?)',
             ),
           ),
         ),
@@ -147,7 +147,7 @@ void main() {
             (detail) => detail.contains(
               'SEARCH messages USING COVERING INDEX '
               'messages_conversation_ordering '
-              '(conversation_id=? AND ordering_ms>?)',
+              '(conversation_id=? AND deleted_for_me=? AND ordering_ms>?)',
             ),
           ),
         ),
@@ -187,7 +187,7 @@ void main() {
     expect(
       plans.single.details.single,
       'SEARCH messages USING COVERING INDEX messages_conversation_ordering '
-      '(conversation_id=? AND ordering_ms<?)',
+      '(conversation_id=? AND deleted_for_me=? AND ordering_ms<?)',
     );
   });
 
@@ -263,7 +263,7 @@ void main() {
             (detail) =>
                 detail ==
                 'SEARCH messages USING INDEX messages_conversation_ordering '
-                    '(conversation_id=?)',
+                    '(conversation_id=? AND deleted_for_me=?)',
           ),
         ),
         isTrue,

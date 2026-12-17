@@ -97,12 +97,12 @@ void main() {
       expect(await repository.deleteForMe('message'), isA<Success<void>>());
       expect(
         await repository.setStar(messageId: 'message', starred: true),
-        isA<Success<void>>(),
+        isA<FailureResult<void>>(),
       );
 
       final summary =
           (await repository.watchConversations('current').first).single;
-      final message =
+      final page =
           (await repository
                   .watchMessages(
                     currentUserId: 'current',
@@ -110,14 +110,15 @@ void main() {
                     window: const NewestConversationMessages(80),
                   )
                   .first)
-              .messages
-              .single;
+              .messages;
+      expect(page, isEmpty);
+      final message = await database.select(database.messages).getSingle();
       expect(summary.draft, 'draft');
       expect(summary.mutedUntil, mutedUntil);
       expect(summary.pinned, isTrue);
       expect(summary.unreadCount, 0);
       expect(message.deletedForMe, isTrue);
-      expect(message.starred, isTrue);
+      expect(message.starred, isFalse);
       expect(message.unread, isFalse);
       // Delete-for-me takes the attachment row and its cache handle with it
       // (ADR-089 D10).

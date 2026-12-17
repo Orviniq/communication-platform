@@ -8,6 +8,9 @@ import 'package:communication_platform/features/local_storage/infrastructure/dat
 import 'package:communication_platform/features/messaging/domain/conversation_model.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_application_event_projector.dart';
 import 'package:communication_platform/features/messaging/infrastructure/drift_conversation_domain_repository.dart';
+import 'package:communication_platform/features/messaging/presentation/chat_view_model_mapper.dart';
+import 'package:communication_platform/features/messaging/presentation/conversation_search.dart';
+import 'package:communication_platform/features/notifications/infrastructure/drift_message_alert_store.dart';
 import 'package:drift/drift.dart' show OrderingTerm, Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -938,11 +941,93 @@ void main() {
     });
   });
 
-  // A record of what the projector does today, not a decision: ADR-096 asked
-  // whether a direct chat removed with Delete chat stays hidden when its peer
-  // writes again. Nothing in the projector clears `tombstoned`.
-  test('a direct chat removed with Delete chat stays out of Chats when its '
-      'peer writes again', () async {
+  test(
+    'local deletion hides retained text, failed actions and reply fallback',
+    () async {
+      final db = LocalDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repository = DriftConversationDomainRepository(db);
+      final chat = protocolBytesToHex(_id(9, 32));
+      final id = protocolBytesToHex(_id(40, 16));
+      Future<void> create(int seed, String text, {bool reply = false}) async {
+        await _apply(
+          db,
+          _commit(
+            eventSeed: seed,
+            kind: ApplicationEventKind.messageCreate,
+            senderUser: currentUser,
+            senderDevice: currentDevice,
+            counter: seed,
+            body: MessageCreateBody(
+              messageId: _id(seed, 16),
+              text: text,
+              replyToMessageId: reply ? _id(40, 16) : null,
+              quoteFallback: reply ? 'secret' : null,
+            ),
+            references: [if (reply) _id(40, 16)],
+            localOrigin: true,
+            authenticatedAt: authenticatedAt,
+          ),
+        );
+      }
+
+      await create(39, 'independent');
+      await create(40, 'secret');
+      await db.customStatement(
+        'UPDATE messages SET status = ?, pinned = 1 WHERE message_id = ?',
+        [MessageTransportState.permanentlyFailed.index, id],
+      );
+      await repository.deleteForMe(id);
+      expect(
+        utf8.decode(
+          (await db.select(db.messages).get()).last.projectionCiphertext,
+        ),
+        'secret',
+      );
+      expect(
+        (await repository.watchConversations(currentUser).first)
+            .single
+            .lastMessage,
+        'independent',
+      );
+      expect(
+        await repository.requireOriginalSender(
+          messageId: id,
+          senderUserId: currentUser,
+        ),
+        isA<FailureResult<void>>(),
+      );
+      await create(41, 'reply', reply: true);
+      final page = await repository
+          .watchMessages(
+            currentUserId: currentUser,
+            conversationId: chat,
+            window: const NewestConversationMessages(10),
+          )
+          .first;
+      expect(page.messages.map((m) => m.text), ['independent', 'reply']);
+      expect(page.messages.last.quoteFallback, isNull);
+      final mapped = ChatViewModelMapper.messages(
+        page.messages,
+        currentUserId: currentUser,
+        currentUserName: 'Me',
+        peerName: 'Peer',
+      );
+      expect(
+        conversationSearchMatches(query: 'secret', messages: mapped),
+        isEmpty,
+      );
+      expect(mapped.last.replyQuote, isNull);
+      expect(mapped.where((m) => m.id == id), isEmpty);
+      expect(
+        conversationSearchMatches(query: 'independent', messages: mapped),
+        hasLength(1),
+      );
+      expect(page.pinned, isEmpty);
+    },
+  );
+
+  test('a deleted DM returns with only the new unread message', () async {
     final database = LocalDatabase(NativeDatabase.memory());
     addTearDown(database.close);
     final repository = DriftConversationDomainRepository(database);
@@ -980,14 +1065,25 @@ void main() {
     final row = await (database.select(
       database.conversations,
     )..where((item) => item.conversationId.equals(conversationId))).getSingle();
-    expect(row.tombstoned, isTrue);
+    expect(row.tombstoned, isFalse);
     expect(
       (await repository.watchConversations(currentUser).first).map(
         (summary) => summary.conversationId,
       ),
-      isNot(contains(conversationId)),
+      contains(conversationId),
     );
-    // The new message is stored and counted unread, and nothing lists it.
+    final page = await repository
+        .watchMessages(
+          currentUserId: currentUser,
+          conversationId: conversationId,
+          window: const NewestConversationMessages(10),
+        )
+        .first;
+    expect(page.messages.single.text, 'after');
+    final alerts = await DriftMessageAlertStore(
+      database,
+    ).readPending(limit: 10);
+    expect((alerts as Success).value, hasLength(1));
     final after =
         await (database.select(database.messages)..where(
               (item) => item.messageId.equals(protocolBytesToHex(_id(71, 16))),

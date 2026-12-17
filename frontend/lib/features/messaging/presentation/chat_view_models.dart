@@ -223,6 +223,7 @@ final class ChatListItemViewModel {
     this.avatarSeed,
     this.delivery,
     this.group = false,
+    this.deleteVersion = 0,
   });
 
   final String conversationId;
@@ -241,6 +242,7 @@ final class ChatListItemViewModel {
   final int? avatarSeed;
   final ChatDeliveryViewState? delivery;
   final bool group;
+  final int deleteVersion;
 }
 
 /// What the delivery engine is doing, as far as a screen is allowed to say.

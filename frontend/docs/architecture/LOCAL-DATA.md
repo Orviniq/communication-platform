@@ -91,7 +91,7 @@ of the conversation's length while changing neither the statement count nor the 
 
 | Index | Columns | What it answers |
 |---|---|---|
-| `messages_conversation_ordering` | `messages (conversation_id, ordering_ms, ordering_event_id, message_id)` | Every read of one conversation. Column order follows the timeline's own ordering key, so the same index answers the `WHERE`, satisfies the `ORDER BY` in both directions without a temporary B-tree, and covers the keyset cursor probe |
+| `messages_conversation_ordering` | `messages (conversation_id, deleted_for_me, ordering_ms, ordering_event_id, message_id)` | Every read of one conversation. Column order follows the timeline's own ordering key, so the same index answers the `WHERE`, satisfies the `ORDER BY` in both directions without a temporary B-tree, and covers the keyset cursor probe |
 | `messages_pinned_by_conversation` | `messages (conversation_id, message_id) WHERE pinned` | The conversation's pins, and every conversation's pins in one query. Partial, so it holds a handful of entries; SQLite will only choose it for a query whose `WHERE` contains the bare term `pinned`, so both callers spell it unbound and neither sorts in SQL |
 | `attachments_by_message` | `attachments (message_id)` | A page's attachments — and, on the write path, the `ON DELETE CASCADE` foreign-key check SQLite runs on **every** write to a `messages` row. Without it that check is a full scan of `attachments` per parent row |
 | `application_events_conversation_apply_state` | `application_events (conversation_id, apply_state)` | The candidate events of one conversation, for a **projection rebuild**. Since [ADR-063](decisions/063-event-projection.md) that is the recovery path — an event-id conflict, a sender-counter rollback, an unsupported-event collision, a fork or a repair — and not the event path, which reads `application_event_targets` instead. It stays indexed because a fork is exactly when a device can least afford to read its whole log |
@@ -167,7 +167,7 @@ expiry, and is rewritten only when its descriptor changed, so a reaction, a pin,
 an edit re-folds the message without forgetting a downloaded file. Any other row starts as
 `queued`. A message deleted for everyone or for me keeps no row, and a row whose capability
 left the message is deleted; `deleted_for_me` lives on the message row, so a later re-fold
-inserts nothing again. `deleteForMe` and clearing a conversation (`deleteConversationForMe`)
+inserts nothing again. `deleteForMe`, `clearHistory` and `deleteConversationForMe`
 delete the rows themselves. A message with an attachment and no caption gives the display
 name of its first attachment (the first row written for it) as the Chats list preview.
 
@@ -586,3 +586,20 @@ The account store records terminal failure of an initial verification obligation
 under `contact.failed_initial_notice.v1.<peer>` in `local_preferences`. This flag
 can only stop a send. Acceptance of a later verification notice to that peer clears
 it in the outbox transaction. It carries no identity or verification evidence.
+
+### Schema 33
+
+Each direct chat has two local counters, initially zero. Clear history and Delete
+chat increment `history_version` in the same transaction as removal. Delayed draft
+writes must still match it. Only Delete chat increments `delete_version`, which
+guards the commit of outgoing work. These values stay on this device. The
+ordering index groups rows by local visibility within a conversation so the
+page and cursor queries can skip the entire hidden history in one seek.
+
+Earlier versions hid all existing rows when deleting a chat but left the chat
+hidden even after a new message. The upgrade restores a hidden DM only if it
+contains a message still live for this user and everyone. It drops stale drafts
+on hidden DMs and recomputes affected summaries from visible rows, preserving
+read and alert markers. It never resubmits events, issues receipts or replays the
+outbox. This repair excludes groups and Saved Messages. See the
+[DM deletion rules](../contracts/MESSAGES.md#edits-reactions-pins-and-deletion).

@@ -135,7 +135,19 @@ logical message.
   Its value is one normalized emoji grapheme or null. This makes replay idempotent.
 - DM pins are shared conversation events; group pins require the role allowed by current
   group policy. Stars are local-only and never sent.
-- Delete for me is a local tombstone. Delete for everyone is an authenticated request
+- **Delete for me** hides the message on this phone. It cannot supply a bubble,
+  preview, pin, search hit, reply text (even a fallback quote), attachment or action.
+  An independent reply keeps its own body. Stored facts and replay evidence can remain.
+  Delivery of an existing send continues.
+- **Clear history** applies that local removal to the existing DM history, clears the
+  draft and unread state and keeps a listed chat in Chats. **Delete chat** also
+  removes it from Chats and [cancels unsent work](../architecture/SYNC.md#outbox).
+  Both use local transaction order. A new admissible incoming or outgoing create
+  after either action appears normally, including an attachment. Only such a create
+  reopens a deleted DM. Drafts, duplicates, replays, edits, receipts, pins, reactions,
+  deletes and projection rebuilds leave it hidden. The usual ordering, read, mute and
+  alert rules apply. Group departure follows [ADR-096](../architecture/decisions/096-group-moderation.md).
+- Delete for everyone is an authenticated request
   accepted only from the original sender or an explicitly authorized group moderator.
   It replaces local display with a tombstone and requests attachment-cache deletion; it
   cannot force a recipient to erase previously decrypted content.

@@ -383,6 +383,16 @@ queued -> preparing -> ready -> sending -> accepted
 - A transport timeout after upload is ambiguous; retrying is safe because recipients
   deduplicate logical event IDs. The retry reuses the persisted ciphertext for the same
   target; it never advances that target's ratchet twice.
+- **Delete chat in a DM.** The durable handoff is the transaction in
+  `beginNextOutboxBatch` that records `last_attempt_at` before transport.
+  `attempt_count` alone includes policy deferrals. Delete chat removes pending
+  preparations and marks never-submitted user operations removed, including
+  deferred work. A worker must still own the preparation at sealing. A removed
+  initial retires only its matching session so the next send can start afresh.
+  Cancellation never rolls back a sending chain. In-flight and uncertain sends
+  keep their original reconciliation path, and accepted work stays accepted.
+  Receipt obligations survive local removal. See [local history](LOCAL-DATA.md#schema-33)
+  and [attachment jobs](../contracts/ATTACHMENTS.md).
 - Authentication failure enters the single-flight renewal; it does not renew
   independently in every request.
 - 429 honors `Retry-After` when present and otherwise applies capped exponential backoff

@@ -68,13 +68,24 @@ final conversationIdentityProvider = FutureProvider.autoDispose
 final conversationRepositoryProvider =
     FutureProvider<ConversationRepositoryPort>((ref) async {
       final database = await ref.watch(localDatabaseProvider.future);
-      return DriftConversationDomainRepository(database);
+      final deletions = ref.watch(directDeletionsProvider);
+      return DriftConversationDomainRepository(
+        database,
+        onDirectDeleted: deletions.publish,
+      );
     });
 
 final conversationSummariesProvider = StreamProvider.autoDispose
     .family<List<ConversationSummary>, String>((ref, currentUserId) async* {
       final repository = await ref.watch(conversationRepositoryProvider.future);
       yield* repository.watchConversations(currentUserId);
+    });
+
+/// Re-reads the draft only at open and on committed history changes.
+final localHistoryProvider = StreamProvider.autoDispose
+    .family<LocalHistory, String>((ref, id) async* {
+      final repository = await ref.watch(conversationRepositoryProvider.future);
+      yield* repository.watchLocalHistory(id);
     });
 
 /// The draft one conversation was left with, read once.

@@ -460,7 +460,9 @@ rooms pinned at top. The primary hub.
   ([Adaptive shell](#adaptive-shell)). Back returns to the list at the same place.
 - **Long-press (mobile) / right-click (desktop)** → context menu: **Pin/Unpin**,
   **Mute/Unmute** (opens mute options Global Dialogs, Sheets & Menus), **Mark as read/unread**, **Delete chat**
-  (→ confirm; for DMs this clears the conversation locally — honest wording).
+  (→ confirm). For a DM, explain that the chat and history will disappear from this
+  phone, unsent work will be cancelled and already submitted messages may still
+  arrive. Show a failure if the local operation fails.
 
 **FAB / compose ([Global "new" affordance](#global-new-affordance))** → **Contacts / New** ([Contacts / New Chat](#contacts--new-chat)).
 
@@ -590,7 +592,7 @@ experience.
        ([Settings](#settings-settings-tab--home), *Show my online status*) is on. Saved Messages has none. Built; not run on a phone.
    - Tapping name/avatar → **Contact Profile** ([Contact Profile](#contact-profile--safety-number-verification)).
    - Right: overflow (**⋮**) → **Search in chat**, **Mute** ([Global Dialogs, Sheets & Menus](#global-dialogs-sheets--menus)), **Verify safety number**
-     ([Safety Number screen](#safety-number-screen)), **Clear history** (→ confirm, honest wording), **Block/Unblock**.
+     ([Safety Number screen](#safety-number-screen)), **Clear history** (→ confirm local removal, keep the DM listed and sends active), **Block/Unblock**.
      Whenever `DirectConversationTrustState != mutual`, the composer is replaced by the §5.11 panel ([ADR-106](../architecture/decisions/106-mutual-verification-and-admission.md)):
      `unverified` / `peerSaysVerified` / `keyChanged` (plus unauthenticated-claim sentence when present) / `deviceProblem`
      offer **Compare safety numbers** → `/contacts/:userId/safety`, `awaitingPeer` offers **Notify again** (disabled as
@@ -675,7 +677,10 @@ experience.
      sending. So a draft is never lost by backgrounding or by leaving, and sending never
      leaves the sent text behind as a draft. What is on screen is always the draft; the
      debounce is about when storage catches up, and nothing the user can do reads the stored
-     copy back over what they are typing.
+     copy back over what they are typing. Clear history and Delete chat discard
+     the DM draft and pending draft writes. Removing a source message dismisses
+     its actions and clears any edit or reply context. Quotes, search results and
+     accessibility labels must omit the removed content.
 
 **Message interactions.** A **single tap** or a right-click opens the context menu with the
 **reaction selector** floating above it, anchored to the message. A **double tap** sets 👍
@@ -1054,7 +1059,7 @@ stopping the service, and the user lands where the session's end sends them.
    - **Verify safety number** → Safety Number screen ([Safety Number screen](#safety-number-screen)) (disabled while the peer is blocked).
    - **Shared media/files** → a media grid from this DM, decrypted locally ([Shared media screen](#shared-media-screen)). Not
      built: the row is drawn disabled.
-   - **Clear history** → confirm, honest wording.
+   - **Clear history** → the same confirmation and action as in [DM Chat Screen](#dm-chat-screen).
    - **Add to contacts** in [ADR-108](../architecture/decisions/108-explicit-mutual-contact-addition.md)
      applies to a selected unsaved, unblocked peer with locally derived `MUTUAL` trust. Use the stable
      peer ID and show the reliable local username when known or localized "Unknown user"

@@ -383,6 +383,24 @@ final class DriftPairwiseTransportStore
             !_sameLocalApplication(existingLocal, commit)) {
           throw const _PairwiseConflict();
         }
+        // Preparation runs network and native work outside this transaction.
+        // Its selection is not a reservation. Require the original debt
+        // before committing any ratchet or ciphertext after a deletion.
+        if (commit.operationId.startsWith('application:')) {
+          final owed =
+              await (database.select(database.pendingSendPreparations)..where(
+                    (p) =>
+                        p.operationId.equals(commit.operationId) &
+                        p.eventId.equals(commit.eventId) &
+                        p.state.equals(preparationOwedState),
+                  ))
+                  .getSingleOrNull();
+          if (owed == null) {
+            throw const _PairwiseSendRefused(
+              CancellationFailure(CancellationFailureKind.requestedByUser),
+            );
+          }
+        }
         if (existingLocal != null && commit.canCommit != null) {
           await _checkNoticeBeforeSealing(commit.eventId);
         }
@@ -628,6 +646,36 @@ final class DriftPairwiseTransportStore
         if (applicationEvent.conversationKind ==
                 ConversationKind.direct.index &&
             peerUserId.toLowerCase() != currentUserId.toLowerCase()) {
+          final expected = applicationEvent.expectedDeleteVersion;
+          final event = applicationEvent.event;
+          final id = protocolBytesToHex(event.conversationId);
+          if (expected != null) {
+            final chat = await (database.select(
+              database.conversations,
+            )..where((c) => c.conversationId.equals(id))).getSingleOrNull();
+            if ((chat?.deleteVersion ?? 0) != expected) {
+              throw const _PairwiseSendRefused(
+                CancellationFailure(CancellationFailureKind.requestedByUser),
+              );
+            }
+          }
+          if (event.references.isNotEmpty &&
+              event.kind != ApplicationEventKind.receiptDelivered &&
+              event.kind != ApplicationEventKind.receiptRead) {
+            final hidden =
+                await (database.select(database.messages)
+                      ..where(
+                        (m) =>
+                            m.conversationId.equals(id) &
+                            m.deletedForMe.equals(true) &
+                            m.messageId.isIn(
+                              event.references.map(protocolBytesToHex),
+                            ),
+                      )
+                      ..limit(1))
+                    .getSingleOrNull();
+            if (hidden != null) throw const _PairwiseBlocked();
+          }
           final contacts = DriftContactRepository(
             database,
             crypto: identityCrypto,
@@ -666,11 +714,16 @@ final class DriftPairwiseTransportStore
           peerUserId: peerUserId,
           openedLocalPayload: openedLocalPayload,
         );
-        await DriftApplicationEventProjector(
+        final applied = await DriftApplicationEventProjector(
           database,
         ).applyInsideTransaction(applicationEvent);
+        if (applied.disposition != ApplicationApplyDisposition.applied) {
+          throw const _PairwiseConflict();
+        }
       });
       return const Result.success(null);
+    } on _PairwiseSendRefused catch (refused) {
+      return Result.failure(refused.failure);
     } on _PairwiseBlocked {
       return const Result.failure(
         SecurityFailure(SecurityFailureKind.policyBlocked),
@@ -719,6 +772,18 @@ final class DriftPairwiseTransportStore
     }
     try {
       final rearmed = await database.guardedWrite(ownershipGuard, () async {
+        if (operationId.startsWith('application:')) {
+          final id = operationId.substring('application:'.length);
+          final message = await (database.select(
+            database.messages,
+          )..where((m) => m.messageId.equals(id))).getSingleOrNull();
+          if (message == null ||
+              message.deletedForMe ||
+              message.deletedForEveryone ||
+              message.status != MessageTransportState.permanentlyFailed.index) {
+            throw const _PairwiseBlocked();
+          }
+        }
         final preparation =
             await (database.select(database.pendingSendPreparations)..where(
                   (row) =>
@@ -779,6 +844,10 @@ final class DriftPairwiseTransportStore
         return true;
       });
       return Result.success(rearmed);
+    } on _PairwiseBlocked {
+      return const Result.failure(
+        SecurityFailure(SecurityFailureKind.policyBlocked),
+      );
     } on Object {
       return const Result.failure(
         StorageFailure(StorageFailureKind.unavailable),

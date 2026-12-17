@@ -1,6 +1,7 @@
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
+import 'package:communication_platform/features/messaging/presentation/chat_history_sheets.dart';
 import 'package:communication_platform/features/messaging/presentation/chat_view_models.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -76,45 +77,51 @@ Future<void> showChatPinnedMessages({
     context: context,
     semanticLabel: strings.chatPinnedMessagesTitle,
     childScrolls: true,
-    child: SizedBox(
-      height: mathMin(MediaQuery.sizeOf(context).height * .65, 520),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            strings.chatPinnedMessagesTitle,
-            style: context.tokens.typography.section,
-          ),
-          const SizedBox(height: AppSpacing.x3),
-          Expanded(
-            child: ListView.builder(
-              itemCount: pinned.length,
-              itemBuilder: (context, index) {
-                final message = pinned[index];
-                return ListTile(
-                  leading: const AppIcon(AppIcons.pin),
-                  title: Text(
-                    message.text ?? strings.chatDeletedMessage,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: message.canPin
-                      ? TextButton(
-                          onPressed: () => onIntent(
-                            SetPinIntent(messageId: message.id, pinned: false),
-                          ),
-                          child: Text(strings.chatUnpinAction),
-                        )
-                      : null,
-                  onTap: () {
-                    popAppModal(context);
-                    onIntent(JumpToMessageIntent(message.id));
-                  },
-                );
-              },
+    child: ChatHistoryScope.track(
+      context,
+      SizedBox(
+        height: mathMin(MediaQuery.sizeOf(context).height * .65, 520),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              strings.chatPinnedMessagesTitle,
+              style: context.tokens.typography.section,
             ),
-          ),
-        ],
+            const SizedBox(height: AppSpacing.x3),
+            Expanded(
+              child: ListView.builder(
+                itemCount: pinned.length,
+                itemBuilder: (context, index) {
+                  final message = pinned[index];
+                  return ListTile(
+                    leading: const AppIcon(AppIcons.pin),
+                    title: Text(
+                      message.text ?? strings.chatDeletedMessage,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: message.canPin
+                        ? TextButton(
+                            onPressed: () => onIntent(
+                              SetPinIntent(
+                                messageId: message.id,
+                                pinned: false,
+                              ),
+                            ),
+                            child: Text(strings.chatUnpinAction),
+                          )
+                        : null,
+                    onTap: () {
+                      popAppModal(context);
+                      onIntent(JumpToMessageIntent(message.id));
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );

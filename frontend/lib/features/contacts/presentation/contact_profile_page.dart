@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:communication_platform/app/dependencies/contact_providers.dart';
 import 'package:communication_platform/app/dependencies/local_storage_providers.dart';
+import 'package:communication_platform/app/dependencies/messaging_providers.dart';
 import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
@@ -11,6 +12,7 @@ import 'package:communication_platform/features/contacts/domain/contact_model.da
 import 'package:communication_platform/features/contacts/presentation/contact_actions.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_avatar.dart';
 import 'package:communication_platform/features/contacts/presentation/contact_components.dart';
+import 'package:communication_platform/features/messaging/presentation/chat_components.dart';
 import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -92,6 +94,44 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
       );
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _clearHistory(String owner, String peer) async {
+    final generation = ref.read(storageGenerationProvider);
+    bool active() =>
+        mounted &&
+        widget.userId == peer &&
+        ref.read(storageGenerationProvider) == generation &&
+        ref.read(authenticationControllerProvider).userId == owner &&
+        !ref.read(authenticationControllerProvider).isTearingDown;
+    if (!await confirmClearHistory(context) || !active()) return;
+    setState(() => _busy = true);
+    try {
+      final id = await ref.read(
+        conversationIdentityProvider((
+          currentUserId: owner,
+          peerUserId: peer,
+          savedMessages: false,
+        )).future,
+      );
+      if (!active()) return;
+      final manager = await ref.read(
+        manageLocalConversationStateProvider.future,
+      );
+      if (!active()) return;
+      if (await manager.clearHistory(id) is Success<void>) return;
+    } on Object {
+      // Identity and local storage can become unavailable during the dialog.
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (mounted && active()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context).chatActionFailedMessage),
+        ),
+      );
     }
   }
 
@@ -255,7 +295,9 @@ class _ContactProfilePageState extends ConsumerState<ContactProfilePage> {
                 ActionRow(
                   label: strings.contactClearHistoryAction,
                   icon: AppIcons.warning,
-                  onTap: null,
+                  onTap: !_busy && canManage && auth?.userId != null
+                      ? () => _clearHistory(auth!.userId!, contact.userId)
+                      : null,
                 ),
                 if (canManage) ...[
                   if (contact.isSavedContact || (canAddOrFind && canAdd))

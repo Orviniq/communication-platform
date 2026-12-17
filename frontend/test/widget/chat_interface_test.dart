@@ -185,6 +185,108 @@ void main() {
     expect(intents.whereType<EditMessageIntent>().last.messageId, _id(4));
   });
 
+  testWidgets(
+    'removal drops editing text and history invalidates a pending draft',
+    (tester) async {
+      final intents = <ChatIntent>[];
+      final messages = ValueNotifier(_model().messages);
+      addTearDown(messages.dispose);
+      var version = 0;
+      await _pump(
+        tester,
+        ValueListenableBuilder(
+          valueListenable: messages,
+          builder: (context, rows, _) => ChatConversationView(
+            model: _model(messages: rows),
+            historyVersion: version,
+            onIntent: intents.add,
+          ),
+        ),
+      );
+      final input = find.byKey(const ValueKey('chat-composer-field'));
+      await _openMessageSurface(tester, find.text('message-4'));
+      await tester.tap(find.text('Edit').last);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 1));
+      expect(intents.whereType<SaveDraftIntent>(), isEmpty);
+      messages.value = messages.value.where((m) => m.id != _id(4)).toList();
+      await tester.pumpAndSettle();
+      expect(find.text('Editing message'), findsNothing);
+      expect(find.text('message-4'), findsNothing);
+      expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+      await tester.enterText(input, 'discard draft');
+      version++;
+      messages.value = [];
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+      expect(intents.whereType<SaveDraftIntent>(), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('first history read after a prior clear preserves new typing', (
+    tester,
+  ) async {
+    final ready = ValueNotifier(false);
+    addTearDown(ready.dispose);
+    final model = _model();
+    final intents = <ChatIntent>[];
+    await _pump(
+      tester,
+      ValueListenableBuilder(
+        valueListenable: ready,
+        builder: (context, loaded, _) => loaded
+            ? ChatConversationView(
+                model: model,
+                historyVersion: 2,
+                initialDraft: 'stored',
+                onIntent: intents.add,
+              )
+            : ChatConversationView(model: model, onIntent: intents.add),
+      ),
+    );
+    final input = find.byKey(const ValueKey('chat-composer-field'));
+    await tester.enterText(input, 'new typing');
+    ready.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.widget<TextField>(input).controller!.text, 'new typing');
+    expect(intents.whereType<SaveDraftIntent>().single.text, 'new typing');
+  });
+
+  testWidgets('an open action sheet cannot act on a removed message', (
+    tester,
+  ) async {
+    final messages = ValueNotifier(_model().messages);
+    addTearDown(messages.dispose);
+    await _pump(
+      tester,
+      ValueListenableBuilder(
+        valueListenable: messages,
+        builder: (context, rows, _) => ChatConversationView(
+          model: _model(messages: rows),
+          onIntent: (_) {},
+        ),
+      ),
+    );
+    final bubble = find.byKey(ValueKey('message-${_id(5)}'));
+    final focus = find
+        .descendant(of: bubble, matching: find.byType(Focus))
+        .first;
+    Focus.of(tester.element(focus)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.f10);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Copy'), findsOneWidget);
+    messages.value = [];
+    await tester.pumpAndSettle();
+    expect(find.text('Copy'), findsNothing);
+    expect(find.bySemanticsLabel('Message actions'), findsNothing);
+  });
+
   testWidgets('message menu is keyboard reachable and exposes actions', (
     tester,
   ) async {

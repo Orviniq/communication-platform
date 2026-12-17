@@ -127,6 +127,7 @@ class ChatComposerBuilderState extends State<ChatComposerBuilder>
   /// writes it was introduced to remove.
   void _flushDraft() {
     _draftTimer?.cancel();
+    if (_mode == ChatComposerMode.edit) return;
     _draftTimer = null;
     final draft = _draftOf(_controller.text);
     if (draft == _persistedDraft) return;
@@ -141,6 +142,22 @@ class ChatComposerBuilderState extends State<ChatComposerBuilder>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) _flushDraft();
+  }
+
+  void forgetRemoved(Set<String> live, {required bool reset}) {
+    if (!reset &&
+        (_contextMessage == null || live.contains(_contextMessage!.id))) {
+      return;
+    }
+    final clear = reset || _mode == ChatComposerMode.edit;
+    _mode = ChatComposerMode.compose;
+    _contextMessage = null;
+    if (clear) {
+      _draftTimer?.cancel();
+      _persistedDraft = null;
+      _reportedText = '';
+      _controller.clear();
+    }
   }
 
   void handleIntent(ChatIntent intent) {

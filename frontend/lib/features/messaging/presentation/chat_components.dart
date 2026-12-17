@@ -1,6 +1,31 @@
+import 'package:communication_platform/app/design_system/app_components.dart';
 import 'package:communication_platform/app/design_system/app_icons.dart';
 import 'package:communication_platform/app/design_system/app_tokens.dart';
+import 'package:communication_platform/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
+
+Future<bool> confirmClearHistory(BuildContext context) async {
+  final strings = AppLocalizations.of(context);
+  final confirmed = await showAppDialog<bool>(
+    context: context,
+    title: strings.chatClearHistoryTitle,
+    body: strings.chatClearHistoryBody,
+    actions: [
+      AppButton(
+        label: strings.chatCancelAction,
+        kind: AppButtonKind.ghost,
+        onPressed: () => popAppModal<bool>(context, false),
+      ),
+      AppButton(
+        key: const ValueKey('chat-clear-history-confirm'),
+        label: strings.chatClearHistoryAction,
+        kind: AppButtonKind.danger,
+        onPressed: () => popAppModal<bool>(context, true),
+      ),
+    ],
+  );
+  return confirmed ?? false;
+}
 
 class ChatMenuRow extends StatelessWidget {
   const ChatMenuRow({
